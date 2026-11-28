@@ -26,6 +26,8 @@ public interface IBotZone
     void FinishReload(uint playerId);
     void StartChannel(uint playerId, ChannelData channel);
     void EndChannel(uint playerId);
+    IEnumerable<Unit> OwnedUnitProjectiles(uint playerId);   // live projectile units the player's client would fly
+    void UnitProjectileHit(uint unitId, HitData hit);
 }
 
 // A hero played by the server. Weapon modes are chosen with the hero profile rules (the same scoring as the
@@ -46,7 +48,7 @@ public sealed class ServerBot
     public string Name { get; }
 
     // Counters for tests and logs.
-    public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits;
+    public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs;
     public string LastMode { get; private set; } = "idle";
 
     private sealed class Choice
@@ -63,6 +65,14 @@ public sealed class ServerBot
 
     private readonly Random _random;
     private readonly List<Flight> _flights = [];
+
+    // A projectile unit (the Genie's heal orb) the bot flies as the caster's client would (UnitProjectileMovement).
+    private sealed class Orb
+    {
+        public uint UnitId; public Vector3 Position, Direction; public float InitSpeed, Age; public bool Done;
+    }
+    private readonly Dictionary<uint, Orb> _orbs = new();
+    private readonly Queue<(Vector3 Dir, float Speed)> _orbLaunches = new();
     private Choice? _current;
     private float _clock, _nextDecision, _nextShot, _gearChosenAt, _reloadDone, _nextPlan, _strafeFlip, _acquiredAt, _lastPlan = -10f;
     private Unit? _acquired, _healGoal;
@@ -90,6 +100,7 @@ public sealed class ServerBot
     {
         _clock += dt;
         TickFlights(zone, dt);
+        TickOrbs(zone, dt);
         var me = zone.PlayerUnit(PlayerId);
         if (me == null || me.IsDead || !me.IsActive)
         {
@@ -145,7 +156,7 @@ public sealed class ServerBot
     private static bool Executable(Tool? tool) => tool switch
     {
         ToolChannel => true,
-        ToolShot { Bullet: ToolBulletProjectile or ToolBulletHitscan } => true,
+        ToolShot { Bullet: ToolBulletProjectile or ToolBulletHitscan or ToolBulletUnitProjectile } => true,
         ToolSpinup { Bullet: ToolBulletProjectile or ToolBulletHitscan } => true,
         ToolThrow { Bullet: ToolBulletProjectile } => true,
         ToolMelee => true,
@@ -205,7 +216,7 @@ public sealed class ServerBot
             if (!logic.IsEnoughAmmoToUse() && !me.Gears[g].IsPossibleToReload()) continue;
             foreach (var rule in BotProfiles.For(me.Gears[g].Card.Id ?? "", t))
             {
-                if (rule.Intent != "heal_ally") continue;
+                if (rule.Intent is not ("heal_ally" or "heal_area")) continue;
                 var below = rule.AllyBelow >= 0f ? rule.AllyBelow : defaults.AllyBelow;
                 foreach (var a in allies)
                     if (Fraction(a) < below && Fraction(a) < lowest) { lowest = Fraction(a); best = a; bestRule = rule; }
@@ -245,8 +256,28 @@ public sealed class ServerBot
                 }
                 return c.Target != null ? c : null;
             }
+            case "heal_area":
+            {
+                // A pulse around the bot: worth it for hurt allies inside the radius, and a little for itself.
+                if (r.NoEnemyWithin > 0f && nearestEnemy < r.NoEnemyWithin) return null;
+                var below = r.AllyBelow >= 0f ? r.AllyBelow : defaults.AllyBelow;
+                var selfBelow = r.SelfBelow >= 0f ? r.SelfBelow : defaults.SelfBelow;
+                float need = 0f, worst = 1f;
+                foreach (var a in allies)
+                {
+                    var f = Fraction(a);
+                    if (f >= below || Vector3.Distance(me.Transform.Position, a.Transform.Position) > r.Max - 0.5f) continue;
+                    need += below - f;
+                    if (f < worst) { worst = f; c.Target = a; }
+                }
+                if (Fraction(me) < selfBelow) need += 0.5f * (selfBelow - Fraction(me));
+                if (need <= 0f) return null;
+                c.Score = r.Weight * (1f + need);
+                c.Target ??= me;
+                return c;
+            }
             default:
-                return null;   // heal_area, aim and skip are not executed by server bots yet
+                return null;   // aim and skip are not executed by server bots
         }
     }
 
@@ -268,6 +299,9 @@ public sealed class ServerBot
         {
             var d = Vector3.Distance(pos, target.Transform.Position);
             var r = _current.Rule;
+            if (r.Intent == "heal_area") { if (target.Id != me.Id && d > r.Max * 0.5f) { goal = target.Transform.Position; goalRadius = r.Max * 0.4f; } mode = "pulse"; }
+            else
+            {
             var far = r.Intent == "heal_ally" ? Math.Max(r.Min + 0.5f, r.Max * 0.6f) : Math.Max(r.Min + 0.5f, Math.Min(r.BestRange, r.Max) * 0.9f);
             if (d > far) { goal = target.Transform.Position; sight = far; mode = "close"; }
             else if (d < r.Min + 0.3f)
@@ -281,6 +315,7 @@ public sealed class ServerBot
                 var to = target.Transform.Position - pos; to.Y = 0;
                 var side = to.LengthSquared() > 0.01f ? Vector3.Normalize(new Vector3(to.Z, 0, -to.X)) * (_strafeRight ? 1f : -1f) : Vector3.UnitX;
                 goal = pos + side * 2f; goalRadius = 0.6f; mode = "strafe";
+            }
             }
         }
         else
@@ -337,7 +372,7 @@ public sealed class ServerBot
         _velocity = (next - pos) / Math.Max(dt, 0.001f);
 
         // Face the target while fighting, else the way it walks.
-        var face = target != null ? target.GetMidpoint() - Eye(me) : new Vector3(_velocity.X, 0, _velocity.Z);
+        var face = target != null && target.Id != me.Id ? target.GetMidpoint() - Eye(me) : new Vector3(_velocity.X, 0, _velocity.Z);
         if (face.LengthSquared() > 0.0001f)
         {
             _yaw = MathF.Atan2(face.X, face.Z);
@@ -394,6 +429,18 @@ public sealed class ServerBot
         var eye = Eye(me);
         var aimPoint = c.Target.GetMidpoint();
         var tool = logic.Tool;
+        if (tool is ToolShot { Range: <= 0f, Bullet: ToolBulletHitscan } pulse)
+        {
+            // Range-0 hitscan (Trondson's staff pulse): the client's ray ends at the camera, so the hit is reported
+            // there and the hit effect applies around the hero.
+            var pulseId = NewShotId();
+            var forward = Vector3.Transform(Vector3.UnitZ, Quaternion.CreateFromYawPitchRoll(_yaw, 0f, 0f));
+            zone.Cast(PlayerId, new CastData { ToolIndex = c.Tool, ShotPos = eye, Shots = [new ShotData { ShotId = pulseId, TargetPos = eye }] });
+            Shots++; Pulses++;
+            SendHit(zone, pulseId, eye, forward, null);
+            _nextShot = _clock + Math.Max(0.5f, (pulse.Timing?.PreAttackTime ?? 0f) + (pulse.Timing?.AttackTime ?? 0f));
+            return;
+        }
         var (speed, gravity, projectileKey, timeout, hitOnTimeout, radius) = Ballistics(tool);
         var range = tool switch { ToolShot s => s.Range, ToolSpinup s => s.Range, ToolMelee m => m.Range, _ => 40f };
         if (range > 0 && Vector3.Distance(eye, aimPoint) > range + 1.5f && tool is not ToolThrow) return;
@@ -413,6 +460,19 @@ public sealed class ServerBot
             bloomPerShot, bullets, Vector3.Distance(eye, aimPoint), _clock, tool is ToolMelee);
         if (dirs == null) return;   // letting the bloom settle
         var allies = c.Rule.Intent == "heal_ally";
+        if (tool is ToolShot { Bullet: ToolBulletUnitProjectile unitBullet } orbShot)
+        {
+            // The server creates the projectile unit from the cast; the bot then flies it (TickOrbs).
+            zone.Cast(PlayerId, new CastData
+            {
+                ToolIndex = c.Tool, ShotPos = eye, UnitProjectileSpeed = unitBullet.MinSpeed,
+                Shots = [new ShotData { ShotId = NewShotId(), TargetPos = eye + dirs[0] * 100f }]
+            });
+            _orbLaunches.Enqueue((dirs[0], unitBullet.MinSpeed));
+            Shots++;
+            _nextShot = _clock + Math.Max(0.3f, (orbShot.Timing?.PreAttackTime ?? 0f) + (orbShot.Timing?.AttackTime ?? 0.5f));
+            return;
+        }
         var cast = new CastData { ToolIndex = c.Tool, ShotPos = eye, Shots = [] };
         var ids = new List<(ulong Id, Vector3 Dir)>();
         foreach (var dir in dirs)
@@ -548,6 +608,58 @@ public sealed class ServerBot
         zone.StartChannel(PlayerId, new ChannelData { ToolIndex = c.Tool, HitPos = point, TargetUnit = target.Id });
         _nextShot = _clock + 0.3f;   // no faster restarts than a player's re-press
         if (me.CurrentChannelData != null) Channels++;
+    }
+
+    // UnitProjectileMovement: straight along the launch direction at InitSpeed plus Acceleration x age, capped at
+    // MaxSpeed; it stops at the first unit of the team it collides with (never its owner) or at a block, reports
+    // UnitProjectileHit there and stays put for the rest of its lifetime (the orb's heal aura does the healing).
+    private void TickOrbs(IBotZone zone, float dt)
+    {
+        var live = zone.OwnedUnitProjectiles(PlayerId).ToList();
+        foreach (var u in live)
+        {
+            if (_orbs.ContainsKey(u.Id)) continue;
+            var (dir, speed) = _orbLaunches.Count > 0 ? _orbLaunches.Dequeue() : (Vector3.UnitZ, 0f);
+            _orbs[u.Id] = new Orb { UnitId = u.Id, Position = u.Transform.Position, Direction = dir, InitSpeed = speed };
+            Orbs++;
+        }
+        foreach (var id in _orbs.Keys.Where(id => live.All(u => u.Id != id)).ToList()) _orbs.Remove(id);
+        if (_orbs.Count == 0) { _orbLaunches.Clear(); return; }
+        var grid = new BotGrid(zone.Map, Team);
+        foreach (var orb in _orbs.Values)
+        {
+            if (orb.Done) continue;
+            var unit = live.First(u => u.Id == orb.UnitId);
+            if (unit.ProjectileUnitData is not { } data) { orb.Done = true; continue; }
+            if (data.MovementTimeout is { } stopAfter && orb.Age > stopAfter) { orb.Done = true; continue; }
+            var speed = Math.Clamp(orb.InitSpeed + data.Acceleration * orb.Age, 0f, data.MaxSpeed);
+            orb.Age += dt;
+            var from = orb.Position;
+            var to = from + orb.Direction * speed * dt;
+            Unit? touched = null; var hitPoint = to;
+            var candidates = data.CollideWith switch
+            {
+                RelativeTeamType.Friendly => zone.LivingHeroes().Where(h => h.Team == Team),
+                RelativeTeamType.Opponent => zone.LivingTargets(Team),
+                _ => zone.LivingHeroes().Concat(zone.LivingTargets(Team)).Distinct()
+            };
+            foreach (var h in candidates)
+            {
+                if (h.PlayerId == PlayerId) continue;
+                if (HitsUnit(h, from, to, data.TriggerRadius + 0.2f, out var p)) { touched = h; hitPoint = p; break; }
+            }
+            var wall = touched == null ? grid.FirstBlocked(from, to) : null;
+            orb.Position = touched != null ? hitPoint : wall ?? to;
+            zone.Move(orb.UnitId, NowMs(), new ZoneTransform { Position = orb.Position, Rotation = ZoneTransformHelper.ToVector3s(LookRotation(orb.Direction)) });
+            if (touched == null && wall == null) continue;
+            zone.UnitProjectileHit(orb.UnitId, new HitData
+            {
+                InsidePoint = orb.Position, OutsideShift = BlockShift.None,
+                Normal = ZoneTransformHelper.ToVector3s(-orb.Direction), TargetId = touched?.Id, Crit = false
+            });
+            CountHit(touched);
+            orb.Done = true;
+        }
     }
 
     private void TickFlights(IBotZone zone, float dt)
