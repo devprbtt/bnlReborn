@@ -1,0 +1,143 @@
+using System.Diagnostics;
+using System.Reflection;
+using BNLReloadedServer.BaseTypes;
+using BNLReloadedServer.Bots;
+using BNLReloadedServer.Database;
+using BNLReloadedServer.Logging;
+using BNLReloadedServer.Service;
+
+namespace BNLReloadedServer.ServerTypes;
+
+// Server bots: heroes played by the server itself, with no client. A bot joins the match like a player who
+// joined in progress (roster, scoreboard, spawn, unit), with a zone channel that discards what a client would
+// receive. It plays through the same handlers a client's messages reach (ServerBot / IBotZone). Bot player ids
+// come from a reserved range and are kept out of rewards, profiles, currency and ratings.
+public partial class GameZone : IBotZone
+{
+    public const uint FirstBotPlayerId = 0xF0000000;
+    private static int _botCounter;
+    private readonly Dictionary<uint, ServerBot> _bots = new();
+    private long _lastBotTick, _lastBotReport;
+
+    public static bool IsBotPlayer(uint playerId) => playerId >= FirstBotPlayerId;
+    public IReadOnlyCollection<ServerBot> Bots => _bots.Values;
+
+    // On the zone queue. Custom games only for now.
+    public ServerBot? AddBot(Key heroKey, TeamType team, out string? error)
+    {
+        error = null;
+        if (_gameInitiator is not CustomGamePlayerGroup) { error = "server bots are only available in custom games"; return null; }
+        if (HasEnded) { error = "the match has ended"; return null; }
+        if (team is not (TeamType.Team1 or TeamType.Team2)) { error = "team must be 1 or 2"; return null; }
+        var hero = Databases.Catalogue.GetCard<CardUnit>(heroKey);
+        if (hero?.Data is not UnitDataPlayer data || data.Gears is not { Count: > 0 }) { error = "not a hero: " + heroKey; return null; }
+        if (_bots.Count >= 10) { error = "bot limit reached (10)"; return null; }
+
+        var playerId = FirstBotPlayerId + (uint)Interlocked.Increment(ref _botCounter);
+        var name = "[BOT] " + (hero.Name?.Text ?? hero.Id ?? "Hero").Split(' ', 2)[0].Trim('\'', '"');
+        var devices = new Dictionary<int, Key>();
+        if (data.DefaultDevices != null)
+            for (var i = 0; i < data.DefaultDevices.Count && i < 8; i++) devices[i + 1] = data.DefaultDevices[i];
+        var lobby = new PlayerLobbyState
+        {
+            PlayerId = playerId, SteamId = null, Nickname = name, SquadId = null, Role = PlayerRoleType.None, PlayerLevel = 1,
+            SelectedBadges = new Dictionary<BadgeType, List<Key>>(), Team = team, Hero = heroKey, Devices = devices, Perks = [],
+            RestrictedHeroes = [], SkinKey = data.Skins is { Count: > 0 } skins ? skins[0] : Key.None, Ready = true, CanLoadout = true,
+            Status = LobbyStatus.Online, LookingForFriends = false, DeviceLevels = new Dictionary<Key, int>()
+        };
+        var service = BotServiceZone.Create();
+        _playerLobbyInfo[playerId] = lobby;
+        JoinedInProgressAsParticipant(playerId, lobby, service);
+        var unit = CreatePlayerUnit(playerId, service);
+        if (unit == null)
+        {
+            _playerLobbyInfo.TryRemove(playerId, out _);
+            error = "could not create the bot's hero";
+            return null;
+        }
+        unit.ZoneService = service;
+        var bot = new ServerBot(playerId, heroKey, team, name, (int)playerId);
+        _bots[playerId] = bot;
+        Log.Info(LogCat.Match, $"Server bot added: {name} ({heroKey}) team={team} player={playerId} unit={unit.Id} zone={DiagnosticName}");
+        return bot;
+    }
+
+    public int RemoveBots()
+    {
+        var ids = _bots.Keys.ToList();
+        foreach (var id in ids)
+        {
+            _bots.Remove(id);
+            PlayerLeft(id, KickReason.MatchQuit);
+            _playerLobbyInfo.TryRemove(id, out _);
+        }
+        return ids.Count;
+    }
+
+    // Called on the zone queue after each game tick.
+    private void TickBots()
+    {
+        if (_bots.Count == 0) { _lastBotTick = 0; return; }
+        var now = Stopwatch.GetTimestamp();
+        var dt = _lastBotTick == 0 ? TickRate / 1000f : (float)Stopwatch.GetElapsedTime(_lastBotTick, now).TotalSeconds;
+        _lastBotTick = now;
+        dt = Math.Clamp(dt, 0.005f, 0.25f);
+        if (HasEnded || _zoneData.MatchEnded) return;
+        var report = Stopwatch.GetElapsedTime(_lastBotReport, now).TotalSeconds >= 10;
+        if (report) _lastBotReport = now;
+        foreach (var bot in _bots.Values.ToList())
+        {
+            try { bot.Tick(this, dt); }
+            catch (Exception e) { Log.Error(LogCat.Match, $"Server bot {bot.Name} tick failed: {e}"); }
+            if (!report) continue;
+            var unit = ((IBotZone)this).PlayerUnit(bot.PlayerId);
+            Log.Info(LogCat.Match, $"Server bot {bot.Name}: mode={bot.LastMode} shots={bot.Shots} hits={bot.Hits} moves={bot.Moves} " +
+                $"plans={bot.Plans} switches={bot.GearSwitches} reloads={bot.Reloads} health={(unit == null ? "none" : unit.HealthPercentage.ToString("0.00"))} " +
+                $"dead={unit?.IsDead} pos={unit?.Transform.Position}");
+        }
+    }
+
+    // IBotZone ---------------------------------------------------------------------------------------------------
+
+    MapBinary IBotZone.Map => MapBinary;
+
+    Unit? IBotZone.PlayerUnit(uint playerId) =>
+        _playerIdToUnitId.TryGetValue(playerId, out var unitId) && _playerUnits.TryGetValue(unitId, out var unit) ? unit : null;
+
+    IEnumerable<Unit> IBotZone.LivingHeroes() => _playerUnits.Values.Where(u => u is { IsDead: false, IsActive: true, AdminSpectatorEntity: false });
+
+    IEnumerable<Unit> IBotZone.LivingTargets(TeamType enemyOf) =>
+        _units.Values.Where(u => !u.IsDead && u.IsActive && u.Team != enemyOf && u.Team != TeamType.Neutral && !u.AdminSpectatorEntity &&
+                                 (u.PlayerId != null || u.IsHeroPracticeTarget));
+
+    IEnumerable<Unit> IBotZone.EnemyObjectives(TeamType enemyOf) =>
+        _units.Values.Where(u => !u.IsDead && u.Team != enemyOf && u.Team != TeamType.Neutral &&
+                                 u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective);
+
+    bool IBotZone.CombatAllowed => _zoneData.Phase.PhaseType is ZonePhaseType.Assault or ZonePhaseType.Assault2 or ZonePhaseType.SuddenDeath;
+
+    void IBotZone.Move(uint unitId, ulong time, ZoneTransform transform) => ReceivedMoveRequest(unitId, time, transform);
+    void IBotZone.SwitchGear(uint playerId, Key gearKey) => ReceivedSwitchGearRequest(0, playerId, gearKey, BotServiceZone.Create());
+    void IBotZone.Cast(uint playerId, CastData cast) => ReceivedCastRequest(playerId, cast);
+    void IBotZone.CreateProjectile(ulong shotId, ProjectileInfo info) => ReceivedProjCreateRequest(shotId, info, null);
+    void IBotZone.Hit(ulong time, ulong shotId, HitData hit) => ReceivedHit(time, new Dictionary<ulong, HitData> { [shotId] = hit });
+    void IBotZone.DropProjectile(ulong shotId) => ReceivedProjDropRequest(shotId);
+    void IBotZone.StartReload(uint playerId) => ReceivedStartReloadRequest(0, playerId, BotServiceZone.Create());
+    void IBotZone.FinishReload(uint playerId)
+    {
+        ReceivedReloadRequest(0, playerId, BotServiceZone.Create());
+        ReceivedReloadEndRequest(playerId);
+    }
+}
+
+// The zone channel of a bot: everything sent to "its client" is discarded.
+public class BotServiceZone : DispatchProxy
+{
+    public static IServiceZone Create() => DispatchProxy.Create<IServiceZone, BotServiceZone>();
+
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+    {
+        var type = targetMethod?.ReturnType;
+        return type == null || type == typeof(void) || !type.IsValueType ? null : Activator.CreateInstance(type);
+    }
+}
