@@ -37,6 +37,11 @@ public interface IBotZone
     bool UnitInCell(int x, int y, int z);
     void StartBuild(uint playerId, BuildInfo info);
     void CancelBuild(uint playerId);
+    // Dashes.
+    void DashChargeStart(uint playerId, byte toolIndex);
+    bool? DashChargeEnd(uint playerId, byte toolIndex);   // null: refused; else whether it was a maximum charge
+    bool DashCast(uint playerId, byte toolIndex);         // false when the zone refused it (nothing paid)
+    void DashHit(uint playerId, byte toolIndex, HitData hit);
 }
 
 // A hero played by the server. Weapon modes are chosen with the hero profile rules (the same scoring as the
@@ -57,7 +62,7 @@ public sealed class ServerBot
     public string Name { get; }
 
     // Counters for tests and logs.
-    public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs;
+    public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused;
     public string LastMode { get; private set; } = "idle";
 
     private sealed class Choice
@@ -87,6 +92,17 @@ public sealed class ServerBot
     private Unit? _acquired, _healGoal;
     private BotProfileRule? _healRule;
     private readonly BotAimTracker _aim = new();
+
+    // A dash in progress (ToolLogicDash + PlayerMovementDash): charging until ChargeUntil, then flying along
+    // Direction at Speed until FlyUntil or the first unit or block within 2 m ahead of the eye.
+    private sealed class DashRun
+    {
+        public byte Tool; public Unit? Target; public float ChargeUntil, FlyUntil, Speed; public bool Flying, HitWithoutCollision;
+        public Vector3 Direction;
+    }
+    private DashRun? _dash;
+    private Vector3 _dashFrom;
+    public Action<string>? OnEvent { get; set; }
     public BotBuilder Builder { get; } = new();
     private ZonePhaseType? _buildPhase;
     private Vector3? _forcedGoal, _forcedFace;
@@ -118,11 +134,14 @@ public sealed class ServerBot
         var me = zone.PlayerUnit(PlayerId);
         if (me == null || me.IsDead || !me.IsActive)
         {
-            _current = null; _path.Clear(); _reloading = false; _aim.Clear(); LastMode = "dead";
+            _current = null; _path.Clear(); _reloading = false; _aim.Clear(); _dash = null; LastMode = "dead";
             if (me?.CurrentChannelData != null) zone.EndChannel(PlayerId);
             return;
         }
         var grid = new BotGrid(zone.Map, Team);
+
+        // A dash owns the hero's movement until it ends.
+        if (_dash != null) { TickDash(zone, me, grid, dt); return; }
 
         // Build phase: the builder plans once per build phase and drives movement; nothing to fight yet.
         if (zone.BuildAllowed)
@@ -187,6 +206,7 @@ public sealed class ServerBot
     private static bool Executable(Tool? tool) => tool switch
     {
         ToolChannel => true,
+        ToolDash => true,
         ToolShot { Bullet: ToolBulletProjectile or ToolBulletHitscan or ToolBulletUnitProjectile } => true,
         ToolSpinup { Bullet: ToolBulletProjectile or ToolBulletHitscan } => true,
         ToolThrow { Bullet: ToolBulletProjectile } => true,
@@ -456,6 +476,12 @@ public sealed class ServerBot
         var logic = gear.GetTool(c.Tool);
         if (c.Target != _acquired) { _acquired = c.Target; _acquiredAt = _clock; }
         if (logic?.Tool is ToolChannel channelTool && c.Target != null) { FireChannel(zone, me, grid, c, logic, channelTool); return; }
+        if (logic?.Tool is ToolDash dashTool && c.Target != null)
+        {
+            if (_clock < _nextShot || _clock - _acquiredAt < ReactionSeconds || !logic.IsEnoughAmmoToUse()) return;
+            StartDash(zone, me, grid, c, dashTool);
+            return;
+        }
         if (logic?.Tool == null || c.Target == null || _clock < _nextShot || _clock - _acquiredAt < ReactionSeconds) return;
         if (!logic.IsEnoughAmmoToUse())
         {
@@ -623,6 +649,142 @@ public sealed class ServerBot
             Crit = false
         });
         CountHit(target);
+    }
+
+    // Dashes (Boxer's Blitz, Roly's booster): charge long enough for the far dash when the target is beyond the
+    // short one, then fly at the target as the client's PlayerMovementDash does.
+    private void StartDash(IBotZone zone, Unit me, BotGrid grid, Choice c, ToolDash tool)
+    {
+        var target = c.Target!;
+        var eye = Eye(me);
+        var distance = Vector3.Distance(me.Transform.Position, target.Transform.Position);
+        if (distance > me.DashDistance(tool.MaxDashDistance) + 1.5f || !grid.Visible(eye, target.GetMidpoint())) return;
+        // The dash probe stops on any hero (PlayerMovementDash / RaycastDash: hero triggers of both teams), so like a
+        // player the bot dashes only with a clear lane to its target.
+        var lane = target.GetMidpoint() with { Y = eye.Y };
+        if (zone.LivingHeroes().Concat(zone.LivingTargets(Team)).Distinct()
+            .Any(u => u.Id != target.Id && u.PlayerId != PlayerId && HitsUnit(u, eye, lane, 0.3f, out _))) return;
+        var full = tool.MaxChargeTime > 0f && distance > me.DashDistance(tool.MinDashDistance) + 0.5f;
+        zone.DashChargeStart(PlayerId, c.Tool);
+        DashTries++;
+        _dash = new DashRun
+        {
+            Tool = c.Tool, Target = target, HitWithoutCollision = tool.HitWithoutCollision,
+            ChargeUntil = _clock + (full ? tool.MaxChargeTime + 0.05f : Math.Max(0f, tool.MinChargeTime))
+        };
+        _nextShot = _clock + 1f;
+        TickDash(zone, me, grid, 0f);
+    }
+
+    private void TickDash(IBotZone zone, Unit me, BotGrid grid, float dt)
+    {
+        var d = _dash!;
+        var tool = me.CurrentGear?.GetTool(d.Tool)?.Tool as ToolDash;
+        if (tool == null) { _dash = null; return; }
+        var pos = me.Transform.Position;
+        if (!d.Flying)
+        {
+            // Charging: stand and face the target (the hero may still walk unless the tool roots it).
+            if (d.Target is { IsDead: false } t)
+            {
+                var face = t.GetMidpoint() - Eye(me);
+                _yaw = MathF.Atan2(face.X, face.Z);
+                _pitch = -MathF.Atan2(face.Y, new Vector2(face.X, face.Z).Length());
+            }
+            SendMove(zone, me, pos, Vector3.Zero, false, false);
+            if (_clock < d.ChargeUntil) return;
+            var max = zone.DashChargeEnd(PlayerId, d.Tool);
+            if (max == null || !zone.DashCast(PlayerId, d.Tool)) { DashRefused++; _dash = null; return; }
+            var distance = me.DashDistance(max.Value ? tool.MaxDashDistance : tool.MinDashDistance);
+            var time = Math.Max(0.05f, me.DashTime(max.Value ? tool.MaxDashTime : tool.MinDashTime));
+            // The client dashes along the crosshair; the bot's crosshair is on the target, with its aim error.
+            var aimAt = d.Target?.GetMidpoint() ?? Eye(me) + Vector3.Transform(Vector3.UnitZ, Quaternion.CreateFromYawPitchRoll(_yaw, 0f, 0f));
+            var dir = BotAim.Offset(Vector3.Normalize(aimAt - Eye(me)), _aim.Offset);
+            dir.Y = 0f;   // along the ground: the bot's movement keeps the hero on the floor
+            d.Direction = dir.LengthSquared() > 1e-4f ? Vector3.Normalize(dir) : Vector3.UnitZ;
+            d.Speed = distance / time;
+            d.FlyUntil = _clock + time;
+            d.Flying = true;
+            Dashes++;
+            _dashFrom = pos;
+            OnEvent?.Invoke($"dash {(max.Value ? "max" : "min")} {distance:0.0} m in {time:0.00} s, target at {(d.Target == null ? -1 : Vector3.Distance(pos, d.Target.Transform.Position)):0.0} m");
+            return;
+        }
+
+        // Flying: the client's RaycastDash probe, 2 m ahead of the eye with a 0.3 m radius, stops at the first
+        // unit (not the bot) or block.
+        var eye = Eye(me);
+        var ahead = eye + d.Direction * 2f;
+        Unit? hit = null; var hitPoint = ahead; var best = float.MaxValue;
+        foreach (var u in zone.LivingHeroes().Concat(zone.LivingTargets(Team)).Distinct())
+        {
+            if (u.PlayerId == PlayerId) continue;
+            if (!HitsUnit(u, eye, ahead, 0.3f, out var p)) continue;
+            var dist = Vector3.Distance(eye, p);
+            if (dist < best) { best = dist; hit = u; hitPoint = p; }
+        }
+        var wall = hit == null ? grid.FirstBlocked(eye, ahead) : null;
+        if (hit != null || wall != null)
+        {
+            var point = hit != null ? hitPoint : wall!.Value;
+            zone.DashHit(PlayerId, d.Tool, new HitData { InsidePoint = point, OutsideShift = BlockShift.None,
+                Normal = ZoneTransformHelper.ToVector3s(-d.Direction), TargetId = hit?.Id, Crit = false });
+            if (hit != null) { DashHits++; CountHit(hit); }
+            EndDash(zone, me, hit != null ? "hit " + (hit.UnitCard?.Id ?? "unit") : "hit a block");
+            return;
+        }
+        // Like the character controller: slide along a wall (keep the free axis) and climb a one-block step.
+        var step = d.Direction * d.Speed * dt;
+        bool BodyFits(Vector3 p, float feet) =>
+            grid.Clear((int)MathF.Floor(p.X), (int)MathF.Floor(feet + 0.1f), (int)MathF.Floor(p.Z)) &&
+            grid.Clear((int)MathF.Floor(p.X), (int)MathF.Floor(feet + 1.1f), (int)MathF.Floor(p.Z));
+        Vector3? moved = null;
+        foreach (var candidate in new[] { pos + step, pos + new Vector3(step.X, 0, 0), pos + new Vector3(0, 0, step.Z) })
+        {
+            if (Horizontal(candidate - pos) < Horizontal(step) * 0.3f) continue;
+            if (BodyFits(candidate, pos.Y)) { moved = candidate; break; }
+            var up = MathF.Floor(pos.Y + 0.1f) + 1f;
+            if (BodyFits(candidate, up) && grid.Clear((int)MathF.Floor(pos.X), (int)MathF.Floor(pos.Y + 2.1f), (int)MathF.Floor(pos.Z)))
+            { moved = candidate with { Y = up }; break; }
+        }
+        var blocked = moved == null;
+        if (moved is { } next)
+        {
+            var floor = FloorBelow(grid, next);
+            next.Y = floor < next.Y ? Math.Max(floor, next.Y - FallSpeed * dt) : next.Y;
+            SendMove(zone, me, next, d.Direction * d.Speed, true, false);
+        }
+        if (blocked || _clock >= d.FlyUntil)
+        {
+            if (d.HitWithoutCollision)   // PlayerMovementDash.CreateMissHit: 0.3 m ahead of the camera; the zone treats it as a miss
+                zone.DashHit(PlayerId, d.Tool, new HitData { InsidePoint = eye + d.Direction * 0.3f, OutsideShift = BlockShift.None,
+                    Normal = ZoneTransformHelper.ToVector3s(-d.Direction * 0.1f), TargetId = null, Crit = false });
+            EndDash(zone, me, blocked ? "body blocked" : "time");
+        }
+    }
+
+    private void EndDash(IBotZone zone, Unit me, string why)
+    {
+        var target = _dash?.Target;
+        OnEvent?.Invoke($"dash ended: {why}; moved {Horizontal(me.Transform.Position - _dashFrom):0.0} m, target now " +
+                        $"{(target == null ? -1 : Vector3.Distance(me.Transform.Position, target.Transform.Position)):0.0} m");
+        _dash = null;
+        SendMove(zone, me, me.Transform.Position, Vector3.Zero, false, false);
+        _lastPlan = -10f;   // replan from where the dash ended
+    }
+
+    private void SendMove(IBotZone zone, Unit me, Vector3 position, Vector3 velocity, bool dash, bool jump)
+    {
+        _velocity = velocity;
+        var local = Vector3.Transform(velocity, Quaternion.Inverse(Quaternion.CreateFromYawPitchRoll(_yaw, 0f, 0f)));
+        zone.Move(me.Id, NowMs(), new ZoneTransform
+        {
+            Position = position,
+            Rotation = ZoneTransformHelper.ToVector3s(Quaternion.CreateFromYawPitchRoll(_yaw, _pitch, 0f)),
+            LocalVelocity = ZoneTransformHelper.ToVector3s(local),
+            IsJump = jump, IsDash = dash
+        });
+        Moves++;
     }
 
     // Channels (Tony's caulk gun): start on the target once the reaction delay has passed, and hold while the

@@ -65,6 +65,7 @@ public partial class GameZone : IBotZone
         unit.ZoneService = service;
         var bot = new ServerBot(playerId, heroKey, team, name, (int)playerId);
         bot.Builder.OnEvent = e => Log.Info(LogCat.Match, $"Server bot {name} build: {e}");
+        bot.OnEvent = e => Log.Info(LogCat.Match, $"Server bot {name}: {e}");
         _bots[playerId] = bot;
         Log.Info(LogCat.Match, $"Server bot added: {name} ({heroKey}) team={team} player={playerId} unit={unit.Id} zone={DiagnosticName}");
         return bot;
@@ -100,7 +101,7 @@ public partial class GameZone : IBotZone
             if (!report) continue;
             var unit = ((IBotZone)this).PlayerUnit(bot.PlayerId);
             Log.Info(LogCat.Match, $"Server bot {bot.Name}: mode={bot.LastMode} shots={bot.Shots} hits={bot.Hits} moves={bot.Moves} " +
-                $"plans={bot.Plans} switches={bot.GearSwitches} reloads={bot.Reloads} channels={bot.Channels} pulses={bot.Pulses} orbs={bot.Orbs} allyHits={bot.AllyHits} health={(unit == null ? "none" : unit.HealthPercentage.ToString("0.00"))} " +
+                $"plans={bot.Plans} switches={bot.GearSwitches} reloads={bot.Reloads} channels={bot.Channels} pulses={bot.Pulses} orbs={bot.Orbs} dashes={bot.Dashes}/{bot.DashTries} refused={bot.DashRefused} dashHits={bot.DashHits} allyHits={bot.AllyHits} health={(unit == null ? "none" : unit.HealthPercentage.ToString("0.00"))} " +
                 $"dead={unit?.IsDead} pos={unit?.Transform.Position}" +
                 (bot.Builder.Planned ? $" build[{bot.Builder.Summary()}] last: {bot.Builder.LastEvent}" : ""));
         }
@@ -154,6 +155,53 @@ public partial class GameZone : IBotZone
             System.Numerics.Vector3.One - UnitSizeHelper.ImprecisionVector)).Any(u => !u.IsDead);
     void IBotZone.StartBuild(uint playerId, BuildInfo info) => ReceivedBuildRequest(0, playerId, info, BotServiceZone.Create());
     void IBotZone.CancelBuild(uint playerId) => ReceivedCancelBuildRequest(playerId);
+    void IBotZone.DashChargeStart(uint playerId, byte toolIndex) => ReceivedDashChargeStartRequest(playerId, toolIndex);
+    bool? IBotZone.DashChargeEnd(uint playerId, byte toolIndex)
+    {
+        // The reply goes to the client's rpc; the bot reads the outcome from a recording channel instead.
+        var reply = new BotDashReply();
+        ReceivedDashChargeEndRequest(0, playerId, toolIndex, reply.Service);
+        return reply.Max;
+    }
+    bool IBotZone.DashCast(uint playerId, byte toolIndex)
+    {
+        // Accepted casts pay ammo (when the tool uses any) and broadcast the cast.
+        var unit = ((IBotZone)this).PlayerUnit(playerId);
+        var ammo = unit?.CurrentGear?.GetTool(toolIndex)?.GetAmmoData();
+        var before = ammo == null ? 0f : ammo.Mag + ammo.Pool;
+        var paysAmmo = unit?.CurrentGear?.GetTool(toolIndex)?.Tool?.Ammo?.Rate is > 0f && ammo != null;
+        ReceivedDashCastRequest(playerId, toolIndex);
+        return !paysAmmo || ammo!.Mag + ammo.Pool < before;
+    }
+    void IBotZone.DashHit(uint playerId, byte toolIndex, HitData hit) => ReceivedDashHitRequest(playerId, toolIndex, hit);
+}
+
+// Records the dash charge reply a client would receive (SendDashEndChargeSuccess / Fail).
+public class BotDashReply
+{
+    public bool? Max { get; private set; }
+    public IServiceZone Service { get; }
+
+    public BotDashReply()
+    {
+        Service = DispatchProxy.Create<IServiceZone, BotRecordingServiceZone>();
+        ((BotRecordingServiceZone)(object)Service).OnCall = (name, args) =>
+        {
+            if (name == nameof(IServiceZone.SendDashEndChargeSuccess) && args is [_, bool max, ..]) Max = max;
+        };
+    }
+}
+
+public class BotRecordingServiceZone : DispatchProxy
+{
+    public Action<string, object?[]>? OnCall { get; set; }
+
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+    {
+        if (targetMethod != null) OnCall?.Invoke(targetMethod.Name, args ?? []);
+        var type = targetMethod?.ReturnType;
+        return type == null || type == typeof(void) || !type.IsValueType ? null : Activator.CreateInstance(type);
+    }
 }
 
 // The zone channel of a bot: everything sent to "its client" is discarded.
