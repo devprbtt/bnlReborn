@@ -4,6 +4,8 @@ using BNLReloadedServer.BaseTypes;
 using BNLReloadedServer.Bots;
 using BNLReloadedServer.Database;
 using BNLReloadedServer.Logging;
+using BNLReloadedServer.Octree_Extensions;
+using BNLReloadedServer.ProtocolHelpers;
 using BNLReloadedServer.Service;
 
 namespace BNLReloadedServer.ServerTypes;
@@ -36,14 +38,19 @@ public partial class GameZone : IBotZone
         var playerId = FirstBotPlayerId + (uint)Interlocked.Increment(ref _botCounter);
         var name = "[BOT] " + (hero.Name?.Text ?? hero.Id ?? "Hero").Split(' ', 2)[0].Trim('\'', '"');
         var devices = new Dictionary<int, Key>();
+        var deviceLevels = new Dictionary<Key, int>();   // the build path reads a level for every device group
         if (data.DefaultDevices != null)
-            for (var i = 0; i < data.DefaultDevices.Count && i < 8; i++) devices[i + 1] = data.DefaultDevices[i];
+            for (var i = 0; i < data.DefaultDevices.Count && i < 8; i++)
+            {
+                devices[i + 1] = data.DefaultDevices[i];
+                if (Databases.Catalogue.GetCard<CardDevice>(data.DefaultDevices[i]) is { } deviceCard) deviceLevels[deviceCard.GroupKey] = 1;
+            }
         var lobby = new PlayerLobbyState
         {
             PlayerId = playerId, SteamId = null, Nickname = name, SquadId = null, Role = PlayerRoleType.None, PlayerLevel = 1,
             SelectedBadges = new Dictionary<BadgeType, List<Key>>(), Team = team, Hero = heroKey, Devices = devices, Perks = [],
             RestrictedHeroes = [], SkinKey = data.Skins is { Count: > 0 } skins ? skins[0] : Key.None, Ready = true, CanLoadout = true,
-            Status = LobbyStatus.Online, LookingForFriends = false, DeviceLevels = new Dictionary<Key, int>()
+            Status = LobbyStatus.Online, LookingForFriends = false, DeviceLevels = deviceLevels
         };
         var service = BotServiceZone.Create();
         _playerLobbyInfo[playerId] = lobby;
@@ -57,6 +64,7 @@ public partial class GameZone : IBotZone
         }
         unit.ZoneService = service;
         var bot = new ServerBot(playerId, heroKey, team, name, (int)playerId);
+        bot.Builder.OnEvent = e => Log.Info(LogCat.Match, $"Server bot {name} build: {e}");
         _bots[playerId] = bot;
         Log.Info(LogCat.Match, $"Server bot added: {name} ({heroKey}) team={team} player={playerId} unit={unit.Id} zone={DiagnosticName}");
         return bot;
@@ -93,7 +101,8 @@ public partial class GameZone : IBotZone
             var unit = ((IBotZone)this).PlayerUnit(bot.PlayerId);
             Log.Info(LogCat.Match, $"Server bot {bot.Name}: mode={bot.LastMode} shots={bot.Shots} hits={bot.Hits} moves={bot.Moves} " +
                 $"plans={bot.Plans} switches={bot.GearSwitches} reloads={bot.Reloads} channels={bot.Channels} pulses={bot.Pulses} orbs={bot.Orbs} allyHits={bot.AllyHits} health={(unit == null ? "none" : unit.HealthPercentage.ToString("0.00"))} " +
-                $"dead={unit?.IsDead} pos={unit?.Transform.Position}");
+                $"dead={unit?.IsDead} pos={unit?.Transform.Position}" +
+                (bot.Builder.Planned ? $" build[{bot.Builder.Summary()}] last: {bot.Builder.LastEvent}" : ""));
         }
     }
 
@@ -133,6 +142,18 @@ public partial class GameZone : IBotZone
     IEnumerable<Unit> IBotZone.OwnedUnitProjectiles(uint playerId) =>
         _units.Values.Where(u => u.OwnerPlayerId == playerId && u.ProjectileUnitData != null && !u.IsDead);
     void IBotZone.UnitProjectileHit(uint unitId, HitData hit) => ReceivedUnitProjectileHit(unitId, hit);
+    bool IBotZone.BuildAllowed => _zoneData.Phase.PhaseType is ZonePhaseType.Build or ZonePhaseType.Build2;
+    ZonePhaseType IBotZone.Phase => _zoneData.Phase.PhaseType;
+    CardMatch? IBotZone.Match => _zoneData.MatchCard;
+    IEnumerable<Unit> IBotZone.Objectives() =>
+        _units.Values.Where(u => !u.IsDead && u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective);
+    IEnumerable<Unit> IBotZone.OwnedUnits(uint playerId) =>
+        _units.Values.Where(u => u.OwnerPlayerId == playerId && u.PlayerId == null && !u.IsDead && u.ProjectileUnitData == null);
+    bool IBotZone.UnitInCell(int x, int y, int z) =>
+        _unitOctree.GetColliding(new BoundingBoxEx(new System.Numerics.Vector3(x + 0.5f, y + 0.5f, z + 0.5f),
+            System.Numerics.Vector3.One - UnitSizeHelper.ImprecisionVector)).Any(u => !u.IsDead);
+    void IBotZone.StartBuild(uint playerId, BuildInfo info) => ReceivedBuildRequest(0, playerId, info, BotServiceZone.Create());
+    void IBotZone.CancelBuild(uint playerId) => ReceivedCancelBuildRequest(playerId);
 }
 
 // The zone channel of a bot: everything sent to "its client" is discarded.

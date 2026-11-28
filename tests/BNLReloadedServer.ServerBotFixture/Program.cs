@@ -66,6 +66,30 @@ var blockedPath = new BotGrid(gatedMap, TeamType.Team2).FindPath(new Vector3(6.5
 Check(blockedPath.Count == 0 || Vector2.Distance(new Vector2(blockedPath[^1].Position.X, blockedPath[^1].Position.Z), new Vector2(11.5f, 6.5f)) > 0.8f,
     "the other team cannot route through the gate");
 
+// 4b. Build placement: the client's floor-placement rules, on the same map.
+var wallDevice = new CardDevice { Id = "device_fixture_block", AttachFloor = true, FullBlock = true };
+var tallUnit = new CardUnit { Id = "unit_fixture_tall_device", Size = new Vector3s(1, 2, 1) };
+bool NoUnit(int x, int y, int z) => false;
+Check(BotBuilder.CanPlaceOnFloor(map, wallDevice, stone, 1, 1, 1, NoUnit), "a block can go on the floor");
+Check(!BotBuilder.CanPlaceOnFloor(map, wallDevice, stone, 5, 1, 1, NoUnit), "not inside a solid block");
+Check(!BotBuilder.CanPlaceOnFloor(map, wallDevice, stone, 1, 3, 1, NoUnit), "not floating (air below)");
+Check(!BotBuilder.CanPlaceOnFloor(map, wallDevice, stone, 1, 1, 1, (x, y, z) => x == 1 && y == 1 && z == 1), "not where a unit stands");
+Check(BotBuilder.CanPlaceOnFloor(map, wallDevice, tallUnit, 1, 1, 1, NoUnit), "a two-high device fits under open sky");
+var ceiling = raw.ToArray();
+BitConverter.TryWriteBytes(ceiling.AsSpan(((2 * sy + 2) * sz + 2) * BlockBinary.Size, 2), (ushort)1);   // a block at head height over (2,1,2)
+var ceilingMap = new MapBinary(3, ceiling.Zip(0).ToArray(), new Vector3s(sx, sy, sz), -1, new MapUpdater((_, _) => { }, (_, _) => { }, _ => { }, _ => true));
+Check(BotBuilder.CanPlaceOnFloor(ceilingMap, wallDevice, stone, 2, 1, 2, NoUnit) && !BotBuilder.CanPlaceOnFloor(ceilingMap, wallDevice, tallUnit, 2, 1, 2, NoUnit),
+    "a two-high device needs its headroom; a block does not");
+var ground = new CardBlock { Id = "block_grounded_fixture", BlockId = 3, Solid = true, Passable = BlockPassableType.None, Grounded = true };
+((ServerCatalogue)Databases.Catalogue).Replicate(new List<Card> { air, stone, gate, ground });
+var groundedRaw = raw.ToArray();
+BitConverter.TryWriteBytes(groundedRaw.AsSpan(((3 * sy + 0) * sz + 3) * BlockBinary.Size, 2), (ushort)3);
+var groundedMap = new MapBinary(3, groundedRaw.Zip(0).ToArray(), new Vector3s(sx, sy, sz), -1, new MapUpdater((_, _) => { }, (_, _) => { }, _ => { }, _ => true));
+Check(!BotBuilder.CanPlaceOnFloor(groundedMap, wallDevice, stone, 3, 1, 3, NoUnit) && BotBuilder.CanPlaceOnFloor(groundedMap, wallDevice, stone, 4, 1, 3, NoUnit),
+    "nothing builds on a 'grounded' block");
+Check(BotBuilder.GroundAt(grid, 1, 1, 4, 10, out var gy1) && gy1 == 1 && BotBuilder.GroundAt(grid, 5, 1, 0, 10, out var gy5) && gy5 == 2,
+    "ground search finds the floor and the step top");
+
 // 5. Aim: the bot's per-shot hit rate on enemy heroes matches recorded human players by distance.
 // Human numbers: tests/BNLReloadedServer.ReplayAccuracy over 32 recorded public matches (2026-10-29 cache), Sarge M60
 // primary, per cast: attempts = casts whose first bullet leaves within 6 degrees of an enemy hero, hit = that hero damaged within 1.5 s.

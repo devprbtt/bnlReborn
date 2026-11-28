@@ -28,6 +28,15 @@ public interface IBotZone
     void EndChannel(uint playerId);
     IEnumerable<Unit> OwnedUnitProjectiles(uint playerId);   // live projectile units the player's client would fly
     void UnitProjectileHit(uint unitId, HitData hit);
+    // Build phase.
+    bool BuildAllowed { get; }
+    ZonePhaseType Phase { get; }
+    CardMatch? Match { get; }
+    IEnumerable<Unit> Objectives();                       // every living objective, both teams
+    IEnumerable<Unit> OwnedUnits(uint playerId);          // living non-hero units the player owns (devices)
+    bool UnitInCell(int x, int y, int z);
+    void StartBuild(uint playerId, BuildInfo info);
+    void CancelBuild(uint playerId);
 }
 
 // A hero played by the server. Weapon modes are chosen with the hero profile rules (the same scoring as the
@@ -78,6 +87,11 @@ public sealed class ServerBot
     private Unit? _acquired, _healGoal;
     private BotProfileRule? _healRule;
     private readonly BotAimTracker _aim = new();
+    public BotBuilder Builder { get; } = new();
+    private ZonePhaseType? _buildPhase;
+    private Vector3? _forcedGoal, _forcedFace;
+    private float _forcedSight;
+    private bool _forced;
     private readonly BotBloom _bloom = new();
     private bool _reloading, _strafeRight;
     private List<BotGrid.Waypoint> _path = [];
@@ -109,6 +123,23 @@ public sealed class ServerBot
             return;
         }
         var grid = new BotGrid(zone.Map, Team);
+
+        // Build phase: the builder plans once per build phase and drives movement; nothing to fight yet.
+        if (zone.BuildAllowed)
+        {
+            if (_buildPhase != zone.Phase) { _buildPhase = zone.Phase; Builder.Reset(); }
+            if (!Builder.Planned) Builder.Plan(zone, me, grid, PlayerId);
+            (_forcedGoal, _forcedFace, _forcedSight) = Builder.Tick(zone, me, grid, PlayerId, _clock);
+            _current = null; _healGoal = null; _forced = true;
+            Steer(zone, me, grid, dt, null);
+            _forced = false;
+            return;
+        }
+        if (_buildPhase != null)
+        {
+            _buildPhase = null;
+            if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
+        }
 
         if (_clock >= _nextDecision)
         {
@@ -295,7 +326,11 @@ public sealed class ServerBot
         Vector3? goal = null;
         float goalRadius = 1.5f, sight = 0f;
         var mode = "idle";
-        if (target != null && _current != null)
+        if (_forced)
+        {
+            goal = _forcedGoal; goalRadius = 0.6f; sight = _forcedSight; mode = "build";
+        }
+        else if (target != null && _current != null)
         {
             var d = Vector3.Distance(pos, target.Transform.Position);
             var r = _current.Rule;
@@ -372,7 +407,8 @@ public sealed class ServerBot
         _velocity = (next - pos) / Math.Max(dt, 0.001f);
 
         // Face the target while fighting, else the way it walks.
-        var face = target != null && target.Id != me.Id ? target.GetMidpoint() - Eye(me) : new Vector3(_velocity.X, 0, _velocity.Z);
+        var face = _forced && _forcedFace is { } buildFace ? buildFace - Eye(me)
+            : target != null && target.Id != me.Id ? target.GetMidpoint() - Eye(me) : new Vector3(_velocity.X, 0, _velocity.Z);
         if (face.LengthSquared() > 0.0001f)
         {
             _yaw = MathF.Atan2(face.X, face.Z);
