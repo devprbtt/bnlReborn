@@ -64,6 +64,9 @@ public sealed class ServerBot
     // Counters for tests and logs.
     public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused;
     public string LastMode { get; private set; } = "idle";
+    // Tick failures, kept by the zone for log rate limiting.
+    public int Failures, ConsecutiveFailures;
+    public long LastFailureLog;
 
     private sealed class Choice
     {
@@ -86,7 +89,7 @@ public sealed class ServerBot
         public uint UnitId; public Vector3 Position, Direction; public float InitSpeed, Age; public bool Done;
     }
     private readonly Dictionary<uint, Orb> _orbs = new();
-    private readonly Queue<(Vector3 Dir, float Speed)> _orbLaunches = new();
+    private readonly Queue<(Vector3 Dir, float Speed, float At)> _orbLaunches = new();
     private Choice? _current;
     private float _clock, _nextDecision, _nextShot, _gearChosenAt, _reloadDone, _nextPlan, _strafeFlip, _acquiredAt, _lastPlan = -10f;
     private Unit? _acquired, _healGoal;
@@ -530,7 +533,7 @@ public sealed class ServerBot
                 ToolIndex = c.Tool, ShotPos = eye, UnitProjectileSpeed = unitBullet.MinSpeed,
                 Shots = [new ShotData { ShotId = NewShotId(), TargetPos = eye + dirs[0] * 100f }]
             });
-            _orbLaunches.Enqueue((dirs[0], unitBullet.MinSpeed));
+            _orbLaunches.Enqueue((dirs[0], unitBullet.MinSpeed, _clock));
             Shots++;
             _nextShot = _clock + Math.Max(0.3f, (orbShot.Timing?.PreAttackTime ?? 0f) + (orbShot.Timing?.AttackTime ?? 0.5f));
             return;
@@ -816,10 +819,12 @@ public sealed class ServerBot
     private void TickOrbs(IBotZone zone, float dt)
     {
         var live = zone.OwnedUnitProjectiles(PlayerId).ToList();
+        // A launch the zone refused never produces a unit: drop it rather than give its direction to a later orb.
+        while (_orbLaunches.Count > 0 && _clock - _orbLaunches.Peek().At > 1f) _orbLaunches.Dequeue();
         foreach (var u in live)
         {
             if (_orbs.ContainsKey(u.Id)) continue;
-            var (dir, speed) = _orbLaunches.Count > 0 ? _orbLaunches.Dequeue() : (Vector3.UnitZ, 0f);
+            var (dir, speed, _) = _orbLaunches.Count > 0 ? _orbLaunches.Dequeue() : (Vector3.UnitZ, 0f, 0f);
             _orbs[u.Id] = new Orb { UnitId = u.Id, Position = u.Transform.Position, Direction = dir, InitSpeed = speed };
             Orbs++;
         }

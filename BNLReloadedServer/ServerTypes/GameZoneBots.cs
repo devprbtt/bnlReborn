@@ -20,6 +20,8 @@ public partial class GameZone : IBotZone
     private static int _botCounter;
     private readonly Dictionary<uint, ServerBot> _bots = new();
     private long _lastBotTick, _lastBotReport;
+    private double _botTickMs, _botTickMaxMs;
+    private int _botTicks;
 
     public static bool IsBotPlayer(uint playerId) => playerId >= FirstBotPlayerId;
     public IReadOnlyCollection<ServerBot> Bots => _bots.Values;
@@ -34,6 +36,7 @@ public partial class GameZone : IBotZone
         var hero = Databases.Catalogue.GetCard<CardUnit>(heroKey);
         if (hero?.Data is not UnitDataPlayer data || data.Gears is not { Count: > 0 }) { error = "not a hero: " + heroKey; return null; }
         if (_bots.Count >= 10) { error = "bot limit reached (10)"; return null; }
+        if (BotProfiles.File.Rules.Count == 0) { error = "hero profiles not loaded: " + (BotProfiles.LoadError ?? BotProfiles.DefaultPath); return null; }
 
         var playerId = FirstBotPlayerId + (uint)Interlocked.Increment(ref _botCounter);
         var name = "[BOT] " + (hero.Name?.Text ?? hero.Id ?? "Hero").Split(' ', 2)[0].Trim('\'', '"');
@@ -71,6 +74,13 @@ public partial class GameZone : IBotZone
         return bot;
     }
 
+    private void RemoveBot(uint id)
+    {
+        if (!_bots.Remove(id)) return;
+        PlayerLeft(id, KickReason.MatchQuit);
+        _playerLobbyInfo.TryRemove(id, out _);
+    }
+
     public int RemoveBots()
     {
         var ids = _bots.Keys.ToList();
@@ -93,11 +103,36 @@ public partial class GameZone : IBotZone
         dt = Math.Clamp(dt, 0.005f, 0.25f);
         if (HasEnded || _zoneData.MatchEnded) return;
         var report = Stopwatch.GetElapsedTime(_lastBotReport, now).TotalSeconds >= 10;
-        if (report) _lastBotReport = now;
+        if (report)
+        {
+            if (_botTicks > 0)
+                Log.Info(LogCat.Match, $"Server bots: {_bots.Count} bots, tick {_botTickMs / _botTicks:0.000} ms average, " +
+                                       $"{_botTickMaxMs:0.000} ms max over {_botTicks} ticks (zone {DiagnosticName})");
+            _botTickMs = _botTickMaxMs = 0; _botTicks = 0;
+            _lastBotReport = now;
+        }
+        var tickStart = Stopwatch.GetTimestamp();
         foreach (var bot in _bots.Values.ToList())
         {
-            try { bot.Tick(this, dt); }
-            catch (Exception e) { Log.Error(LogCat.Match, $"Server bot {bot.Name} tick failed: {e}"); }
+            try { bot.Tick(this, dt); bot.ConsecutiveFailures = 0; }
+            catch (Exception e)
+            {
+                // A fault that repeats every tick must not flood the log (20 lines a second per bot): the first is
+                // logged in full, then a count every 10 s; a bot failing 200 ticks in a row (10 s) is removed.
+                bot.Failures++; bot.ConsecutiveFailures++;
+                if (bot.ConsecutiveFailures >= 200)
+                {
+                    Log.Error(LogCat.Match, $"Server bot {bot.Name} removed after {bot.ConsecutiveFailures} consecutive tick failures: {e.GetType().Name}: {e.Message}");
+                    RemoveBot(bot.PlayerId);
+                }
+                else if (bot.Failures == 1) { Log.Error(LogCat.Match, $"Server bot {bot.Name} tick failed: {e}"); bot.LastFailureLog = now; }
+                else if (Stopwatch.GetElapsedTime(bot.LastFailureLog, now).TotalSeconds >= 10)
+                {
+                    Log.Error(LogCat.Match, $"Server bot {bot.Name} tick failed again ({bot.Failures} in total): {e.GetType().Name}: {e.Message}");
+                    bot.LastFailureLog = now;
+                }
+                continue;
+            }
             if (!report) continue;
             var unit = ((IBotZone)this).PlayerUnit(bot.PlayerId);
             Log.Info(LogCat.Match, $"Server bot {bot.Name}: mode={bot.LastMode} shots={bot.Shots} hits={bot.Hits} moves={bot.Moves} " +
@@ -105,6 +140,9 @@ public partial class GameZone : IBotZone
                 $"dead={unit?.IsDead} pos={unit?.Transform.Position}" +
                 (bot.Builder.Planned ? $" build[{bot.Builder.Summary()}] last: {bot.Builder.LastEvent}" : ""));
         }
+        var spent = Stopwatch.GetElapsedTime(tickStart).TotalMilliseconds;
+        _botTickMs += spent; _botTicks++;
+        if (spent > _botTickMaxMs) _botTickMaxMs = spent;
     }
 
     // IBotZone ---------------------------------------------------------------------------------------------------
