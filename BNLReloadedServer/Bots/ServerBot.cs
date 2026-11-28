@@ -24,6 +24,8 @@ public interface IBotZone
     void DropProjectile(ulong shotId);
     void StartReload(uint playerId);
     void FinishReload(uint playerId);
+    void StartChannel(uint playerId, ChannelData channel);
+    void EndChannel(uint playerId);
 }
 
 // A hero played by the server. Weapon modes are chosen with the hero profile rules (the same scoring as the
@@ -32,9 +34,9 @@ public interface IBotZone
 public sealed class ServerBot
 {
     private const float DecideEvery = 0.2f, ReplanEvery = 1.5f, SwitchMargin = 1.2f, GearHold = 1.5f;
-    // Aim model (human-like, not an aimbot): a reaction delay after acquiring a target, a base error, more error while
-    // either side moves and with distance, plus the weapon's own cone.
-    private const float ReactionSeconds = 0.35f, BaseAimError = 2.2f, MovingAimError = 1.8f, TargetMovingAimError = 2.2f;
+    // Aim: a reaction delay after acquiring a target, then BotAim (a drifting human-fitted crosshair error plus the
+    // client's own cone, bloom and scatter).
+    public const float ReactionSeconds = 0.35f;
     private const float Gravity = 9.81f, JumpSpeed = 6f, FallSpeed = 12f, MinReplan = 0.5f;
     private const int MaxProjectileSteps = 400;
 
@@ -44,7 +46,7 @@ public sealed class ServerBot
     public string Name { get; }
 
     // Counters for tests and logs.
-    public int Shots, Hits, Moves, Plans, GearSwitches, Reloads;
+    public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits;
     public string LastMode { get; private set; } = "idle";
 
     private sealed class Choice
@@ -56,14 +58,17 @@ public sealed class ServerBot
     private sealed class Flight
     {
         public ulong ShotId; public Vector3 Position; public Vector3 Velocity; public float Gravity; public float Age;
-        public float Timeout; public bool HitOnTimeout; public float Radius;
+        public float Timeout; public bool HitOnTimeout; public float Radius; public bool Allies;
     }
 
     private readonly Random _random;
     private readonly List<Flight> _flights = [];
     private Choice? _current;
     private float _clock, _nextDecision, _nextShot, _gearChosenAt, _reloadDone, _nextPlan, _strafeFlip, _acquiredAt, _lastPlan = -10f;
-    private Unit? _acquired;
+    private Unit? _acquired, _healGoal;
+    private BotProfileRule? _healRule;
+    private readonly BotAimTracker _aim = new();
+    private readonly BotBloom _bloom = new();
     private bool _reloading, _strafeRight;
     private List<BotGrid.Waypoint> _path = [];
     private int _wp;
@@ -86,7 +91,12 @@ public sealed class ServerBot
         _clock += dt;
         TickFlights(zone, dt);
         var me = zone.PlayerUnit(PlayerId);
-        if (me == null || me.IsDead || !me.IsActive) { _current = null; _path.Clear(); _reloading = false; LastMode = "dead"; return; }
+        if (me == null || me.IsDead || !me.IsActive)
+        {
+            _current = null; _path.Clear(); _reloading = false; _aim.Clear(); LastMode = "dead";
+            if (me?.CurrentChannelData != null) zone.EndChannel(PlayerId);
+            return;
+        }
         var grid = new BotGrid(zone.Map, Team);
 
         if (_clock >= _nextDecision)
@@ -98,7 +108,25 @@ public sealed class ServerBot
         if (target != null && (target.IsDead || !target.IsActive)) { _current = null; target = null; }
 
         Steer(zone, me, grid, dt, target);
+        _bloom.Update(me.CurrentGear?.Card.ConeOfFire, _clock, dt, Horizontal(_velocity) > 1f, false);
+        if (target != null)
+        {
+            var d = Vector3.Distance(Eye(me), target.GetMidpoint());
+            _aim.Update(_random, AimProfile.Human, target, AimProfile.Human.Sigma(d, Horizontal(_velocity) > 1f, IsMoving(target)), dt);
+        }
+        else _aim.Clear();
+        // A channel stays on only while the bot still wants that tool on that target.
+        if (me.CurrentChannelData is { } channel &&
+            (_current == null || !zone.CombatAllowed || CurrentGearIndex(me) != _current.Gear ||
+             channel.ToolIndex != _current.Tool || channel.TargetUnit != _current.Target?.Id))
+            zone.EndChannel(PlayerId);
         if (_current != null && zone.CombatAllowed) Fire(zone, me, grid);
+    }
+
+    private static bool IsMoving(Unit u)
+    {
+        var v = ZoneTransformHelper.ToVector3(u.Transform.LocalVelocity);
+        return v.X * v.X + v.Z * v.Z > 1f;   // horizontal: grounded clients report a downward Y
     }
 
     // Decision ---------------------------------------------------------------------------------------------------
@@ -113,9 +141,10 @@ public sealed class ServerBot
         return 1f - 0.5f * (d - best) / (r.Max - best);
     }
 
-    // Modes the server bot can fire today: shots, spin-ups and throws (projectile or hitscan), and melee.
+    // Modes the server bot can fire today: shots, spin-ups and throws (projectile or hitscan), melee and channels.
     private static bool Executable(Tool? tool) => tool switch
     {
+        ToolChannel => true,
         ToolShot { Bullet: ToolBulletProjectile or ToolBulletHitscan } => true,
         ToolSpinup { Bullet: ToolBulletProjectile or ToolBulletHitscan } => true,
         ToolThrow { Bullet: ToolBulletProjectile } => true,
@@ -152,6 +181,7 @@ public sealed class ServerBot
                 }
             }
         }
+        (_healGoal, _healRule) = best == null ? HurtAllyToReach(me, allies, defaults) : (null, null);
         if (best == null) { _current = null; return; }
         if (_current != null && _current.Label == best.Label && _current.Target == best.Target) { _current.Score = best.Score; return; }
         var currentValid = _current != null && _current.Target is { IsDead: false } &&
@@ -160,6 +190,28 @@ public sealed class ServerBot
         if (currentValid && (best.Score <= _current!.Score * SwitchMargin || gearLocked)) return;
         if (_current == null || best.Gear != _current.Gear) _gearChosenAt = _clock;
         _current = best;
+    }
+
+    // With nothing to do in range, a bot that carries an ally heal walks to the most hurt ally it could heal.
+    private static (Unit?, BotProfileRule?) HurtAllyToReach(Unit me, List<Unit> allies, BotProfileDefaults defaults)
+    {
+        Unit? best = null; BotProfileRule? bestRule = null; var lowest = float.MaxValue;
+        for (var g = 1; g < me.Gears.Count && g <= 2; g++)
+        for (byte t = 0; t < 2; t++)
+        {
+            var logic = me.Gears[g].GetTool(t);
+            if (logic == null || !Executable(logic.Tool)) continue;
+            // Pools such as the caulk gun's only refill from pickups, stations and respawn: an empty tool heals no one.
+            if (!logic.IsEnoughAmmoToUse() && !me.Gears[g].IsPossibleToReload()) continue;
+            foreach (var rule in BotProfiles.For(me.Gears[g].Card.Id ?? "", t))
+            {
+                if (rule.Intent != "heal_ally") continue;
+                var below = rule.AllyBelow >= 0f ? rule.AllyBelow : defaults.AllyBelow;
+                foreach (var a in allies)
+                    if (Fraction(a) < below && Fraction(a) < lowest) { lowest = Fraction(a); best = a; bestRule = rule; }
+            }
+        }
+        return (best, bestRule);
     }
 
     private static Choice? Evaluate(BotProfileRule r, Unit me, List<Unit> enemies, List<Unit> allies, Vector3 eye, BotGrid grid,
@@ -216,7 +268,7 @@ public sealed class ServerBot
         {
             var d = Vector3.Distance(pos, target.Transform.Position);
             var r = _current.Rule;
-            var far = Math.Max(r.Min + 0.5f, Math.Min(r.BestRange, r.Max) * 0.9f);
+            var far = r.Intent == "heal_ally" ? Math.Max(r.Min + 0.5f, r.Max * 0.6f) : Math.Max(r.Min + 0.5f, Math.Min(r.BestRange, r.Max) * 0.9f);
             if (d > far) { goal = target.Transform.Position; sight = far; mode = "close"; }
             else if (d < r.Min + 0.3f)
             {
@@ -233,8 +285,21 @@ public sealed class ServerBot
         }
         else
         {
-            // Nothing to fire at: walk towards the nearest enemy hero, else the nearest enemy objective.
-            var hunt = zone.LivingTargets(Team).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position
+            // Nothing to fire at: walk to a hurt ally it can heal, else the nearest enemy hero, else the nearest
+            // enemy objective.
+            if (_healGoal is { IsDead: false } patient && _healRule != null)
+            {
+                // Into the heal rule's band with a clear line, or back out of it when too close.
+                var d = Vector3.Distance(pos, patient.Transform.Position);
+                if (d < _healRule.Min + 0.3f)
+                {
+                    var away = pos - patient.Transform.Position; away.Y = 0;
+                    goal = pos + (away.LengthSquared() > 0.01f ? Vector3.Normalize(away) : Vector3.UnitX) * 3f;
+                }
+                else { goal = patient.Transform.Position; sight = Math.Max(_healRule.Min + 0.5f, _healRule.Max * 0.6f); }
+                mode = "to-heal";
+            }
+            var hunt = goal.HasValue ? null : zone.LivingTargets(Team).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position
                        ?? zone.EnemyObjectives(Team).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position;
             if (hunt.HasValue) { goal = hunt; sight = 20f; mode = "hunt"; }
         }
@@ -319,6 +384,7 @@ public sealed class ServerBot
         }
         var logic = gear.GetTool(c.Tool);
         if (c.Target != _acquired) { _acquired = c.Target; _acquiredAt = _clock; }
+        if (logic?.Tool is ToolChannel channelTool && c.Target != null) { FireChannel(zone, me, grid, c, logic, channelTool); return; }
         if (logic?.Tool == null || c.Target == null || _clock < _nextShot || _clock - _acquiredAt < ReactionSeconds) return;
         if (!logic.IsEnoughAmmoToUse())
         {
@@ -332,18 +398,25 @@ public sealed class ServerBot
         var range = tool switch { ToolShot s => s.Range, ToolSpinup s => s.Range, ToolMelee m => m.Range, _ => 40f };
         if (range > 0 && Vector3.Distance(eye, aimPoint) > range + 1.5f && tool is not ToolThrow) return;
 
-        var baseDir = AimDirection(eye, aimPoint, speed, gravity);
+        // The target as a player would see it, partly led over the flight time; then the crosshair error and the
+        // gun's spread (BotAim.Fire).
+        {
+            var v = ZoneTransformHelper.ToVector3(c.Target.Transform.LocalVelocity);
+            var world = Vector3.Transform(v, ZoneTransformHelper.ToQuaternion(c.Target.Transform.Rotation));
+            world.Y = 0f;   // grounded clients report a downward Y; aim on the ground plane
+            var flight = speed > 0f && projectileKey != null ? Vector3.Distance(eye, aimPoint) / speed : 0f;
+            aimPoint = AimProfile.Human.AimPoint(aimPoint, world, flight);
+        }
         var bullets = tool switch { ToolShot s => s.Bullets, ToolSpinup s => s.Bullets, ToolThrow t => t.Bullets, _ => null };
-        var count = Math.Max(1, bullets?.Count ?? 1);
-        var cone = (gear.Card.ConeOfFire?.Angle ?? 1f) * 0.5f;
-        var distance = Vector3.Distance(eye, aimPoint);
-        var aimError = BaseAimError + (_velocity.LengthSquared() > 1f ? MovingAimError : 0f) +
-                       (c.Target.Transform.LocalVelocity != Vector3s.Zero ? TargetMovingAimError : 0f) + distance * 0.03f;
+        var bloomPerShot = tool switch { ToolShot s => s.Bloom, ToolSpinup s => s.Bloom, ToolThrow t => t.Bloom, _ => null } ?? 0f;
+        var dirs = BotAim.Fire(_random, AimProfile.Human, AimDirection(eye, aimPoint, speed, gravity), _aim, _bloom, gear.Card.ConeOfFire,
+            bloomPerShot, bullets, Vector3.Distance(eye, aimPoint), _clock, tool is ToolMelee);
+        if (dirs == null) return;   // letting the bloom settle
+        var allies = c.Rule.Intent == "heal_ally";
         var cast = new CastData { ToolIndex = c.Tool, ShotPos = eye, Shots = [] };
         var ids = new List<(ulong Id, Vector3 Dir)>();
-        for (var i = 0; i < count; i++)
+        foreach (var dir in dirs)
         {
-            var dir = Perturb(baseDir, aimError + (count > 1 ? cone : cone * 0.5f));
             var id = NewShotId();
             ids.Add((id, dir));
             cast.Shots.Add(new ShotData { ShotId = id, TargetPos = eye + dir * Math.Max(range, 10f) });
@@ -363,7 +436,7 @@ public sealed class ServerBot
             if (projectileKey == null)
             {
                 // Hitscan: resolve the ray now.
-                ResolveRay(zone, grid, id, eye, dir, Math.Max(range, 10f), me.Team);
+                ResolveRay(zone, grid, id, eye, dir, Math.Max(range, 10f), me, allies);
                 continue;
             }
             zone.CreateProjectile(id, new ProjectileInfo
@@ -373,7 +446,7 @@ public sealed class ServerBot
                 Speed = speed, OwnerUnitId = me.Id, OwnerTeam = me.Team
             });
             _flights.Add(new Flight { ShotId = id, Position = eye, Velocity = dir * speed, Gravity = gravity, Timeout = timeout,
-                HitOnTimeout = hitOnTimeout, Radius = radius });
+                HitOnTimeout = hitOnTimeout, Radius = radius, Allies = allies });
         }
     }
 
@@ -405,52 +478,35 @@ public sealed class ServerBot
         return Vector3.Normalize(flat * MathF.Cos(angle) + Vector3.UnitY * MathF.Sin(angle));
     }
 
-    private Vector3 Perturb(Vector3 dir, float degrees)
-    {
-        // Gaussian error around the aim direction.
-        double u1 = 1.0 - _random.NextDouble(), u2 = _random.NextDouble();
-        var magnitude = (float)(Math.Sqrt(-2.0 * Math.Log(u1)) * degrees * Math.PI / 180.0 * 0.5);
-        var angle = (float)(2 * Math.PI * u2);
-        var side = Vector3.Normalize(Vector3.Cross(dir, MathF.Abs(dir.Y) < 0.99f ? Vector3.UnitY : Vector3.UnitX));
-        var upward = Vector3.Cross(side, dir);
-        return Vector3.Normalize(dir + (side * MathF.Cos(angle) + upward * MathF.Sin(angle)) * MathF.Tan(magnitude));
-    }
-
     private static Quaternion LookRotation(Vector3 dir) =>
         Quaternion.CreateFromYawPitchRoll(MathF.Atan2(dir.X, dir.Z), -MathF.Asin(Math.Clamp(dir.Y, -1f, 1f)), 0f);
 
     // A unit's hit box: its card size around its midpoint.
     private static bool HitsUnit(Unit u, Vector3 a, Vector3 b, float radius, out Vector3 point)
     {
-        point = default;
         var size = u.UnitCard?.Size;
         var half = new Vector3((size?.x ?? 1) * 0.5f + radius, (size?.y ?? 2) * 0.5f + radius, (size?.z ?? 1) * 0.5f + radius);
-        var centre = u.GetMidpoint();
-        // Slab test of segment a->b against the box.
-        var d = b - a;
-        float tMin = 0f, tMax = 1f;
-        for (var axis = 0; axis < 3; axis++)
-        {
-            var o = axis == 0 ? a.X - centre.X : axis == 1 ? a.Y - centre.Y : a.Z - centre.Z;
-            var dd = axis == 0 ? d.X : axis == 1 ? d.Y : d.Z;
-            var h = axis == 0 ? half.X : axis == 1 ? half.Y : half.Z;
-            if (MathF.Abs(dd) < 1e-6f) { if (MathF.Abs(o) > h) return false; continue; }
-            var t1 = (-h - o) / dd; var t2 = (h - o) / dd;
-            if (t1 > t2) (t1, t2) = (t2, t1);
-            tMin = Math.Max(tMin, t1); tMax = Math.Min(tMax, t2);
-            if (tMin > tMax) return false;
-        }
-        point = a + d * tMin;
-        return true;
+        return BotAim.SegmentHitsBox(a, b, u.GetMidpoint(), half, out point);
     }
 
-    private void ResolveRay(IBotZone zone, BotGrid grid, ulong id, Vector3 origin, Vector3 dir, float range, TeamType team)
+    // What a shot can strike: enemy heroes and practice targets, plus allied heroes (never the bot itself) for heals.
+    private IEnumerable<Unit> ShotTargets(IBotZone zone, bool allies) =>
+        allies ? zone.LivingTargets(Team).Concat(zone.LivingHeroes().Where(u => u.Team == Team && u.PlayerId != PlayerId))
+               : zone.LivingTargets(Team);
+
+    private void CountHit(Unit? target)
+    {
+        if (target == null) return;
+        if (target.Team == Team) AllyHits++; else Hits++;
+    }
+
+    private void ResolveRay(IBotZone zone, BotGrid grid, ulong id, Vector3 origin, Vector3 dir, float range, Unit me, bool allies)
     {
         var end = origin + dir * range;
         var blocked = grid.FirstBlocked(origin, end);
         var limit = blocked ?? end;
         Unit? hitUnit = null; var hitPoint = limit; var bestDistance = Vector3.Distance(origin, limit);
-        foreach (var u in zone.LivingTargets(team))
+        foreach (var u in ShotTargets(zone, allies))
         {
             if (!HitsUnit(u, origin, limit, 0f, out var p)) continue;
             var dist = Vector3.Distance(origin, p);
@@ -470,17 +526,40 @@ public sealed class ServerBot
             TargetId = target?.Id,
             Crit = false
         });
-        if (target != null) Hits++;
+        CountHit(target);
+    }
+
+    // Channels (Tony's caulk gun): start on the target once the reaction delay has passed, and hold while the
+    // target stays in the tool's range and sight; the zone applies the pulses and drains ammo, and ends the channel
+    // itself when ammo runs out. Tick() ends it when the bot's choice moves on.
+    private void FireChannel(IBotZone zone, Unit me, BotGrid grid, Choice c, ToolLogic logic, ToolChannel channel)
+    {
+        var target = c.Target!;
+        var eye = Eye(me);
+        var point = target.GetMidpoint();
+        var reachable = Vector3.Distance(eye, point) <= channel.Range + 0.6f && grid.Visible(eye, point);
+        if (me.CurrentChannelData is { } live && live.ToolIndex == c.Tool && live.TargetUnit == target.Id)
+        {
+            if (!reachable) zone.EndChannel(PlayerId);
+            return;
+        }
+        if (!reachable || _clock < _nextShot || _clock - _acquiredAt < ReactionSeconds) return;
+        if (!logic.IsEnoughAmmoToUse(channel.Ammo?.Rate)) return;
+        zone.StartChannel(PlayerId, new ChannelData { ToolIndex = c.Tool, HitPos = point, TargetUnit = target.Id });
+        _nextShot = _clock + 0.3f;   // no faster restarts than a player's re-press
+        if (me.CurrentChannelData != null) Channels++;
     }
 
     private void TickFlights(IBotZone zone, float dt)
     {
         if (_flights.Count == 0) return;
         var grid = new BotGrid(zone.Map, Team);
-        var targets = zone.LivingTargets(Team).ToList();
+        var enemies = zone.LivingTargets(Team).ToList();
+        var withAllies = enemies.Concat(zone.LivingHeroes().Where(u => u.Team == Team && u.PlayerId != PlayerId)).ToList();
         for (var i = _flights.Count - 1; i >= 0; i--)
         {
             var f = _flights[i];
+            var targets = f.Allies ? withAllies : enemies;
             var done = false;
             var steps = Math.Max(1, (int)MathF.Ceiling(dt / 0.02f));
             var h = dt / steps;
@@ -495,7 +574,7 @@ public sealed class ServerBot
                     if (!HitsUnit(u, from, to, f.Radius, out var p)) continue;
                     zone.Hit(NowMs(), f.ShotId, new HitData { InsidePoint = p, OutsideShift = BlockShift.None,
                         Normal = ZoneTransformHelper.ToVector3s(-Vector3.Normalize(f.Velocity)), TargetId = u.Id, Crit = false });
-                    Hits++;
+                    CountHit(u);
                     done = true;
                     break;
                 }

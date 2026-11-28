@@ -66,4 +66,87 @@ var blockedPath = new BotGrid(gatedMap, TeamType.Team2).FindPath(new Vector3(6.5
 Check(blockedPath.Count == 0 || Vector2.Distance(new Vector2(blockedPath[^1].Position.X, blockedPath[^1].Position.Z), new Vector2(11.5f, 6.5f)) > 0.8f,
     "the other team cannot route through the gate");
 
+// 5. Aim: the bot's per-shot hit rate on enemy heroes matches recorded human players by distance.
+// Human numbers: tests/BNLReloadedServer.ReplayAccuracy over 32 recorded public matches (2026-10-29 cache), Sarge M60
+// primary, per cast: attempts = casts whose first bullet leaves within 6 degrees of an enemy hero, hit = that hero damaged within 1.5 s.
+// Simulation: the bot's own aim tracker, bloom and scatter on 50 ms server ticks against a strafing 1x2x1 hero.
+var m60Cone = new ConeOfFire { Angle = 1f, MaxBloom = 2f, ResetDelay = 0.2f, ResetSpeed = 15f };
+(float Rate, int Attempts) SimulateAim(AimProfile profile, float lo, float hi, ConeOfFire cone, float bloomPerShot, float attackTime,
+    MultipleBullets? bullets, float speed, float radius, int seed)
+{
+    var random = new Random(seed);
+    int attempts = 0, hits = 0;
+    var eye = new Vector3(0f, BotGrid.EyeHeight, 0f);
+    var half = new Vector3(0.5f + radius, 1f + radius, 0.5f + radius);
+    for (var episode = 0; episode < 1500; episode++)
+    {
+        var tracker = new BotAimTracker();
+        var bloom = new BotBloom();
+        var target = new object();
+        var d = lo + (float)random.NextDouble() * (hi - lo);
+        var p = new Vector3(0f, 0f, d);
+        var targetSpeed = random.NextDouble() < 0.2 ? 0f : random.NextDouble() < 0.5 ? 3.25f : 6.5f;
+        var lateral = random.NextDouble() < 0.5 ? 1f : -1f;
+        var flip = 0.4f + (float)random.NextDouble() * 0.8f;
+        var selfMoving = random.NextDouble() < 0.7;
+        float clock = 0f, nextShot = ServerBot.ReactionSeconds;
+        const float dt = 0.05f;
+        for (var tick = 0; tick < 40; tick++)
+        {
+            clock += dt;
+            if (clock >= flip) { lateral = -lateral; flip = clock + 0.4f + (float)random.NextDouble() * 0.8f; }
+            var v = new Vector3(lateral * targetSpeed, 0f, 0f);
+            p += v * dt;
+            var mid = p + Vector3.UnitY;
+            var distance = Vector3.Distance(eye, mid);
+            tracker.Update(random, profile, target, profile.Sigma(distance, selfMoving, targetSpeed > 0f), dt);
+            bloom.Update(cone, clock, dt, selfMoving, false);
+            if (clock < nextShot) continue;
+            var flight = distance / speed;
+            var dirs = BotAim.Fire(random, profile, Vector3.Normalize(profile.AimPoint(mid, v, flight) - eye), tracker, bloom, cone,
+                bloomPerShot, bullets, distance, clock);
+            if (dirs == null) continue;
+            nextShot = clock + attackTime;
+            // Per cast, as the replay tool counts: an attempt when the first bullet leaves within 6 degrees of the
+            // target, a hit when any bullet lands.
+            var arrived = mid + v * flight;
+            if (MathF.Acos(Math.Clamp(Vector3.Dot(dirs[0], Vector3.Normalize(mid - eye)), -1f, 1f)) * 180f / MathF.PI >= 6f) continue;
+            attempts++;
+            if (dirs.Any(dir => BotAim.SegmentHitsBox(eye, eye + dir * (distance + 5f), arrived, half, out _))) hits++;
+        }
+    }
+    return (attempts == 0 ? 0f : (float)hits / attempts, attempts);
+}
+(float Lo, float Hi, float Human)[] humanM60 = [(0f, 10f, 0.76f), (10f, 20f, 0.37f), (20f, 35f, 0.19f), (35f, 60f, 0.12f)];
+if (Environment.GetEnvironmentVariable("BOT_AIM_SWEEP") is { } sweep)
+{
+    // BOT_AIM_SWEEP="base,close;base,close;..." prints each candidate's bands (fitting aid).
+    foreach (var candidate in sweep.Split(';'))
+    {
+        var parts = candidate.Split(',').Select(x => float.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        var profile = AimProfile.Human with { Base = parts[0], Close = parts[1], Lag = parts[2], Discipline = parts[3] };
+        Console.WriteLine($"{candidate}: " + string.Join(" | ", humanM60.Select(b =>
+            $"{b.Lo}-{b.Hi}m bot {100 * SimulateAim(profile, b.Lo, b.Hi, m60Cone, 0.3f, 0.15f, null, 400f, 0.02f, 7).Rate:0}% human {100 * b.Human:0}%")));
+    }
+}
+foreach (var band in humanM60)
+{
+    var (rate, n) = SimulateAim(AimProfile.Human, band.Lo, band.Hi, m60Cone, 0.3f, 0.15f, null, 400f, 0.02f, 7);
+    Console.WriteLine($"  M60 {band.Lo}-{band.Hi} m: bot {100 * rate:0.0}% of {n}, human {100 * band.Human:0}%");
+    Check(MathF.Abs(rate - band.Human) <= 0.07f, $"M60 bot hit rate at {band.Lo}-{band.Hi} m is within 7 points of human players");
+}
+// Held out (not fitted): Kira's Uzi primary, two bullets per cast, a wider bloom.
+(float Lo, float Hi, float Human)[] humanUzi = [(10f, 20f, 0.45f), (20f, 35f, 0.30f), (35f, 60f, 0.18f)];
+var uziCone = new ConeOfFire { Angle = 1f, MaxBloom = 8.5f, ResetDelay = 0.2f, ResetSpeed = 15f };
+foreach (var band in humanUzi)
+{
+    var (rate, n) = SimulateAim(AimProfile.Human, band.Lo, band.Hi, uziCone, 0.175f, 0.2f, new MultipleBullets { Count = 2 }, 400f, 0.02f, 11);
+    Console.WriteLine($"  Uzi (held out) {band.Lo}-{band.Hi} m: bot {100 * rate:0.0}% of {n}, human {100 * band.Human:0}%");
+    Check(MathF.Abs(rate - band.Human) <= 0.15f, $"held-out Uzi hit rate at {band.Lo}-{band.Hi} m is within 15 points of human players");
+}
+// The old model (fixed 2.2 deg + extras, no bloom) was far better than people up close; keep the gate able to fail.
+var perfect = AimProfile.Human with { Base = 0f, Close = 0f, SelfMoving = 0f, TargetMoving = 0f, Flick = 0f, Lead = 1f, Lag = 0f };
+Check(SimulateAim(perfect, 10f, 20f, m60Cone, 0.3f, 0.15f, null, 400f, 0.02f, 7).Rate > humanM60[1].Human + 0.2f,
+    "an aimbot profile fails the human band (the gate can fail)");
+
 Console.WriteLine($"PASS server bots: {checks} checks");

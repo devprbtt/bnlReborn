@@ -92,7 +92,7 @@ public partial class GameZone : IBotZone
             if (!report) continue;
             var unit = ((IBotZone)this).PlayerUnit(bot.PlayerId);
             Log.Info(LogCat.Match, $"Server bot {bot.Name}: mode={bot.LastMode} shots={bot.Shots} hits={bot.Hits} moves={bot.Moves} " +
-                $"plans={bot.Plans} switches={bot.GearSwitches} reloads={bot.Reloads} health={(unit == null ? "none" : unit.HealthPercentage.ToString("0.00"))} " +
+                $"plans={bot.Plans} switches={bot.GearSwitches} reloads={bot.Reloads} channels={bot.Channels} allyHits={bot.AllyHits} health={(unit == null ? "none" : unit.HealthPercentage.ToString("0.00"))} " +
                 $"dead={unit?.IsDead} pos={unit?.Transform.Position}");
         }
     }
@@ -128,6 +128,8 @@ public partial class GameZone : IBotZone
         ReceivedReloadRequest(0, playerId, BotServiceZone.Create());
         ReceivedReloadEndRequest(playerId);
     }
+    void IBotZone.StartChannel(uint playerId, ChannelData channel) => ReceivedCreateChannelRequest(0, playerId, channel, BotServiceZone.Create());
+    void IBotZone.EndChannel(uint playerId) => ReceivedEndChannelRequest(playerId);
 }
 
 // The zone channel of a bot: everything sent to "its client" is discarded.
