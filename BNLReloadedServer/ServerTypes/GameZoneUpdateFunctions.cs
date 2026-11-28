@@ -48,7 +48,7 @@ public partial class GameZone
         }
 
         if (_sessionsSender.SenderCount == 0 && unit.PlayerId == null) return;
-        if (unitInit.Controlled)
+        if (unitInit.Controlled || unit.IsTestDummy)
         {
             _serviceZone.SendUnitCreate(unit.Id, unitInit);
         }
@@ -290,8 +290,10 @@ public partial class GameZone
 
             InstEffectKnockback instEffectKnockback => _unitOctree
                 .GetColliding(new BoundingSphere(impactPoint, instEffectKnockback.EffectRange))
-                .Where(u => u.PlayerId != null && !u.IsBuff(BuffType.KnockbackIgnore) && !u.IsBuff(BuffType.Root) &&
-                    CanKnockback(u, unitSource, source.Team, instEffectKnockback.AffectCaster)),
+                // Heroes and spawned test dummies; teammates never, the caster only when the effect allows it.
+                .Where(u => (u.PlayerId != null || u.IsTestDummy) &&
+                            !u.IsBuff(BuffType.KnockbackIgnore) && !u.IsBuff(BuffType.Root) &&
+                            CanKnockback(u, unitSource, source.Team, instEffectKnockback.AffectCaster)),
 
             InstEffectResourceAll => _playerUnits.Values.ToList(),
 
@@ -1088,7 +1090,15 @@ public partial class GameZone
                         MidairForce = midairForce
                     };
 
-                    _serviceZone.SendUnitManeuver(unit.Id, knockback);
+                    if (unit.IsTestDummy)
+                    {
+                        if (_testDummyMotion.TryGetValue(unit, out var motion))
+                            motion.ApplyKnockback(MapBinary, unit, knockback);
+                    }
+                    else
+                    {
+                        _serviceZone.SendUnitManeuver(unit.Id, knockback);
+                    }
                 }
                 return true;
 
@@ -1180,7 +1190,6 @@ public partial class GameZone
                 return true;
 
             case InstEffectSlip instEffectSlip:
-                actualUnitList = actualUnitList.Where(u => u.PlayerId != null).ToList();
                 var maneuver = new ManeuverSlip
                 {
                     DirectionAngle = instEffectSlip.DirectionAngleRandom,
@@ -1188,7 +1197,18 @@ public partial class GameZone
                     Time = instEffectSlip.Time,
                     RotationTime = instEffectSlip.RotationTime
                 };
-                actualUnitList.ForEach(u => _serviceZone.SendUnitManeuver(u.Id, maneuver));
+                foreach (var unit in actualUnitList)
+                {
+                    if (unit.IsTestDummy)
+                    {
+                        if (_testDummyMotion.TryGetValue(unit, out var motion))
+                            motion.ApplySlip(MapBinary, unit, maneuver);
+                    }
+                    else if (unit.PlayerId.HasValue)
+                    {
+                        _serviceZone.SendUnitManeuver(unit.Id, maneuver);
+                    }
+                }
                 return true;
 
             case InstEffectSplashDamage instEffectSplashDamage:
@@ -1554,6 +1574,9 @@ public partial class GameZone
             }
         }
 
+        if (damage > 0 && target.IsHeroPracticeTarget && attackerPlayer != null && AreOpponents(target, attackerPlayer))
+            target.RecordAssistDamage(attackerPlayer, damage);
+
         var targetTeam = target.Team;
 
         ScoreDamage(target, damage, impact, attackerPlayer, attacker);
@@ -1610,7 +1633,7 @@ public partial class GameZone
         // so a last-carrier kill restores cube protection before another queued hit.
         if (_conquest?.Attacking == true && target.PlayerId.HasValue && target.Team == _conquest.Attacker)
             TickConquest(0, true, target.Id);
-        var assists = target.PlayerId != null
+        var assists = target.PlayerId != null || target.IsHeroPracticeTarget
             ? target.RecentDamagers.Where(a => a.Value > DateTimeOffset.Now && AreOpponents(target, a.Key))
                 .Select(k => k.Key.PlayerId)
             .Where(a => a is not null && a != impact.CasterPlayerId).OfType<uint>().ToList() : [];
@@ -1641,7 +1664,7 @@ public partial class GameZone
             : _playerUnits.GetValueOrDefault(_playerIdToUnitId.GetValueOrDefault(impact.CasterPlayerId.Value));
         var killerIsOpponent = killerPlayer is not null && AreOpponents(target, killerPlayer);
         var scoreAccolade = target.IsActive ? RecordKillAccolades(target, killerPlayer, killerIsOpponent, impact.Crit) : null;
-        ScoreKill(target, killerPlayer, killerIsOpponent, impact.Crit, assists, scoreAccolade, topDamagers);
+        ScoreKill(target, killerPlayer, killerIsOpponent, impact.Crit, target.PlayerId != null ? assists : [], scoreAccolade, topDamagers);
         ScoreHeroDeviceDestroyed(target, killerPlayer, killer, impact);
 
         var targetTeam = target.Team;
@@ -1675,7 +1698,7 @@ public partial class GameZone
 
         if (target is { IsActive: true })
         {
-            var assisters = assists
+            var assisters = (target.PlayerId != null ? assists : [])
                 .Where(i => _playerIdToUnitId.ContainsKey(i) && _playerUnits.ContainsKey(_playerIdToUnitId[i]))
                 .Select(i => _playerUnits[_playerIdToUnitId[i]]);
 
@@ -1761,6 +1784,9 @@ public partial class GameZone
                 ApplyInstEffect(target.GetSelfSource(tImpact6), [], unitDataProjectile.DeathEffect, tImpact6);
                 break;
         }
+
+        if (target.IsHeroPracticeTarget && targetUnitCard?.Data is not UnitDataPlayer && killerIsOpponent)
+            ApplyAccomplice(assists, topDamagers);
 
         AwardKillResources(target, killerPlayer, killerIsOpponent, mining);
 
@@ -2044,6 +2070,13 @@ public partial class GameZone
 
     private void OnPull(Unit unit, ManeuverPull maneuverPull)
     {
+        if (unit.IsTestDummy)
+        {
+            if ((!maneuverPull.Enabled || !unit.IsBuff(BuffType.Root)) &&
+                _testDummyMotion.TryGetValue(unit, out var motion))
+                motion.Pull = maneuverPull.Enabled ? maneuverPull : null;
+            return;
+        }
         if (!unit.IsBuff(BuffType.Root) || !maneuverPull.Enabled)
             _serviceZone.SendUnitManeuver(unit.Id, maneuverPull);
     }

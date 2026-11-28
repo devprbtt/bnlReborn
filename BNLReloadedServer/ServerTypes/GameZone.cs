@@ -1620,6 +1620,7 @@ public partial class GameZone : Updater
     {
         if (_units.TryGetValue(unitId, out var unit))
         {
+            if (unit.IsTestDummy) _testDummyMotion.Remove(unit);
             _removedUnitDiagnostics[unitId] = new RemovedUnitDiagnostic(
                 unit.Key,
                 unit.UnitCard?.Data?.GetType().Name ?? "unknown",
@@ -2431,6 +2432,7 @@ public partial class GameZone : Updater
                 }
 
                 unit.CleanUpExpired();
+                if (unit.IsTestDummy) TickTestDummy(unit);
                 var unitSource = unit.GetSelfSource(unit.CreateImpactData());
 
                 if (unit is { CurrentChannelData: { } channelData, TicksPerChannel: > 0 } &&
@@ -2618,8 +2620,7 @@ public partial class GameZone : Updater
 
                     case UnitDataLandmine when !isDisabled && unit.LandmineEffect is not null:
                         var nearbyUnits = _unitOctree.GetColliding(unit.LandmineEffect.Shape);
-                        var nearbyEnemies = nearbyUnits.Where(u => u.PlayerId != null && AreOpponents(u, unit));
-                        if (nearbyEnemies.Any())
+                        if (nearbyUnits.Any(u => !u.IsDead && (u.PlayerId != null || u.IsHeroPracticeTarget) && AreOpponents(u, unit)))
                         {
                             unit.Killed(unit.CreateBlankImpactData());
                         }
