@@ -1429,7 +1429,7 @@ public partial class GameZone : Updater
                 CloneAccolades(player.Accolades), player.BestStreak);
         }
 
-        if (!_zoneData.MatchEnded && !_gameInitiator.IsMapEditor() && _zoneData.GameModeCard.ExitMatchBehaviour is ExitMatchBehaviourType.Demerit or ExitMatchBehaviourType.Restricted)
+        if (!IsBotPlayer(playerId) && !_zoneData.MatchEnded && !_gameInitiator.IsMapEditor() && _zoneData.GameModeCard.ExitMatchBehaviour is ExitMatchBehaviourType.Demerit or ExitMatchBehaviourType.Restricted)
         {
             var winners = _playerUnits.Values.Where(p => p.Team != player.Team).Select(p => p.PlayerId).OfType<uint>()
                 .ToList();
@@ -1924,6 +1924,9 @@ public partial class GameZone : Updater
             player.IsActive = false;
             if (player.PlayerId is null)
                 continue;
+            // Server bots have no profile, currency, progression or rating.
+            if (IsBotPlayer(player.PlayerId.Value))
+                continue;
 
             var endMatchData = new EndMatchData
             {
@@ -2378,6 +2381,7 @@ public partial class GameZone : Updater
                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), UpdatePhase))
                 Log.Info(LogCat.Match, $"Build deadline advanced: {DiagnosticName}, phase={_zoneData.Phase.PhaseType}");
             OnTick(tickNumber)();
+            TickBots();
         }
         finally
         {

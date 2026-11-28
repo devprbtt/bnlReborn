@@ -1815,6 +1815,18 @@ public partial class GameZone
             case "spawn_test_dummy" when TryParseDummyHealth(args, out var dummyHealth):
                 SpawnDebugDummy(player, dummyHealth);
                 break;
+            case "add_bot" when args.Count is 1 or 2:
+            {
+                // add_bot <hero card id> [1|2]: a server-played hero; default team is the requester's enemy.
+                var team = args.Count == 2 ? (args[1] == "2" ? TeamType.Team2 : TeamType.Team1)
+                    : player.Team == TeamType.Team1 ? TeamType.Team2 : TeamType.Team1;
+                var bot = AddBot(Catalogue.Key(args[0]), team, out var botError);
+                Log.Info(LogCat.Match, bot != null ? $"add_bot {args[0]} -> {bot.Name} team {team}" : $"add_bot {args[0]} refused: {botError}");
+                break;
+            }
+            case "remove_bots":
+                Log.Info(LogCat.Match, $"remove_bots removed {RemoveBots()}");
+                break;
             case "add_ammo" when args.Count == 1 &&
                                  float.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var ammo):
                 player.AddAmmo(ammo);

@@ -12,6 +12,7 @@
     <ItemGroup>
       <EmbeddedResource Include="Database/TimeAssaultOriginalTraps.json" />
       <Content Include="LeaderboardTrophies\*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <Content Include="Bots\hero_profiles.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
       <Content Include="ControlPanel\**">
         <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       </Content>

@@ -193,6 +193,13 @@ public class ServiceDebug(ISender sender) : IServiceDebug
                 GameInstance?.DebugZoneCommand(sender.AssociatedPlayerId.Value, cmd, args);
                 break;
 
+            // Server-played heroes in custom games (GameZoneBots): add_bot <hero card id> [1|2], remove_bots.
+            case "add_bot" when args.Count is 1 or 2:
+            case "remove_bots":
+                SendExecuteArgs(rpcId, "success");
+                GameInstance?.DebugZoneCommand(sender.AssociatedPlayerId.Value, cmd, args);
+                break;
+
             default:
                 SendExecuteArgs(rpcId, null, $"Unsupported debug command: {cmd}");
                 break;

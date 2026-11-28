@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "source": "docs/BOT_HERO_WEAPON_PROFILES_DRAFT.md, reviewed by the owner 2026-11-28. Rules match a gear key exactly or by prefix, so perk variants (gear_x_<perk>) inherit their base gear's rules; an exact entry wins.",
+  "notes": [
+    "Distances are between unit centres; two heroes in contact are about 1.9 m apart, so point-blank bands add about 1 m to the card range.",
+    "fire: primary = Cast1 (tools[0]), alt = Cast2 (tools[1]).",
+    "intent: attack (enemy hero or practice target), heal_ally (hurt ally hero), heal_area (pulse around me: hurt ally within max, or me hurt), aim (hold alt while the same gear's primary attacks at min m or more), skip (not supported yet; note says why).",
+    "min/max: target distance band in metres; best: full-damage edge, score falls from weight at best to half weight at max.",
+    "aim: auto (direct, or a ballistic arc when the card's projectile has gravity), feet (drop at my feet), none (no aim needed).",
+    "allyBelow/selfBelow: health fraction thresholds; noEnemyWithin: metres, 0 = ignore."
+  ],
+  "defaults": { "allyBelow": 0.7, "selfBelow": 0.6, "switchMargin": 0.2, "minGearHold": 1.5 },
+  "rules": [
+    { "hero": "unit_hero_abe", "gear": "gear_abe_snowball", "fire": "primary", "intent": "attack", "min": 0, "best": 50, "max": 50, "weight": 1.0, "note": "needs snow/ice blocks for ammo" },
+    { "hero": "unit_hero_abe", "gear": "gear_abe_snowball", "fire": "alt", "intent": "attack", "min": 15, "best": 40, "max": 50, "weight": 0.9, "note": "charged frostball at long range" },
+    { "hero": "unit_hero_abe", "gear": "gear_abe_snow_thrower", "fire": "primary", "intent": "attack", "min": 0, "best": 15, "max": 15, "weight": 1.2, "note": "slows" },
+    { "hero": "unit_hero_abe", "gear": "gear_abe_snow_thrower", "fire": "alt", "intent": "skip", "note": "deposits snow blocks (ammo and cover); needs a placement planner" },
+
+    { "hero": "unit_hero_astro", "gear": "gear_astro_raygun_auto", "fire": "primary", "intent": "attack", "min": 0, "best": 20, "max": 40, "weight": 1.0 },
+    { "hero": "unit_hero_astro", "gear": "gear_astro_raygun_auto", "fire": "alt", "intent": "aim", "min": 20 },
+    { "hero": "unit_hero_astro", "gear": "gear_astro_saucer_launcher", "fire": "primary", "intent": "attack", "min": 6, "best": 30, "max": 40, "weight": 0.9 },
+    { "hero": "unit_hero_astro", "gear": "gear_astro_saucer_launcher", "fire": "alt", "intent": "skip", "note": "detonate needs tracking of live saucers" },
+
+    { "hero": "unit_hero_boxer", "gear": "gear_boxer_blitz_stance", "fire": "primary", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 1.2 },
+    { "hero": "unit_hero_boxer", "gear": "gear_boxer_blitz_stance", "fire": "alt", "intent": "attack", "min": 4, "best": 10, "max": 10, "weight": 1.0, "note": "dash attack closes the gap" },
+    { "hero": "unit_hero_boxer", "gear": "gear_boxer_graviton_stance", "fire": "primary", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 1.3 },
+    { "hero": "unit_hero_boxer", "gear": "gear_boxer_graviton_stance", "fire": "alt", "intent": "attack", "min": 3, "best": 8, "max": 8, "weight": 1.1, "note": "pulls the enemy in for primary" },
+
+    { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_gatling_gun", "fire": "primary", "intent": "attack", "min": 20, "best": 35, "max": 50, "weight": 1.0, "note": "stable fire" },
+    { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_gatling_gun", "fire": "alt", "intent": "attack", "min": 0, "best": 20, "max": 20, "weight": 1.0, "note": "spray" },
+    { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_cannon_arm", "fire": "primary", "intent": "attack", "min": 5, "best": 30, "max": 35, "weight": 0.9 },
+    { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_cannon_arm", "fire": "alt", "intent": "attack", "min": 0, "best": 2.5, "max": 2.5, "weight": 1.4, "note": "point-blank explosion (card range 1.5 from the surface; 2.5 centre to centre)" },
+
+    { "hero": "unit_hero_djinn", "gear": "gear_djinn_spikes", "fire": "primary", "intent": "attack", "min": 0, "best": 10, "max": 20, "weight": 1.0 },
+    { "hero": "unit_hero_djinn", "gear": "gear_djinn_spikes", "fire": "alt", "intent": "attack", "min": 0, "best": 10, "max": 10, "weight": 1.25, "note": "(owner) burst" },
+    { "hero": "unit_hero_djinn", "gear": "gear_djinn_orbs", "fire": "primary", "intent": "attack", "min": 10, "best": 30, "max": 40, "weight": 0.95 },
+    { "hero": "unit_hero_djinn", "gear": "gear_djinn_orbs", "fire": "alt", "intent": "heal_ally", "min": 0, "max": 40, "weight": 1.5, "note": "(owner) heal orb stops on the first ally it touches" },
+
+    { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_bubble_gun", "fire": "primary", "intent": "attack", "min": 15, "best": 40, "max": 60, "weight": 1.0 },
+    { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_bubble_gun", "fire": "primary", "intent": "heal_ally", "min": 4, "max": 40, "weight": 1.3, "note": "globes heal allies where they burst" },
+    { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_bubble_gun", "fire": "alt", "intent": "attack", "min": 0, "best": 15, "max": 15, "weight": 1.0, "note": "close lob" },
+    { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_chem_grenade", "fire": "primary", "intent": "attack", "min": 8, "best": 20, "max": 25, "weight": 0.8, "note": "area denial" },
+    { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_chem_grenade", "fire": "alt", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 0.9, "aim": "feet", "note": "drop at my feet" },
+
+    { "hero": "unit_hero_engineer", "gear": "gear_engineer_rivet_gun", "fire": "primary", "intent": "attack", "min": 0, "best": 8, "max": 30, "weight": 1.0 },
+    { "hero": "unit_hero_engineer", "gear": "gear_engineer_rivet_gun", "fire": "alt", "intent": "aim", "min": 8, "note": "(owner) aim only" },
+    { "hero": "unit_hero_engineer", "gear": "gear_engineer_caulk_gun", "fire": "primary", "intent": "heal_ally", "min": 0, "max": 6, "noEnemyWithin": 10, "weight": 1.5, "note": "(owner) no damage" },
+    { "hero": "unit_hero_engineer", "gear": "gear_engineer_caulk_gun", "fire": "alt", "intent": "heal_ally", "min": 6, "max": 9, "noEnemyWithin": 10, "weight": 1.4, "note": "3x ammo" },
+    { "hero": "unit_hero_engineer", "gear": "gear_engineer_caulk_gun_sticky_caulk", "fire": "primary", "intent": "attack", "min": 0, "best": 6, "max": 6, "weight": 0.6, "note": "(owner) slows 40% for 2 s, no damage; heal rule below still wins when an ally is hurt" },
+    { "hero": "unit_hero_engineer", "gear": "gear_engineer_caulk_gun_sticky_caulk", "fire": "primary", "intent": "heal_ally", "min": 0, "max": 6, "noEnemyWithin": 10, "weight": 1.5 },
+    { "hero": "unit_hero_engineer", "gear": "gear_engineer_caulk_gun_sticky_caulk", "fire": "alt", "intent": "heal_ally", "min": 6, "max": 9, "noEnemyWithin": 10, "weight": 1.4 },
+
+    { "hero": "unit_hero_hunter", "gear": "gear_hunter_rifle", "fire": "primary", "intent": "attack", "min": 10, "best": 40, "max": 100, "weight": 1.0 },
+    { "hero": "unit_hero_hunter", "gear": "gear_hunter_rifle", "fire": "alt", "intent": "aim", "min": 10 },
+    { "hero": "unit_hero_hunter", "gear": "gear_hunter_revolver", "fire": "primary", "intent": "attack", "min": 0, "best": 20, "max": 40, "weight": 1.05 },
+    { "hero": "unit_hero_hunter", "gear": "gear_hunter_revolver", "fire": "alt", "intent": "aim", "min": 20 },
+
+    { "hero": "unit_hero_kira", "gear": "gear_kira_uzi", "fire": "primary", "intent": "attack", "min": 20, "best": 30, "max": 60, "weight": 1.0, "note": "semi-auto" },
+    { "hero": "unit_hero_kira", "gear": "gear_kira_uzi", "fire": "alt", "intent": "attack", "min": 0, "best": 20, "max": 20, "weight": 1.0, "note": "full auto" },
+    { "hero": "unit_hero_kira", "gear": "gear_kira_katty_launcher", "fire": "primary", "intent": "attack", "min": 5, "best": 40, "max": 67, "weight": 0.9, "note": "rocket" },
+    { "hero": "unit_hero_kira", "gear": "gear_kira_katty_launcher", "fire": "alt", "intent": "attack", "min": 5, "best": 20, "max": 30, "weight": 0.85, "note": "grenade arc" },
+
+    { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_extendo_gloves", "fire": "primary", "intent": "attack", "min": 3, "best": 30, "max": 40, "weight": 1.0 },
+    { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_extendo_gloves", "fire": "alt", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 1.2, "note": "whirling melee" },
+    { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_trick_bananas", "fire": "primary", "intent": "attack", "min": 6, "best": 20, "max": 25, "weight": 0.9 },
+    { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_trick_bananas", "fire": "alt", "intent": "skip", "note": "peel belongs in a chasing enemy's path; needs chase detection" },
+
+    { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "primary", "intent": "attack", "min": 0, "best": 30, "max": 30, "weight": 1.0 },
+    { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "alt", "intent": "attack", "min": 0, "best": 15, "max": 15, "weight": 1.05, "note": "channel beam" },
+    { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "alt", "intent": "heal_ally", "min": 0, "max": 15, "weight": 1.3, "note": "beam heals allied heroes" },
+    { "hero": "unit_hero_magnus", "gear": "gear_magnus_ball_lightning", "fire": "primary", "intent": "attack", "min": 5, "best": 40, "max": 60, "weight": 0.9 },
+    { "hero": "unit_hero_magnus", "gear": "gear_magnus_ball_lightning", "fire": "alt", "intent": "attack", "min": 0, "best": 3.5, "max": 3.5, "weight": 1.4, "note": "point-blank burst" },
+
+    { "hero": "unit_hero_ninja", "gear": "gear_ninja_katana_and_teleport", "fire": "primary", "intent": "attack", "min": 0, "best": 2.5, "max": 2.5, "weight": 1.4 },
+    { "hero": "unit_hero_ninja", "gear": "gear_ninja_katana_and_teleport", "fire": "alt", "intent": "attack", "min": 4, "best": 13, "max": 13, "weight": 0.8, "note": "smoke bomb and teleport to close the gap" },
+    { "hero": "unit_hero_ninja", "gear": "gear_ninja_shuriken", "fire": "primary", "intent": "attack", "min": 0, "best": 40, "max": 40, "weight": 1.0 },
+    { "hero": "unit_hero_ninja", "gear": "gear_ninja_shuriken", "fire": "alt", "intent": "attack", "min": 0, "best": 15, "max": 20, "weight": 1.05, "note": "three at once" },
+
+    { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_cannon", "fire": "primary", "intent": "attack", "min": 0, "best": 30, "max": 60, "weight": 1.0 },
+    { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_cannon", "fire": "alt", "intent": "attack", "min": 5, "best": 25, "max": 40, "weight": 0.95, "note": "explosive shells" },
+    { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_rocket", "fire": "primary", "intent": "attack", "min": 2, "best": 6, "max": 7, "weight": 1.35, "note": "booster dash ram (5 m dash + 2 m probe; 10 dmg + knockback); outweighs the held cannon (1.0 x 1.05 x 1.2 switch margin) in its band; pool 20 / 3 per dash = 6 per life" },
+    { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_rocket", "fire": "alt", "intent": "skip", "note": "goo vent belongs behind me while chased; needs chase detection" },
+
+    { "hero": "unit_hero_sarge_stone", "gear": "gear_sarge_stone_m60", "fire": "primary", "intent": "attack", "min": 0, "best": 40, "max": 80, "weight": 1.0 },
+    { "hero": "unit_hero_sarge_stone", "gear": "gear_sarge_stone_m60", "fire": "alt", "intent": "aim", "min": 40 },
+    { "hero": "unit_hero_sarge_stone", "gear": "gear_sarge_stone_rocket_launcher", "fire": "primary", "intent": "attack", "min": 6, "best": 40, "max": 70, "weight": 0.85 },
+    { "hero": "unit_hero_sarge_stone", "gear": "gear_sarge_stone_rocket_launcher", "fire": "alt", "intent": "aim", "min": 30 },
+
+    { "hero": "unit_hero_trondson", "gear": "gear_trondson_sonic_staff", "fire": "primary", "intent": "attack", "min": 0, "best": 12, "max": 27, "weight": 1.0 },
+    { "hero": "unit_hero_trondson", "gear": "gear_trondson_sonic_staff", "fire": "alt", "intent": "heal_area", "max": 5, "weight": 1.6, "aim": "none", "note": "(owner) allies within 5 m get 15 HP, I get 5 HP/s for 4 s" },
+    { "hero": "unit_hero_trondson", "gear": "gear_trondson_sonic_staff_echo_location", "fire": "alt", "intent": "heal_area", "max": 11, "weight": 1.6, "aim": "none" },
+    { "hero": "unit_hero_trondson", "gear": "gear_trondson_kobold_lamps", "fire": "primary", "intent": "attack", "min": 8, "best": 20, "max": 25, "weight": 0.95, "note": "(owner) lobbed; burns 3 s" },
+    { "hero": "unit_hero_trondson", "gear": "gear_trondson_kobold_lamps", "fire": "alt", "intent": "skip", "note": "(owner) hardens our walls when defending; needs objective-defence awareness" }
+  ]
+}
