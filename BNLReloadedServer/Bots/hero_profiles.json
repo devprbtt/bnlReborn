@@ -78,7 +78,7 @@
 
     { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_cannon", "fire": "primary", "intent": "attack", "min": 0, "best": 30, "max": 60, "weight": 1.0 },
     { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_cannon", "fire": "alt", "intent": "attack", "min": 5, "best": 25, "max": 40, "weight": 0.95, "note": "explosive shells" },
-    { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_rocket", "fire": "primary", "intent": "attack", "min": 2, "best": 8, "max": 10, "weight": 0.9, "note": "booster dash attack" },
+    { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_rocket", "fire": "primary", "intent": "attack", "min": 2, "best": 6, "max": 7, "weight": 1.35, "note": "booster dash ram (5 m dash + 2 m probe; 10 dmg + knockback); outweighs the held cannon (1.0 x 1.05 x 1.2 switch margin) in its band; pool 20 / 3 per dash = 6 per life" },
     { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_rocket", "fire": "alt", "intent": "skip", "note": "goo vent belongs behind me while chased; needs chase detection" },
 
     { "hero": "unit_hero_sarge_stone", "gear": "gear_sarge_stone_m60", "fire": "primary", "intent": "attack", "min": 0, "best": 40, "max": 80, "weight": 1.0 },

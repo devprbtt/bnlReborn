@@ -662,6 +662,8 @@ public sealed class ServerBot
         // The dash probe stops on any hero (PlayerMovementDash / RaycastDash: hero triggers of both teams), so like a
         // player the bot dashes only with a clear lane to its target.
         var lane = target.GetMidpoint() with { Y = eye.Y };
+        // The flight is level at eye height: a block on that line would end the dash where it starts.
+        if (grid.FirstBlocked(eye, lane) != null) return;
         if (zone.LivingHeroes().Concat(zone.LivingTargets(Team)).Distinct()
             .Any(u => u.Id != target.Id && u.PlayerId != PlayerId && HitsUnit(u, eye, lane, 0.3f, out _))) return;
         var full = tool.MaxChargeTime > 0f && distance > me.DashDistance(tool.MinDashDistance) + 0.5f;

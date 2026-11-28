@@ -24,6 +24,11 @@ var echoAlt = BotProfiles.For("gear_trondson_sonic_staff_echo_location", 1);
 Check(echoAlt.Count == 1 && echoAlt[0].Max == 11, "a perk variant's own alt rule wins (echo-location pulse radius 11)");
 Check(BotProfiles.For("gear_sarge_stone_m60x", 0).Count == 0, "a key that only shares a prefix without '_' does not match");
 Check(BotProfiles.For("gear_sarge_stone_m60", 1).Single().Intent == "aim", "alt rules are looked up by fire mode");
+// Roly's booster must beat his cannon while the cannon is held: current-gear bonus 1.05 times the 1.2 switch margin.
+var booster = BotProfiles.For("gear_roly_tank_ball_rocket", 0).Single();
+var cannon = BotProfiles.For("gear_roly_tank_ball_cannon", 0).Single();
+Check(booster.Weight > cannon.Weight * 1.05f * 1.2f && booster.Max <= 7f && BotProfiles.For("gear_roly_tank_ball_rocket_baller", 0).Single() == booster,
+    "Roly's booster ram outweighs the held cannon within its 2-7 m band (perk variants inherit it)");
 
 // 2. Bot player ids are a reserved range.
 Check(GameZone.IsBotPlayer(GameZone.FirstBotPlayerId + 1) && !GameZone.IsBotPlayer(1) && !GameZone.IsBotPlayer(GameZone.FirstBotPlayerId - 1),
