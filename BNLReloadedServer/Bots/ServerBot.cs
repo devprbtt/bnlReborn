@@ -442,7 +442,7 @@ public sealed class ServerBot
         var transform = new ZoneTransform
         {
             Position = next,
-            Rotation = ZoneTransformHelper.ToVector3s(Quaternion.CreateFromYawPitchRoll(_yaw, _pitch, 0f)),
+            Rotation = BotRotation(_yaw, _pitch),
             LocalVelocity = ZoneTransformHelper.ToVector3s(local),
             IsJump = targetY > pos.Y + 0.05f
         };
@@ -567,7 +567,7 @@ public sealed class ServerBot
             zone.CreateProjectile(id, new ProjectileInfo
             {
                 ProjectileKey = projectileKey.Value,
-                Transform = new ZoneTransform { Position = eye, Rotation = ZoneTransformHelper.ToVector3s(LookRotation(dir)) },
+                Transform = new ZoneTransform { Position = eye, Rotation = LookEuler(dir) },
                 Speed = speed, OwnerUnitId = me.Id, OwnerTeam = me.Team
             });
             _flights.Add(new Flight { ShotId = id, Position = eye, Velocity = dir * speed, Gravity = gravity, Timeout = timeout,
@@ -603,8 +603,16 @@ public sealed class ServerBot
         return Vector3.Normalize(flat * MathF.Cos(angle) + Vector3.UnitY * MathF.Sin(angle));
     }
 
-    private static Quaternion LookRotation(Vector3 dir) =>
-        Quaternion.CreateFromYawPitchRoll(MathF.Atan2(dir.X, dir.Z), -MathF.Asin(Math.Clamp(dir.Y, -1f, 1f)), 0f);
+    // Rotations go to clients as Unity Euler angles (x pitch, y yaw; ZoneTransformHelper.ToQuaternion on the client is
+    // Quaternion.Euler). ZoneTransformHelper.ToVector3s(Quaternion) uses roll-pitch-yaw on X-Y-Z instead and mirrors
+    // any heading more than 90 degrees from +Z, so bots facing that way were seen shooting sideways or backwards.
+    public static Vector3s BotRotation(float yaw, float pitch) => new(
+        ZoneTransformHelper.PackToShort(float.RadiansToDegrees(pitch)),
+        ZoneTransformHelper.PackToShort(float.RadiansToDegrees(yaw)), (short)0);
+
+    private static Vector3s LookEuler(Vector3 dir) =>
+        BotRotation(MathF.Atan2(dir.X, dir.Z), -MathF.Asin(Math.Clamp(dir.Y, -1f, 1f)));
+
 
     // A unit's hit box: its card size around its midpoint.
     private static bool HitsUnit(Unit u, Vector3 a, Vector3 b, float radius, out Vector3 point)
@@ -666,7 +674,7 @@ public sealed class ServerBot
         // player the bot dashes only with a clear lane to its target.
         var lane = target.GetMidpoint() with { Y = eye.Y };
         // The flight is level at eye height: a block on that line would end the dash where it starts.
-        if (grid.FirstBlocked(eye, lane) != null) return;
+        if (grid.FirstBlockedBody(eye, lane) != null) return;
         if (zone.LivingHeroes().Concat(zone.LivingTargets(Team)).Distinct()
             .Any(u => u.Id != target.Id && u.PlayerId != PlayerId && HitsUnit(u, eye, lane, 0.3f, out _))) return;
         var full = tool.MaxChargeTime > 0f && distance > me.DashDistance(tool.MinDashDistance) + 0.5f;
@@ -728,7 +736,7 @@ public sealed class ServerBot
             var dist = Vector3.Distance(eye, p);
             if (dist < best) { best = dist; hit = u; hitPoint = p; }
         }
-        var wall = hit == null ? grid.FirstBlocked(eye, ahead) : null;
+        var wall = hit == null ? grid.FirstBlockedBody(eye, ahead) : null;
         if (hit != null || wall != null)
         {
             var point = hit != null ? hitPoint : wall!.Value;
@@ -785,7 +793,7 @@ public sealed class ServerBot
         zone.Move(me.Id, NowMs(), new ZoneTransform
         {
             Position = position,
-            Rotation = ZoneTransformHelper.ToVector3s(Quaternion.CreateFromYawPitchRoll(_yaw, _pitch, 0f)),
+            Rotation = BotRotation(_yaw, _pitch),
             LocalVelocity = ZoneTransformHelper.ToVector3s(local),
             IsJump = jump, IsDash = dash
         });
@@ -855,7 +863,7 @@ public sealed class ServerBot
             }
             var wall = touched == null ? grid.FirstBlocked(from, to) : null;
             orb.Position = touched != null ? hitPoint : wall ?? to;
-            zone.Move(orb.UnitId, NowMs(), new ZoneTransform { Position = orb.Position, Rotation = ZoneTransformHelper.ToVector3s(LookRotation(orb.Direction)) });
+            zone.Move(orb.UnitId, NowMs(), new ZoneTransform { Position = orb.Position, Rotation = LookEuler(orb.Direction) });
             if (touched == null && wall == null) continue;
             zone.UnitProjectileHit(orb.UnitId, new HitData
             {

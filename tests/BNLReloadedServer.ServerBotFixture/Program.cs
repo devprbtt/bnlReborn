@@ -71,6 +71,44 @@ var blockedPath = new BotGrid(gatedMap, TeamType.Team2).FindPath(new Vector3(6.5
 Check(blockedPath.Count == 0 || Vector2.Distance(new Vector2(blockedPath[^1].Position.X, blockedPath[^1].Position.Z), new Vector2(11.5f, 6.5f)) > 0.8f,
     "the other team cannot route through the gate");
 
+// 4a. Line of fire: shots stop at force fields of either team (ShotHelper / CanPenetrate), though the owning team
+// walks through them; force gate entrances pass shots (RaycastHelper.IsGateEntrance).
+{
+    var own = new BotGrid(gatedMap, TeamType.Team1);
+    var from = new Vector3(6.5f, 1f + BotGrid.EyeHeight, 3.5f);
+    var to = new Vector3(11.5f, 2f, 3.5f);
+    Check(own.Clear(8, 2, 3) && !own.ShotClear(8, 2, 3), "the own-team field is walkable but stops shots");
+    Check(!own.Visible(from, to) && own.FirstBlocked(from, to) is { } stop && MathF.Floor(stop.X) == 8,
+        "no line of fire through the bot's own force field");
+    Check(own.FirstBlockedBody(from, to) == null, "the body (dash) still passes its own force field");
+    var forceGate = new CardBlock { Id = "block_force_gate", BlockId = 3, Solid = true, Passable = BlockPassableType.Ally, HasTeam = true };
+    ((ServerCatalogue)Databases.Catalogue).Replicate(new List<Card> { air, stone, gate, forceGate });
+    var gateRaw = gated.ToArray();
+    BitConverter.TryWriteBytes(gateRaw.AsSpan(at, 2), (ushort)3); BitConverter.TryWriteBytes(gateRaw.AsSpan(at2, 2), (ushort)3);
+    var gateMap = new MapBinary(3, gateRaw.Zip(0).ToArray(), new Vector3s(sx, sy, sz), -1, new MapUpdater((_, _) => { }, (_, _) => { }, _ => { }, _ => true));
+    Check(new BotGrid(gateMap, TeamType.Team2).Visible(from, to), "a force gate entrance lets shots through");
+}
+
+// 4a'. Facing: bot rotations decode on the client (Quaternion.Euler(x, y, z) == ToQuaternion) to the heading the
+// bot aims at, all the way round; the generic quaternion encoder mirrored headings past 90 degrees.
+{
+    var worst = 0f;
+    for (var yawDeg = -180; yawDeg <= 180; yawDeg += 15)
+    foreach (var pitchDeg in new[] { -30, 0, 20 })
+    {
+        float yaw = float.DegreesToRadians(yawDeg), pitch = float.DegreesToRadians(pitchDeg);
+        var want = new Vector3(MathF.Sin(yaw) * MathF.Cos(pitch), -MathF.Sin(pitch), MathF.Cos(yaw) * MathF.Cos(pitch));
+        var seen = Vector3.Transform(Vector3.UnitZ, ZoneTransformHelper.ToQuaternion(ServerBot.BotRotation(yaw, pitch)));
+        worst = MathF.Max(worst, float.RadiansToDegrees(MathF.Acos(Math.Clamp(Vector3.Dot(want, seen), -1f, 1f))));
+    }
+    Check(worst < 0.5f, $"bot facing decodes to its aim in every direction (worst {worst:0.00} deg)");
+    var yaw100 = float.DegreesToRadians(100f);
+    var old = Vector3.Transform(Vector3.UnitZ, ZoneTransformHelper.ToQuaternion(
+        ZoneTransformHelper.ToVector3s(Quaternion.CreateFromYawPitchRoll(yaw100, 0f, 0f))));
+    var oldYaw = float.RadiansToDegrees(MathF.Atan2(old.X, old.Z));
+    Check(MathF.Abs(oldYaw - 100f) > 90f, $"the old encoder really mirrored a 100 deg heading (seen {oldYaw:0} deg)");
+}
+
 // 4b. Build placement: the client's floor-placement rules, on the same map.
 var wallDevice = new CardDevice { Id = "device_fixture_block", AttachFloor = true, FullBlock = true };
 var tallUnit = new CardUnit { Id = "unit_fixture_tall_device", Size = new Vector3s(1, 2, 1) };

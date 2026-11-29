@@ -51,7 +51,23 @@ public sealed class BotGrid(MapBinary map, TeamType team)
 
     public bool Standable(int x, int y, int z) => Clear(x, y, z) && Clear(x, y + 1, z) && Supports(x, y - 1, z);
 
-    // Clear line from a to b through the block grid, sampled every 0.2 m; cells within 1 m of b are ignored
+    // Whether a shot passes the cell, as the client decides it (ShotHelper.InstantShot / ProjectileMovementRocket.
+    // CanPenetrate): any solid block stops a shot unless it is replaceable or its visual is marked passable by shots,
+    // and force gate entrances let shots through (RaycastHelper.IsGateEntrance). Team passability does not matter:
+    // a force field stops shots from both sides, so a bot cannot shoot through its own spawn field.
+    public bool ShotClear(int x, int y, int z)
+    {
+        if (y >= map.SizeY && x >= 0 && z >= 0 && x < map.SizeX && z < map.SizeZ) return true;
+        if (!Inside(x, y, z)) return false;
+        var block = map[x, y, z];
+        if (block.IsAir || !block.IsSolid) return true;
+        var card = block.Card;
+        if (card.IsVisualSlope && block.VData != 0) return true;
+        if (card.Replaceable || card.Visual?.CanBePassedByShot == true) return true;
+        return card.Id is "block_force_gate" or "block_force_gate_disco";
+    }
+
+    // Clear line of fire from a to b through the block grid, sampled every 0.2 m; cells within 1 m of b are ignored
     // (the target may itself stand in them).
     public bool Visible(Vector3 a, Vector3 b)
     {
@@ -61,20 +77,25 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         {
             var p = a + d * (i / (float)steps);
             if ((b - p).LengthSquared() < 1f) break;
-            if (!Clear((int)MathF.Floor(p.X), (int)MathF.Floor(p.Y), (int)MathF.Floor(p.Z))) return false;
+            if (!ShotClear((int)MathF.Floor(p.X), (int)MathF.Floor(p.Y), (int)MathF.Floor(p.Z))) return false;
         }
         return true;
     }
 
-    // The first blocked cell along a segment (sampled every 0.1 m), or null.
-    public Vector3? FirstBlocked(Vector3 a, Vector3 b)
+    // The first cell along a segment (sampled every 0.1 m) that stops a shot, or null.
+    public Vector3? FirstBlocked(Vector3 a, Vector3 b) => FirstStop(a, b, ShotClear);
+
+    // The first cell along a segment that stops the hero's body (dashes), or null: allied force fields let it through.
+    public Vector3? FirstBlockedBody(Vector3 a, Vector3 b) => FirstStop(a, b, Clear);
+
+    private static Vector3? FirstStop(Vector3 a, Vector3 b, Func<int, int, int, bool> open)
     {
         var d = b - a;
         var steps = Math.Max(1, (int)MathF.Ceiling(d.Length() / 0.1f));
         for (var i = 1; i <= steps; i++)
         {
             var p = a + d * (i / (float)steps);
-            if (!Clear((int)MathF.Floor(p.X), (int)MathF.Floor(p.Y), (int)MathF.Floor(p.Z))) return p;
+            if (!open((int)MathF.Floor(p.X), (int)MathF.Floor(p.Y), (int)MathF.Floor(p.Z))) return p;
         }
         return null;
     }
