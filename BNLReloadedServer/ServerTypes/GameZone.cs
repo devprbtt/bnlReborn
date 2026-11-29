@@ -625,30 +625,44 @@ public partial class GameZone : Updater
         var blockedPositions = MapBinary.GetContainedInUnits(
             _unitOctree.GetColliding(new BoundingBoxEx(spawnPoint, new Vector3(spawnBlocks * 2, 2, spawnBlocks * 2)))
                 .Where(u => u.UnitCard?.Labels?.Contains(UnitLabel.RespawnPoint) is not true).ToList());
+        // Heroes placed earlier in this tick may not be in the octree yet: check living heroes directly too.
+        var heroes = _playerUnits.Values.Where(u => u is { IsDead: false, IsActive: true } &&
+                                                     Vector3.Distance(u.Transform.Position, spawnPoint) < spawnBlocks + 3)
+            .Select(u => u.Transform.Position).ToList();
 
-        List<Vector3> validPositions = [];
-        for (var x = spawnPoint.X - spawnBlocks; x <= spawnPoint.X + spawnBlocks; x++)
+        bool Open(Vector3 pos) =>
+            MapBinary.ContainsBlock((Vector3s)pos) && MapBinary[(Vector3s)pos].Card.Passable is BlockPassableType.Any &&
+            (!MapBinary.ContainsBlock((Vector3s)(pos + Vector3.UnitY)) ||
+             MapBinary[(Vector3s)(pos + Vector3.UnitY)].Card.Passable is BlockPassableType.Any);
+
+        // Only cells a hero could walk to from the marker without leaving the radius: a cell on the far side of a
+        // spawn room wall is open too, and spawning there put heroes outside the spawn area.
+        var origin = spawnPoint with { Y = spawnPoint.Y + UnitSpawnYOffset };
+        var reachable = new List<Vector3>();
+        if (Open(origin))
         {
-            for (var z = spawnPoint.Z - spawnBlocks; z <= spawnPoint.Z + spawnBlocks; z++)
+            var seen = new HashSet<(int, int)> { (0, 0) };
+            var queue = new Queue<(int X, int Z)>();
+            queue.Enqueue((0, 0));
+            while (queue.Count > 0)
             {
-                var pos = new Vector3(x, spawnPoint.Y + UnitSpawnYOffset, z);
-                if (!blockedPositions.Contains((Vector3s)pos) &&
-                    MapBinary[(Vector3s)pos].Card.Passable is BlockPassableType.Any &&
-                    (!MapBinary.ContainsBlock((Vector3s)(pos + Vector3.UnitY)) ||
-                     MapBinary[(Vector3s)(pos + Vector3.UnitY)].Card.Passable is BlockPassableType.Any))
+                var (cx, cz) = queue.Dequeue();
+                reachable.Add(origin + new Vector3(cx, 0, cz));
+                foreach (var (nx, nz) in new[] { (cx + 1, cz), (cx - 1, cz), (cx, cz + 1), (cx, cz - 1) })
                 {
-                    validPositions.Add(pos);
+                    if (Math.Abs(nx) > spawnBlocks || Math.Abs(nz) > spawnBlocks || !seen.Add((nx, nz))) continue;
+                    if (Open(origin + new Vector3(nx, 0, nz))) queue.Enqueue((nx, nz));
                 }
             }
         }
+        else reachable.Add(origin);
 
-        var rand = new Random();
-        if (validPositions.Count != 0) return rand.GetItems(validPositions.ToArray(), 1)[0];
-
-        var spawnX = rand.Next(-spawnBlocks, spawnBlocks + 1);
-        var spawnZ = rand.Next(-spawnBlocks, spawnBlocks + 1);
-
-        return spawnPoint + new Vector3(spawnX, UnitSpawnYOffset, spawnZ);
+        bool Free(Vector3 pos) => !blockedPositions.Contains((Vector3s)pos) &&
+                                  heroes.All(h => new Vector2(h.X - pos.X, h.Z - pos.Z).Length() >= 0.9f || MathF.Abs(h.Y - pos.Y) >= 1.9f);
+        var validPositions = reachable.Where(Free).ToArray();
+        if (validPositions.Length != 0) return Random.Shared.GetItems(validPositions, 1)[0];
+        // Every reachable cell is taken: the least crowded one, never a random cell that may be inside a wall.
+        return reachable.OrderByDescending(pos => heroes.Count == 0 ? 0f : heroes.Min(h => Vector3.Distance(h, pos))).First();
     }
 
     private SpawnPointLockType IsMapSpawnRequirementsMet(MapSpawnPoint spawnPoint)

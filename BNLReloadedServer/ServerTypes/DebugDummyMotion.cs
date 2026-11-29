@@ -18,20 +18,29 @@ public sealed class DebugDummyMotion
 
     public Vector3 Velocity => _velocity;
     // Something other than the hero's own input is moving it: a launch, a slide, a pull.
-    public bool Active => _velocity.LengthSquared() > 0.0025f || Pull != null || _slip != null;
+    // Once launched it stays in charge until the hero is back on the ground: at the top of a vertical bounce the
+    // velocity is momentarily zero, and handing back there left a server bot hovering in the air.
+    public bool Active => _airborne || _velocity.LengthSquared() > 0.0025f || Pull != null || _slip != null;
+    private bool _airborne;
 
     public void Stop()
     {
         _velocity = Vector3.Zero;
         _slip = null;
         _fallPeak = null;
+        _airborne = false;
     }
 
     // A bounce pad under or around the feet launches the hero once per pad entered; returns the pad's centre.
-    public Vector3? TouchPad(MapBinary map, Vector3 position)
+    // carry: the hero's own running velocity, kept through the launch as a player's is (a bounce from a standstill
+    // with no momentum lands back on the same pad and bounces forever).
+    public Vector3? TouchPad(MapBinary map, Vector3 position, Vector3 carry)
     {
         Vector3? pad = null;
+        var before = _velocity;
+        if (!Active) _velocity = carry with { Y = 0 };
         TryBounce(map, position, ref pad);
+        if (pad == null) _velocity = before;
         return pad;
     }
     public ManeuverPull? Pull { get; set; }
@@ -127,6 +136,7 @@ public sealed class DebugDummyMotion
         }
 
         grounded = _velocity.Y <= 0 && IsGrounded(map, team, position);
+        _airborne = !grounded && (_airborne || _velocity.LengthSquared() > 0.0025f || bouncedPad.HasValue);
         if (_slip is { } activeSlip && (!grounded || bouncedPad.HasValue || _slipElapsed >= activeSlip.Time))
         {
             _slip = null;

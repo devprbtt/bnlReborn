@@ -64,11 +64,11 @@ public partial class GameZone
         return true;
     }
 
-    void IBotZone.TouchPads(uint playerId)
+    void IBotZone.TouchPads(uint playerId, Vector3 velocity)
     {
         if (!_playerIdToUnitId.TryGetValue(playerId, out var unitId) || !_playerUnits.TryGetValue(unitId, out var unit) ||
             BotMotion(unit) is not { } motion) return;
-        if (motion.TouchPad(MapBinary, unit.Transform.Position) is { } pad)
+        if (motion.TouchPad(MapBinary, unit.Transform.Position, velocity) is { } pad)
             _serviceZone.SendBroadcastZoneEvent(new ZoneEventJumpPadUsed { UnitId = unit.Id, Position = pad });
     }
 

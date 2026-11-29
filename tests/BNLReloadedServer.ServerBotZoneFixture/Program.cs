@@ -26,14 +26,30 @@ var hero = new CardUnit
 var mode = new CardGameMode { Id = "game_mode_friendly" };
 var air = new CardBlock { Id = "block_air", BlockId = 0, Passable = BlockPassableType.Any, Transparent = true };
 var stone = new CardBlock { Id = "block_stone_fixture", BlockId = 1, Solid = true, Passable = BlockPassableType.None };
+var slope = new CardBlock { Id = "block_slope_fixture", BlockId = 3, Solid = true, Passable = BlockPassableType.None, Visual = new BlockVisual { Type = BlockVisualType.Slope } };
 var pad = new CardBlock { Id = "block_bounce_fixture", BlockId = 2, Passable = BlockPassableType.Any, Transparent = true, Special = new BlockSpecialBounce { BounceForce = 11.5f } };
-((ServerCatalogue)Databases.Catalogue).Replicate([gear, hero, mode, air, stone, pad, new CardGameMode { Id = "game_mode_custom" },
+// Combat heroes with real profile gear ids; tools without ammo data are always loaded.
+CardGear Gun(string id, float range) => new CardGear { Id = id, Tools = [new ToolShot { Range = range, Bullet = new ToolBulletHitscan(),
+    Timing = new ToolTiming { AttackTime = 0.3f } }] };
+var m60 = Gun("gear_sarge_stone_m60", 80); var rifle = Gun("gear_hunter_rifle", 100); var revolver = Gun("gear_hunter_revolver", 40);
+CardUnit Hero(string id) => new CardUnit
+{
+    Id = id, Size = new Vector3s(1, 2, 1), PivotType = UnitPivotType.CenterBottom,
+    Data = new UnitDataPlayer { RunSpeed = 4f, SprintSpeed = 6.5f },
+    Health = new UnitHealth { Health = new Health { MaxHealth = 300, HealthType = HealthType.Player } }
+};
+var sargeHero = Hero("fixture_sarge_hero"); var hunterHero = Hero("fixture_hunter_hero");
+((ServerCatalogue)Databases.Catalogue).Replicate([gear, hero, mode, air, stone, pad, slope, m60, rifle, revolver, sargeHero, hunterHero, new CardGameMode { Id = "game_mode_custom" },
     new CardMatch { Id = "fixture_match", Data = new MatchDataShieldCapture() }, new CardGlobalLogic { Id = "global_logic" }]);
 ((UnitDataPlayer)hero.Data!).Gears = [gear.Key];
+((UnitDataPlayer)sargeHero.Data!).Gears = [gear.Key, m60.Key];
+((UnitDataPlayer)hunterHero.Data!).Gears = [gear.Key, rifle.Key, revolver.Key];
 
 var players = new ConcurrentDictionary<uint, PlayerLobbyState>();
 foreach (var id in new[] { 1u, 3u })
     players[id] = new PlayerLobbyState { PlayerId = id, Team = id == 1 ? TeamType.Team1 : TeamType.Team2, Hero = hero.Key, Nickname = "fixture" };
+players[5] = new PlayerLobbyState { PlayerId = 5, Team = TeamType.Team1, Hero = sargeHero.Key, Nickname = "fixture" };
+players[6] = new PlayerLobbyState { PlayerId = 6, Team = TeamType.Team1, Hero = hunterHero.Key, Nickname = "fixture" };
 var dbPlayers = (ConcurrentDictionary<uint, PlayerData>)typeof(PlayerDatabase).GetField("_players", Any)!.GetValue(Databases.PlayerDatabase)!;
 foreach (var id in players.Keys) dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
 
@@ -44,6 +60,24 @@ for (var x = 0; x < sx; x++)
 for (var z = 0; z < sz; z++)
     BitConverter.TryWriteBytes(raw.AsSpan(((x * sy + 0) * sz + z) * BlockBinary.Size, 2), (ushort)1);
 BitConverter.TryWriteBytes(raw.AsSpan(((24 * sy + 1) * sz + 6) * BlockBinary.Size, 2), (ushort)2);   // a bounce pad at (24, 1, 6)
+for (var z = 4; z <= 13; z++)
+for (var y = 1; y <= 3; y++)
+    BitConverter.TryWriteBytes(raw.AsSpan(((9 * sy + y) * sz + z) * BlockBinary.Size, 2), (ushort)1);   // a spawn-room wall at x = 9
+// Ramps rising toward +X at z 19..21 (corner bits set = missing): a ramp at (37, 1); at x = 38 a nearly full slope
+// (one top corner missing, as stacked terrain) carrying a ramp at (38, 2); then a platform whose top is y = 3.
+void Put(int x, int y, int z, ushort id, ushort vdata = 0)
+{
+    var at = ((x * sy + y) * sz + z) * BlockBinary.Size;
+    BitConverter.TryWriteBytes(raw.AsSpan(at, 2), id); BitConverter.TryWriteBytes(raw.AsSpan(at + 3, 2), vdata);
+}
+const ushort RampUpX = (1 << 2) | (1 << 5);   // C010 and C011 missing: low at x = 0, high at x = 1
+for (var z = 19; z <= 21; z++)
+{
+    Put(37, 1, z, 3, RampUpX);
+    Put(38, 1, z, 3, 1 << 2);
+    Put(38, 2, z, 3, RampUpX);
+    for (var x = 39; x <= 46; x++) { Put(x, 1, z, 1); Put(x, 2, z, 1); }
+}
 var map = new MapData
 {
     Match = MatchType.ShieldCapture, Properties = new MapDataProps(), Size = new Vector3s(sx, sy, sz), BlocksData = raw.Zip(0).ToArray(),
@@ -164,6 +198,94 @@ Run(1f);
 var slowed = Vector3.Distance(slowFrom, botUnit.Transform.Position);
 Check(slowed is > 2.8f and < 3.7f, $"slowed by half, it sprints at about 3.25 m/s ({slowed:0.00} m in 1 s)");
 OnZone(() => { buffs.Remove(BuffType.SprintSpeed); return true; });
+
+// 7. Spawning: never on the far side of the spawn room wall, never inside a living hero.
+{
+    var spawnAt = new Vector3(8.5f, 1f, 8.5f);
+    OnZone(() => { Place(botUnit, spawnAt); Place(enemy, new Vector3(30.5f, 1f, 30.5f)); return true; });
+    var picks = OnZone(() => Enumerable.Range(0, 300).Select(_ => (Vector3)Call("GetSpawnPosition", spawnAt, 2f)!).ToList());
+    Check(picks.All(q => q.X < 9f), $"no spawn behind the wall ({picks.Count(q => q.X >= 9f)} of 300 past x = 9)");
+    Check(picks.All(q => new Vector2(q.X - spawnAt.X, q.Z - spawnAt.Z).Length() >= 0.9f), "no spawn inside the hero standing on the marker");
+    Check(picks.Select(q => (q.X, q.Z)).Distinct().Count() >= 8, "spawns still spread over the free cells");
+}
+
+// 8. Firing on the move: a Sarge bot shooting at an enemy keeps moving; Nigel no-scopes on the move up close and
+// follows with the revolver, and scopes standing still at range.
+var zoneData = typeof(GameZone).GetField("_zoneData", Any)!.GetValue(zone)!;
+var phase = (ZonePhase)zoneData.GetType().GetField("Phase")!.GetValue(zoneData)!;
+phase.PhaseType = ZonePhaseType.Assault;
+var sargeUnit = OnZone(() => (Unit)Call("CreatePlayerUnit", 5u, new ServiceZone(new NullSender()))!);
+var sarge = new ServerBot(5, sargeHero.Key, TeamType.Team1, "[BOT] Sarge", 11);
+OnZone(() => { Place(botUnit, new Vector3(40.5f, 1f, 40.5f)); Place(sargeUnit, new Vector3(24.5f, 1f, 20.5f)); Place(enemy, new Vector3(24.5f, 1f, 32.5f)); return true; });
+var still = 0; var firingTicks = 0; var lastPos = sargeUnit.Transform.Position;
+for (var i = 0; i < 60; i++)
+{
+    OnZone(() => { sarge.Tick(botZone, 0.05f); return true; });
+    Thread.Sleep(3);
+    if (sarge.LastMode.Contains("#attack"))
+    {
+        firingTicks++;
+        if (Vector3.Distance(lastPos, sargeUnit.Transform.Position) < 0.05f) still++;
+    }
+    lastPos = sargeUnit.Transform.Position;
+}
+Check(firingTicks > 40 && sarge.Shots > 3, $"the Sarge bot fights ({firingTicks} ticks, {sarge.Shots} shots)");
+Check(still <= 2, $"it never fires standing still ({still} still ticks while fighting)");
+
+var hunterUnit = OnZone(() => (Unit)Call("CreatePlayerUnit", 6u, new ServiceZone(new NullSender()))!);
+var hunter = new ServerBot(6, hunterHero.Key, TeamType.Team1, "[BOT] Nigel", 13);
+void Hunt(int ticks, Action<int>? each = null)
+{
+    for (var i = 0; i < ticks; i++) { OnZone(() => { hunter.Tick(botZone, 0.05f); return true; }); Thread.Sleep(3); each?.Invoke(i); }
+}
+// At range: the rifle, scoped and standing still.
+OnZone(() => { Place(sargeUnit, new Vector3(2.5f, 1f, 46.5f)); Place(hunterUnit, new Vector3(24.5f, 1f, 30.5f)); Place(enemy, new Vector3(24.5f, 1f, 2.5f)); return true; });
+Hunt(80);
+Check(hunterUnit.CurrentGear?.Card.Id == "gear_hunter_rifle" && hunter.Scoped > 10,
+    $"at 28 m Nigel uses the rifle, scoped and standing ({hunterUnit.CurrentGear?.Card.Id}, {hunter.Scoped} scoped ticks)");
+// The enemy closes to 7 m: a no-scope rifle opener on the move, then the revolver.
+var scopedBefore = hunter.Scoped;
+OnZone(() => { Place(enemy, new Vector3(24.5f, 1f, 23.5f)); return true; });
+var gearsSeen = new List<string>(); var hunterStill = 0; var hunterFiring = 0; lastPos = hunterUnit.Transform.Position;
+Hunt(80, _ =>
+{
+    var g = hunterUnit.CurrentGear?.Card.Id ?? "";
+    if (gearsSeen.Count == 0 || gearsSeen[^1] != g) gearsSeen.Add(g);
+    if (hunter.LastMode.Contains("#attack")) { hunterFiring++; if (Vector3.Distance(lastPos, hunterUnit.Transform.Position) < 0.05f) hunterStill++; }
+    lastPos = hunterUnit.Transform.Position;
+});
+Check(hunter.FollowUps >= 1 && gearsSeen[0] == "gear_hunter_rifle" && gearsSeen.Contains("gear_hunter_revolver"),
+    $"up close he opens with the rifle, then switches to the revolver ({string.Join(" > ", gearsSeen)})");
+Check(hunterStill <= 2 && hunter.Scoped == scopedBefore, $"up close he no-scopes on the move ({hunterStill} still ticks of {hunterFiring})");
+// The enemy backs off to 28 m: back to the rifle.
+OnZone(() => { Place(enemy, new Vector3(24.5f, 1f, 2.5f)); Place(hunterUnit, new Vector3(24.5f, 1f, 30.5f)); return true; });
+Hunt(100);
+Check(hunterUnit.CurrentGear?.Card.Id == "gear_hunter_rifle", $"at range again he goes back to the rifle ({hunterUnit.CurrentGear?.Card.Id})");
+
+// 9. Ramps: feet ride the ramp surface, and a route climbs ramps stacked on slope blocks.
+{
+    var g = new BotGrid((MapBinary)typeof(GameZone).GetProperty("MapBinary", Any)!.GetValue(zone)!, TeamType.Team1);
+    var onRamp = g.SurfaceAt(new Vector3(37.25f, 1.0f, 20.5f), 0.55f);
+    Check(onRamp is { } r1 && MathF.Abs(r1 - 1.25f) < 0.02f, $"ramp surface a quarter of the way up is 1.25 ({onRamp})");
+    var climb = g.FindPath(new Vector3(34.5f, 1f, 20.5f), new Vector3(43.5f, 3f, 20.5f), 0.8f);
+    Check(climb.Count > 0 && climb[^1].Position.Y == 3f && climb[^1].Position.X > 42f,
+        $"a route climbs the stacked ramps onto the platform (ends {(climb.Count > 0 ? climb[^1].Position : Vector3.Zero)})");
+    OnZone(() =>
+    {
+        foreach (var u in new[] { sargeUnit, hunterUnit }) Place(u, new Vector3(2.5f, 1f, 46.5f));
+        Place(botUnit, new Vector3(37.75f, 1f, 20.5f)); enemy.IsActive = false; return true;
+    });
+    Run(0.6f);
+    Check(MathF.Abs(botUnit.Transform.Position.Y - 1.75f) < 0.1f,
+        $"a bot standing on the ramp rests on its surface, not sunk into it (y {botUnit.Transform.Position.Y:0.00}, surface 1.75)");
+    OnZone(() => { enemy.IsActive = true; return true; });
+}
+
+// 10. A tall vertical bounce: the bot comes back down instead of hovering at the top.
+OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 3.5f)); Place(enemy, new Vector3(24.5f, 1f, 40.5f)); return true; });
+var apex = 0f;
+for (var i = 0; i < 100; i++) { Run(0.05f); apex = MathF.Max(apex, botUnit.Transform.Position.Y); }
+Check(apex > 6f && botUnit.Transform.Position.Y < 1.2f, $"after a {apex - 1:0.0} m bounce it lands (y {botUnit.Transform.Position.Y:0.00}, {bot.LastMode})");
 
 Console.WriteLine($"ALL {checks} CHECKS PASSED");
 Environment.Exit(0);

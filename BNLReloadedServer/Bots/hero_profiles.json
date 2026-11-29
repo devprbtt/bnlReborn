@@ -50,7 +50,7 @@
     { "hero": "unit_hero_engineer", "gear": "gear_engineer_caulk_gun_sticky_caulk", "fire": "primary", "intent": "heal_ally", "min": 0, "max": 6, "noEnemyWithin": 10, "weight": 1.5 },
     { "hero": "unit_hero_engineer", "gear": "gear_engineer_caulk_gun_sticky_caulk", "fire": "alt", "intent": "heal_ally", "min": 6, "max": 9, "noEnemyWithin": 10, "weight": 1.4 },
 
-    { "hero": "unit_hero_hunter", "gear": "gear_hunter_rifle", "fire": "primary", "intent": "attack", "min": 10, "best": 40, "max": 100, "weight": 1.0 },
+    { "hero": "unit_hero_hunter", "gear": "gear_hunter_rifle", "fire": "primary", "intent": "attack", "min": 0, "best": 40, "max": 100, "weight": 1.0, "scopeAbove": 15, "followUp": "gear_hunter_revolver", "followUpBelow": 20, "note": "scoped and still from 15 m; closer it no-scopes on the move, then the revolver finishes" },
     { "hero": "unit_hero_hunter", "gear": "gear_hunter_rifle", "fire": "alt", "intent": "aim", "min": 10 },
     { "hero": "unit_hero_hunter", "gear": "gear_hunter_revolver", "fire": "primary", "intent": "attack", "min": 0, "best": 20, "max": 40, "weight": 1.05 },
     { "hero": "unit_hero_hunter", "gear": "gear_hunter_revolver", "fire": "alt", "intent": "aim", "min": 20 },

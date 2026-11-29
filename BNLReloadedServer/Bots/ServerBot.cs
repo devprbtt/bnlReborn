@@ -44,7 +44,7 @@ public interface IBotZone
     void DashHit(uint playerId, byte toolIndex, HitData hit);
     // Knockback, pulls, slips and bounce pads, applied by the zone as the hero's client would.
     bool ForcedMotion(uint playerId, float dt, Vector3s rotation);   // true: the zone moved the hero this tick
-    void TouchPads(uint playerId);
+    void TouchPads(uint playerId, Vector3 velocity);
     void ResetMotion(uint playerId);
 }
 
@@ -129,6 +129,13 @@ public sealed class ServerBot
     private Vector3 _velocity;
     private float _yaw, _pitch;
     private Vector3? _lastPosition;
+    // Follow-up gear after a close opener (BotProfileRule.FollowUp), and when it last had something to fire at.
+    private string _followGear = "", _openerGear = "";
+    private float _openerBelow;
+    private Unit? _followTarget;
+    private float _followUntil, _lastBusy;
+    private const float FollowSeconds = 4f, HomeGearAfter = 1.5f;
+    public int FollowUps, Scoped;
     private static ulong _shotSeed = (ulong)Random.Shared.NextInt64() | 1UL << 62;
 
     public ServerBot(uint playerId, Key hero, TeamType team, string name, int seed)
@@ -189,6 +196,13 @@ public sealed class ServerBot
         var target = _current?.Target;
         if (target != null && (target.IsDead || !target.IsActive)) { _current = null; target = null; }
 
+        // Back to the primary weapon once there has been nothing to fire at for a moment (a sniper after its revolver).
+        if (_current != null) _lastBusy = _clock;
+        else if (_clock - _lastBusy > HomeGearAfter && !_reloading && me.Gears.Count > 1 && CurrentGearIndex(me) > 1 &&
+                 (me.Gears[1].GetTool(0)?.IsEnoughAmmoToUse() == true || me.Gears[1].IsPossibleToReload()))
+        {
+            zone.SwitchGear(PlayerId, me.Gears[1].Key); GearSwitches++; _lastBusy = _clock;
+        }
         // Knockback, a pull, a slip or a bounce pad moves the hero; it keeps aiming and firing meanwhile.
         if (zone.ForcedMotion(PlayerId, dt, FaceRotation(me, target)))
         {
@@ -310,6 +324,9 @@ public sealed class ServerBot
                     if (c == null) continue;
                     c.Gear = g; c.Tool = t; c.Label = key + "#" + rule.Fire + "#" + rule.Intent;
                     if (g == CurrentGearIndex(me)) c.Score *= 1.05f;
+                    if (FollowingUp(me) && c.Target == _followTarget) c.Score *= key == _followGear ? 3f : 0.3f;
+                    else if (BackToOpener(me) && key == _openerGear && c.Target != null &&
+                             Vector3.Distance(me.Transform.Position, c.Target.Transform.Position) >= _openerBelow) c.Score *= 3f;
                     if (best == null || c.Score > best.Score) best = c;
                 }
             }
@@ -319,8 +336,11 @@ public sealed class ServerBot
         if (_current != null && _current.Label == best.Label && _current.Target == best.Target) { _current.Score = best.Score; return; }
         var currentValid = _current != null && _current.Target is { IsDead: false } &&
             RangeFit(_current.Rule, Vector3.Distance(me.Transform.Position, _current.Target.Transform.Position)) > 0f;
-        var gearLocked = _current != null && best.Gear != _current.Gear && _clock - _gearChosenAt < GearHold && currentValid;
-        if (currentValid && (best.Score <= _current!.Score * SwitchMargin || gearLocked)) return;
+        var followSwitch = (FollowingUp(me) && me.Gears[best.Gear].Card.Id == _followGear) ||
+                           (BackToOpener(me) && me.Gears[best.Gear].Card.Id == _openerGear);
+        if (_openerGear.Length > 0 && me.CurrentGear?.Card.Id == _openerGear && !FollowingUp(me)) _openerGear = "";
+        var gearLocked = !followSwitch && _current != null && best.Gear != _current.Gear && _clock - _gearChosenAt < GearHold && currentValid;
+        if (currentValid && !followSwitch && (best.Score <= _current!.Score * SwitchMargin || gearLocked)) return;
         if (_current == null || best.Gear != _current.Gear) _gearChosenAt = _clock;
         _current = best;
     }
@@ -435,13 +455,8 @@ public sealed class ServerBot
                 var away = pos - target.Transform.Position; away.Y = 0;
                 goal = pos + (away.LengthSquared() > 0.01f ? Vector3.Normalize(away) : Vector3.UnitX) * 3f; mode = "back";
             }
-            else
-            {
-                if (_clock >= _strafeFlip) { _strafeRight = !_strafeRight; _strafeFlip = _clock + 0.8f + (float)_random.NextDouble(); }
-                var to = target.Transform.Position - pos; to.Y = 0;
-                var side = to.LengthSquared() > 0.01f ? Vector3.Normalize(new Vector3(to.Z, 0, -to.X)) * (_strafeRight ? 1f : -1f) : Vector3.UnitX;
-                goal = pos + side * 2f; goalRadius = 0.6f; mode = "strafe";
-            }
+            else if (r.ScopeAbove > 0f && d >= r.ScopeAbove) mode = "scoped";   // a sniper aiming stands still
+            else mode = "strafe";
             }
         }
         else
@@ -472,7 +487,9 @@ public sealed class ServerBot
 
         // Sprint while travelling with nothing to fire at, facing the way it walks (players cannot fire while sprinting).
         var sprintSpeed = me.PlayerUnitData?.SprintSpeed ?? 0f;
-        var sprint = goal.HasValue && _current == null && mode is ("hunt" or "to-heal") && sprintSpeed > 0f;
+        var firing = target != null && target.Id != me.Id && _current != null;
+        var reactBlind = mode == "react" && Threat is { } blindTo && !grid.Visible(Eye(me), blindTo.GetMidpoint());
+        var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" || reactBlind) && sprintSpeed > 0f;
         var speed = sprint
             ? MathF.Max(1f, sprintSpeed * MathF.Max(0f, 1f + me.GetBuff(BuffType.SprintSpeed)))
             : MathF.Max(1f, (me.PlayerUnitData?.RunSpeed ?? 3.5f) * MathF.Max(0f, 1f + me.GetBuff(BuffType.RunSpeed)));
@@ -495,12 +512,19 @@ public sealed class ServerBot
             }
         }
 
+        // Never fire standing still: strafe across the target's line, holding the rule's distance band (a scoped
+        // sniper is the exception).
+        if (firing && !rooted && mode != "scoped" && (mode == "strafe" || wish.LengthSquared() < 0.01f))
+            wish = StrafeDirection(grid, pos, target!, _current!.Rule) * speed;
+        if (mode == "scoped") { wish = Vector3.Zero; Scoped++; }
+
         // Horizontal step, refused into blocked cells; vertical follows the next waypoint's floor.
         var next = pos + new Vector3(wish.X, 0, wish.Z) * dt;
         if (!grid.Clear((int)MathF.Floor(next.X), (int)MathF.Floor(pos.Y + 0.1f), (int)MathF.Floor(next.Z)) &&
             !(_wp < _path.Count && _path[_wp].Up))
             next = pos;
-        var floorY = FloorBelow(grid, next);
+        // Feet follow ramp surfaces as well as block tops, up to a block above (a hero placed or landed inside a ramp).
+        var floorY = grid.SurfaceAt(next, 1.0f) ?? FloorBelow(grid, next);
         var targetY = !rooted && _wp < _path.Count && _path[_wp].Up && Horizontal(_path[_wp].Position - pos) < 1.6f ? _path[_wp].Position.Y : floorY;
         var y = pos.Y;
         if (targetY > y) y = Math.Min(targetY, y + JumpSpeed * dt);
@@ -511,7 +535,7 @@ public sealed class ServerBot
         // Face the target while fighting, else the way it walks.
         var face = _forced && _forcedFace is { } buildFace ? buildFace - Eye(me)
             : target != null && target.Id != me.Id ? target.GetMidpoint() - Eye(me)
-            : mode == "react" && Threat is { } shooter ? shooter.GetMidpoint() - Eye(me)
+            : mode == "react" && !reactBlind && Threat is { } shooter ? shooter.GetMidpoint() - Eye(me)
             : new Vector3(_velocity.X, 0, _velocity.Z);
         if (face.LengthSquared() > 0.0001f)
         {
@@ -531,15 +555,50 @@ public sealed class ServerBot
         Sprinting = transform.IsSprint;
         zone.Move(me.Id, NowMs(), transform);
         Moves++;
-        zone.TouchPads(PlayerId);
+        zone.TouchPads(PlayerId, _velocity);
     }
+
+    // A strafe step across the line to the target, leaning in or out to stay inside the rule's band; flips side when
+    // the way is blocked or would drop more than one block.
+    private Vector3 StrafeDirection(BotGrid grid, Vector3 pos, Unit target, BotProfileRule rule)
+    {
+        if (_clock >= _strafeFlip) { _strafeRight = !_strafeRight; _strafeFlip = _clock + 0.8f + (float)_random.NextDouble(); }
+        var to = target.Transform.Position - pos; to.Y = 0;
+        if (to.LengthSquared() < 0.01f) to = Vector3.UnitZ;
+        var d = to.Length();
+        var n = to / d;
+        var side = new Vector3(n.Z, 0, -n.X);
+        var lean = d > Math.Min(rule.BestRange, rule.Max) * 0.9f ? 0.5f : d < rule.Min + 1.5f ? -0.6f : 0f;
+        foreach (var s in _strafeRight ? new[] { 1f, -1f } : new[] { -1f, 1f })
+        {
+            var dir = Vector3.Normalize(side * s + n * lean);
+            if (Walkable(grid, pos + dir * 0.7f)) { _strafeRight = s > 0; return dir; }
+        }
+        foreach (var dir in new[] { n * MathF.Sign(lean == 0f ? -1f : lean), -n * MathF.Sign(lean == 0f ? -1f : lean) })
+            if (Walkable(grid, pos + dir * 0.7f)) return dir;
+        return Vector3.Zero;
+    }
+
+    private static bool Walkable(BotGrid grid, Vector3 at)
+    {
+        int x = (int)MathF.Floor(at.X), y = (int)MathF.Floor(at.Y + 0.1f), z = (int)MathF.Floor(at.Z);
+        if (!grid.Clear(x, y, z) || !grid.Clear(x, y + 1, z)) return false;
+        return grid.Supports(x, y - 1, z) || (grid.Clear(x, y - 1, z) && grid.Supports(x, y - 2, z));
+    }
+
+    // After a follow-up, back to the opener (the sniper) once the fight is at its range again.
+    private bool BackToOpener(Unit me) => _openerGear.Length > 0 && !FollowingUp(me) && me.CurrentGear?.Card.Id != _openerGear;
+
+    private bool FollowingUp(Unit me) =>
+        _clock < _followUntil && _followTarget is { IsDead: false, IsActive: true } t &&
+        Vector3.Distance(me.Transform.Position, t.Transform.Position) < 25f;
 
     private static float FloorBelow(BotGrid grid, Vector3 at)
     {
         int x = (int)MathF.Floor(at.X), z = (int)MathF.Floor(at.Z), y = (int)MathF.Floor(at.Y + 0.1f);
         for (var d = 0; d <= 6; d++)
             if (grid.Supports(x, y - d - 1, z) && grid.Clear(x, y - d, z)) return y - d;
-        return at.Y;
+        return float.NegativeInfinity;   // nothing within reach below: keep falling, never hover
     }
 
     private static float Horizontal(Vector3 v) => new Vector2(v.X, v.Z).Length();
@@ -632,6 +691,12 @@ public sealed class ServerBot
         }
         zone.Cast(PlayerId, cast);
         Shots++;
+        if (c.Rule.FollowUp.Length > 0 && Vector3.Distance(eye, c.Target.GetMidpoint()) < c.Rule.FollowUpBelow)
+        {
+            _followGear = c.Rule.FollowUp; _followTarget = c.Target; _followUntil = _clock + FollowSeconds; FollowUps++;
+            _openerGear = gear.Card.Id ?? ""; _openerBelow = c.Rule.FollowUpBelow;
+            _nextDecision = _clock;   // switch right after the opener
+        }
         var timing = tool switch { ToolShot s => s.Timing, ToolSpinup s => s.Timing, ToolThrow t => t.Timing, ToolMelee m => m.Timing, _ => null };
         _nextShot = _clock + Math.Max(0.08f, timing?.AttackTime ?? 0.5f);
 

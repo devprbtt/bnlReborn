@@ -21,6 +21,13 @@ public sealed class BotProfileRule
     [JsonPropertyName("noEnemyWithin")] public float NoEnemyWithin { get; set; }
     [JsonPropertyName("aim")] public string Aim { get; set; } = "auto";
     [JsonPropertyName("note")] public string Note { get; set; } = "";
+    // Scoped fire: at or beyond this distance the bot may stand still to shoot (a sniper aiming); closer it no-scopes
+    // on the move like every other weapon. 0: never stands still.
+    [JsonPropertyName("scopeAbove")] public float ScopeAbove { get; set; }
+    // Follow-up: after a shot from this rule closer than followUpBelow, switch to this gear to finish the target
+    // (e.g. a sniper's opener, then the revolver for damage per second).
+    [JsonPropertyName("followUp")] public string FollowUp { get; set; } = "";
+    [JsonPropertyName("followUpBelow")] public float FollowUpBelow { get; set; }
 
     [JsonIgnore] public byte Tool => Fire == "alt" ? (byte)1 : (byte)0;
     [JsonIgnore] public float BestRange => Best >= 0f ? Best : Max;

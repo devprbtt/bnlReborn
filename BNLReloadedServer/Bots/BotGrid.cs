@@ -1,5 +1,6 @@
 using System.Numerics;
 using BNLReloadedServer.BaseTypes;
+using BNLReloadedServer.ProtocolHelpers;
 
 namespace BNLReloadedServer.Bots;
 
@@ -49,7 +50,64 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         };
     }
 
-    public bool Standable(int x, int y, int z) => Clear(x, y, z) && Clear(x, y + 1, z) && Supports(x, y - 1, z);
+    // Standing in a cell: open at feet and head, on a solid block below, on a ramp below whose top edge reaches the
+    // cell, or on the ramp surface inside the cell itself (terrain is mostly slope blocks, often stacked).
+    public bool Standable(int x, int y, int z) =>
+        Clear(x, y, z) && Clear(x, y + 1, z) && (Supports(x, y - 1, z) || RampTop(x, y - 1, z) || RampFloor(x, y, z));
+
+    private bool IsRamp(int x, int y, int z, out byte corners)
+    {
+        corners = 0;
+        if (!Inside(x, y, z)) return false;
+        var block = map[x, y, z];
+        if (block.IsAir || !block.Card.IsVisualSlope || block.VData == 0) return false;
+        corners = (byte)block.VData;
+        return true;
+    }
+
+    private static bool Corner(byte data, BlockCorner c) => SlopeBuilder.IsCorner(c, data);
+
+    // A ramp whose top face keeps at least two corners carries a hero standing in the cell above it.
+    private bool RampTop(int x, int y, int z) =>
+        IsRamp(x, y, z, out var d) &&
+        new[] { BlockCorner.C010, BlockCorner.C110, BlockCorner.C011, BlockCorner.C111 }.Count(c => Corner(d, c)) >= 2;
+
+    // A ramp with a floor (any bottom corner) is ground a hero stands on inside the cell.
+    private bool RampFloor(int x, int y, int z) =>
+        IsRamp(x, y, z, out var d) &&
+        new[] { BlockCorner.C000, BlockCorner.C100, BlockCorner.C001, BlockCorner.C101 }.Any(c => Corner(d, c));
+
+    // The ramp surface height (0..1) inside a slope cell at fractions fx, fz: each vertical edge stands 1 high when its
+    // top corner exists, 0 when only the bottom one does; bilinear between them. Exact for straight ramps.
+    public float RampHeight(int x, int y, int z, float fx, float fz)
+    {
+        if (!IsRamp(x, y, z, out var d)) return 0f;
+        float H(BlockCorner top) => Corner(d, top) ? 1f : 0f;
+        float h00 = H(BlockCorner.C010), h10 = H(BlockCorner.C110), h01 = H(BlockCorner.C011), h11 = H(BlockCorner.C111);
+        return (h00 * (1 - fx) + h10 * fx) * (1 - fz) + (h01 * (1 - fx) + h11 * fx) * fz;
+    }
+
+    // Where the feet rest below (or up to stepUp above) a point: a solid block's top or a ramp surface.
+    public float? SurfaceAt(Vector3 at, float stepUp, int maxDrop = 6)
+    {
+        int x = (int)MathF.Floor(at.X), z = (int)MathF.Floor(at.Z);
+        float fx = at.X - x, fz = at.Z - z;
+        var top = (int)MathF.Floor(at.Y + stepUp);
+        for (var cy = top; cy >= top - maxDrop - 1; cy--)
+        {
+            if (!Inside(x, cy, z)) continue;
+            if (IsRamp(x, cy, z, out _))
+            {
+                var surface = cy + RampHeight(x, cy, z, fx, fz);
+                if (surface > cy + 0.001f || RampFloor(x, cy, z))
+                    if (surface <= at.Y + stepUp + 0.001f) return surface;
+                continue;
+            }
+            if (Supports(x, cy, z) && cy + 1 <= at.Y + stepUp + 0.001f) return cy + 1;
+            if (Supports(x, cy, z)) return null;   // a wall in the way above the step height
+        }
+        return null;
+    }
 
     // Whether a shot passes the cell, as the client decides it (ShotHelper.InstantShot / ProjectileMovementRocket.
     // CanPenetrate): any solid block stops a shot unless it is replaceable or its visual is marked passable by shots,
