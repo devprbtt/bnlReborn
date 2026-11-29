@@ -1097,7 +1097,7 @@ public partial class GameZone
                     }
                     else
                     {
-                        _serviceZone.SendUnitManeuver(unit.Id, knockback);
+                        SendManeuver(unit.Id, knockback);
                     }
                 }
                 return true;
@@ -1206,7 +1206,7 @@ public partial class GameZone
                     }
                     else if (unit.PlayerId.HasValue)
                     {
-                        _serviceZone.SendUnitManeuver(unit.Id, maneuver);
+                        SendManeuver(unit.Id, maneuver);
                     }
                 }
                 return true;
@@ -1344,7 +1344,7 @@ public partial class GameZone
                         {
                             Position = unit.PlayerId != null ? telePos with { Y = telePos.Y - 0.95f + UnitSpawnYOffset } : telePos
                         };
-                        _serviceZone.SendUnitManeuver(unit.Id, teleManeuver);
+                        SendManeuver(unit.Id, teleManeuver);
                         successfulTele = true;
                     }
                 }
@@ -1364,7 +1364,7 @@ public partial class GameZone
                     shift, _zoneData.PlanePosition, pos => UnitsClear(unitSource, pos), PointUnitsClear);
                 if (teleportPosition is null) return false;
 
-                _serviceZone.SendUnitManeuver(unitSource.Id, new ManeuverTeleport { Position = teleportPosition.Value });
+                SendManeuver(unitSource.Id, new ManeuverTeleport { Position = teleportPosition.Value });
                 return true;
 
             case InstEffectUnitSpawn instEffectUnitSpawn:
@@ -2078,7 +2078,7 @@ public partial class GameZone
             return;
         }
         if (!unit.IsBuff(BuffType.Root) || !maneuverPull.Enabled)
-            _serviceZone.SendUnitManeuver(unit.Id, maneuverPull);
+            SendManeuver(unit.Id, maneuverPull);
     }
 
     private void OnShower(Unit unit, UnitDataShower shower, Random rand)

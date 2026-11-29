@@ -4,7 +4,7 @@ using BNLReloadedServer.ProtocolHelpers;
 
 namespace BNLReloadedServer.ServerTypes;
 
-internal sealed class DebugDummyMotion
+public sealed class DebugDummyMotion
 {
     private const float Gravity = 10f;
     private const float ContactSkin = 0.002f;
@@ -17,6 +17,23 @@ internal sealed class DebugDummyMotion
     private float _slipElapsed;
 
     public Vector3 Velocity => _velocity;
+    // Something other than the hero's own input is moving it: a launch, a slide, a pull.
+    public bool Active => _velocity.LengthSquared() > 0.0025f || Pull != null || _slip != null;
+
+    public void Stop()
+    {
+        _velocity = Vector3.Zero;
+        _slip = null;
+        _fallPeak = null;
+    }
+
+    // A bounce pad under or around the feet launches the hero once per pad entered; returns the pad's centre.
+    public Vector3? TouchPad(MapBinary map, Vector3 position)
+    {
+        Vector3? pad = null;
+        TryBounce(map, position, ref pad);
+        return pad;
+    }
     public ManeuverPull? Pull { get; set; }
     public float LandingHeight { get; private set; }
     public float? SlipYaw { get; private set; }

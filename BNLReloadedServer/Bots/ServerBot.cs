@@ -42,6 +42,10 @@ public interface IBotZone
     bool? DashChargeEnd(uint playerId, byte toolIndex);   // null: refused; else whether it was a maximum charge
     bool DashCast(uint playerId, byte toolIndex);         // false when the zone refused it (nothing paid)
     void DashHit(uint playerId, byte toolIndex, HitData hit);
+    // Knockback, pulls, slips and bounce pads, applied by the zone as the hero's client would.
+    bool ForcedMotion(uint playerId, float dt, Vector3s rotation);   // true: the zone moved the hero this tick
+    void TouchPads(uint playerId);
+    void ResetMotion(uint playerId);
 }
 
 // A hero played by the server. Weapon modes are chosen with the hero profile rules (the same scoring as the
@@ -62,7 +66,7 @@ public sealed class ServerBot
     public string Name { get; }
 
     // Counters for tests and logs.
-    public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused, Reactions;
+    public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused, Reactions, Shoved, Teleports;
     public bool Sprinting { get; private set; }
     public string LastMode { get; private set; } = "idle";
     // Tick failures, kept by the zone for log rate limiting.
@@ -124,6 +128,7 @@ public sealed class ServerBot
     private Vector3 _pathGoal;
     private Vector3 _velocity;
     private float _yaw, _pitch;
+    private Vector3? _lastPosition;
     private static ulong _shotSeed = (ulong)Random.Shared.NextInt64() | 1UL << 62;
 
     public ServerBot(uint playerId, Key hero, TeamType team, string name, int seed)
@@ -143,7 +148,8 @@ public sealed class ServerBot
         var me = zone.PlayerUnit(PlayerId);
         if (me == null || me.IsDead || !me.IsActive)
         {
-            _current = null; _path.Clear(); _reloading = false; _aim.Clear(); _dash = null; _threat = null; Sprinting = false; LastMode = "dead";
+            _current = null; _path.Clear(); _reloading = false; _aim.Clear(); _dash = null; _threat = null; Sprinting = false; _lastPosition = null; LastMode = "dead";
+            zone.ResetMotion(PlayerId);
             if (me?.CurrentChannelData != null) zone.EndChannel(PlayerId);
             return;
         }
@@ -152,6 +158,9 @@ public sealed class ServerBot
         // A dash owns the hero's movement until it ends.
         if (_dash != null) { TickDash(zone, me, grid, dt); return; }
 
+        // A portal, recall or teleport moved the hero: the old route starts somewhere else now.
+        if (_lastPosition is { } last && Vector3.Distance(last, me.Transform.Position) > 4f) { _path.Clear(); _wp = 0; Teleports++; }
+
         // Build phase: the builder plans once per build phase and drives movement; nothing to fight yet.
         if (zone.BuildAllowed)
         {
@@ -159,8 +168,10 @@ public sealed class ServerBot
             if (!Builder.Planned) Builder.Plan(zone, me, grid, PlayerId);
             (_forcedGoal, _forcedFace, _forcedSight) = Builder.Tick(zone, me, grid, PlayerId, _clock);
             _current = null; _healGoal = null; _forced = true;
-            Steer(zone, me, grid, dt, null);
+            if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+            else Steer(zone, me, grid, dt, null);
             _forced = false;
+            _lastPosition = me.Transform.Position;
             return;
         }
         if (_buildPhase != null)
@@ -178,7 +189,14 @@ public sealed class ServerBot
         var target = _current?.Target;
         if (target != null && (target.IsDead || !target.IsActive)) { _current = null; target = null; }
 
-        Steer(zone, me, grid, dt, target);
+        // Knockback, a pull, a slip or a bounce pad moves the hero; it keeps aiming and firing meanwhile.
+        if (zone.ForcedMotion(PlayerId, dt, FaceRotation(me, target)))
+        {
+            Shoved++; _velocity = Vector3.Zero; Sprinting = false; _path.Clear(); _wp = 0;
+            LastMode = "shoved" + (_current != null ? " " + _current.Label : "");
+        }
+        else Steer(zone, me, grid, dt, target);
+        _lastPosition = me.Transform.Position;
         _bloom.Update(me.CurrentGear?.Card.ConeOfFire, _clock, dt, Horizontal(_velocity) > 1f, false);
         if (target != null)
         {
@@ -188,10 +206,10 @@ public sealed class ServerBot
         else _aim.Clear();
         // A channel stays on only while the bot still wants that tool on that target.
         if (me.CurrentChannelData is { } channel &&
-            (_current == null || !zone.CombatAllowed || CurrentGearIndex(me) != _current.Gear ||
+            (_current == null || !zone.CombatAllowed || me.IsBuff(BuffType.Disarm) || CurrentGearIndex(me) != _current.Gear ||
              channel.ToolIndex != _current.Tool || channel.TargetUnit != _current.Target?.Id))
             zone.EndChannel(PlayerId);
-        if (_current != null && zone.CombatAllowed) Fire(zone, me, grid);
+        if (_current != null && zone.CombatAllowed && !me.IsBuff(BuffType.Disarm)) Fire(zone, me, grid);
     }
 
     // Unit.RecentDamagers sets an attacker's assist expiry on every hit, so an expiry that moved forward since the
@@ -455,7 +473,11 @@ public sealed class ServerBot
         // Sprint while travelling with nothing to fire at, facing the way it walks (players cannot fire while sprinting).
         var sprintSpeed = me.PlayerUnitData?.SprintSpeed ?? 0f;
         var sprint = goal.HasValue && _current == null && mode is ("hunt" or "to-heal") && sprintSpeed > 0f;
-        var speed = sprint ? sprintSpeed : me.PlayerUnitData?.RunSpeed ?? 3.5f;
+        var speed = sprint
+            ? MathF.Max(1f, sprintSpeed * MathF.Max(0f, 1f + me.GetBuff(BuffType.SprintSpeed)))
+            : MathF.Max(1f, (me.PlayerUnitData?.RunSpeed ?? 3.5f) * MathF.Max(0f, 1f + me.GetBuff(BuffType.RunSpeed)));
+        var rooted = me.IsBuff(BuffType.Root);
+        if (rooted) { sprint = false; goal = null; }
         var wish = Vector3.Zero;
         if (goal.HasValue)
         {
@@ -479,7 +501,7 @@ public sealed class ServerBot
             !(_wp < _path.Count && _path[_wp].Up))
             next = pos;
         var floorY = FloorBelow(grid, next);
-        var targetY = _wp < _path.Count && _path[_wp].Up && Horizontal(_path[_wp].Position - pos) < 1.6f ? _path[_wp].Position.Y : floorY;
+        var targetY = !rooted && _wp < _path.Count && _path[_wp].Up && Horizontal(_path[_wp].Position - pos) < 1.6f ? _path[_wp].Position.Y : floorY;
         var y = pos.Y;
         if (targetY > y) y = Math.Min(targetY, y + JumpSpeed * dt);
         else if (targetY < y) y = Math.Max(targetY, y - FallSpeed * dt);
@@ -509,6 +531,7 @@ public sealed class ServerBot
         Sprinting = transform.IsSprint;
         zone.Move(me.Id, NowMs(), transform);
         Moves++;
+        zone.TouchPads(PlayerId);
     }
 
     private static float FloorBelow(BotGrid grid, Vector3 at)
@@ -664,6 +687,22 @@ public sealed class ServerBot
         return Vector3.Normalize(flat * MathF.Cos(angle) + Vector3.UnitY * MathF.Sin(angle));
     }
 
+    // Facing while something else moves the hero: the target, else the attacker it is reacting to, else unchanged.
+    private Vector3s FaceRotation(Unit me, Unit? target)
+    {
+        var at = target != null && target.Id != me.Id ? target : Threat;
+        if (at != null)
+        {
+            var face = at.GetMidpoint() - Eye(me);
+            if (face.LengthSquared() > 0.0001f)
+            {
+                _yaw = MathF.Atan2(face.X, face.Z);
+                _pitch = -MathF.Atan2(face.Y, new Vector2(face.X, face.Z).Length());
+            }
+        }
+        return BotRotation(_yaw, _pitch);
+    }
+
     // Rotations go to clients as Unity Euler angles (x pitch, y yaw; ZoneTransformHelper.ToQuaternion on the client is
     // Quaternion.Euler). ZoneTransformHelper.ToVector3s(Quaternion) uses roll-pitch-yaw on X-Y-Z instead and mirrors
     // any heading more than 90 degrees from +Z, so bots facing that way were seen shooting sideways or backwards.
@@ -730,7 +769,7 @@ public sealed class ServerBot
         var target = c.Target!;
         var eye = Eye(me);
         var distance = Vector3.Distance(me.Transform.Position, target.Transform.Position);
-        if (distance > me.DashDistance(tool.MaxDashDistance) + 1.5f || !grid.Visible(eye, target.GetMidpoint())) return;
+        if (me.IsBuff(BuffType.Root) || distance > me.DashDistance(tool.MaxDashDistance) + 1.5f || !grid.Visible(eye, target.GetMidpoint())) return;
         // The dash probe stops on any hero (PlayerMovementDash / RaycastDash: hero triggers of both teams), so like a
         // player the bot dashes only with a clear lane to its target.
         var lane = target.GetMidpoint() with { Y = eye.Y };

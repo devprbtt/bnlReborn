@@ -26,7 +26,8 @@ var hero = new CardUnit
 var mode = new CardGameMode { Id = "game_mode_friendly" };
 var air = new CardBlock { Id = "block_air", BlockId = 0, Passable = BlockPassableType.Any, Transparent = true };
 var stone = new CardBlock { Id = "block_stone_fixture", BlockId = 1, Solid = true, Passable = BlockPassableType.None };
-((ServerCatalogue)Databases.Catalogue).Replicate([gear, hero, mode, air, stone, new CardGameMode { Id = "game_mode_custom" },
+var pad = new CardBlock { Id = "block_bounce_fixture", BlockId = 2, Passable = BlockPassableType.Any, Transparent = true, Special = new BlockSpecialBounce { BounceForce = 11.5f } };
+((ServerCatalogue)Databases.Catalogue).Replicate([gear, hero, mode, air, stone, pad, new CardGameMode { Id = "game_mode_custom" },
     new CardMatch { Id = "fixture_match", Data = new MatchDataShieldCapture() }, new CardGlobalLogic { Id = "global_logic" }]);
 ((UnitDataPlayer)hero.Data!).Gears = [gear.Key];
 
@@ -42,6 +43,7 @@ var raw = new byte[sx * sy * sz * BlockBinary.Size];
 for (var x = 0; x < sx; x++)
 for (var z = 0; z < sz; z++)
     BitConverter.TryWriteBytes(raw.AsSpan(((x * sy + 0) * sz + z) * BlockBinary.Size, 2), (ushort)1);
+BitConverter.TryWriteBytes(raw.AsSpan(((24 * sy + 1) * sz + 6) * BlockBinary.Size, 2), (ushort)2);   // a bounce pad at (24, 1, 6)
 var map = new MapData
 {
     Match = MatchType.ShieldCapture, Properties = new MapDataProps(), Size = new Vector3s(sx, sy, sz), BlocksData = raw.Zip(0).ToArray(),
@@ -64,6 +66,7 @@ OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 10.5f)); Place(enemy, new V
 
 var bot = new ServerBot(1, hero.Key, TeamType.Team1, "[BOT] Fixture", 7);
 var botZone = (IBotZone)zone;
+((Dictionary<uint, ServerBot>)typeof(GameZone).GetField("_bots", Any)!.GetValue(zone)!)[1] = bot;   // as AddBot registers it
 float Yaw(Unit u) => float.RadiansToDegrees(MathF.Atan2(Vector3.Transform(Vector3.UnitZ, u.Transform.GetRotation()).X,
     Vector3.Transform(Vector3.UnitZ, u.Transform.GetRotation()).Z));
 void Run(float seconds)
@@ -111,6 +114,56 @@ Check(!botUnit.Transform.IsSprint, "it does not sprint while facing the attacker
 // 3. The threat expires: with no further damage it goes back to hunting after its memory runs out.
 Run(5.6f);
 Check(!bot.LastMode.StartsWith("react"), "the reaction ends when the attacker stops hitting: " + bot.LastMode);
+
+// 4. Forces the bot has no client to apply: the zone applies them and the bot yields its steering meanwhile.
+void Maneuver(Maneuver m) => OnZone(() => { Call("SendManeuver", botUnit.Id, m); return true; });
+var buffs = (Dictionary<BuffType, float>)typeof(Unit).GetField("_buffs", Any)!.GetValue(botUnit)!;
+OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 24.5f)); Place(enemy, new Vector3(24.5f, 1f, 47.5f)); return true; });
+Run(0.2f);
+var shovedBefore = bot.Shoved;
+Maneuver(new ManeuverKnockback { Origin = new Vector3(24.5f, 1f, 22.5f), Force = 12f, MidairForce = 12f });
+var peak = 0f; var peakZ = 0f;
+for (var i = 0; i < 12; i++) { Run(0.05f); peak = MathF.Max(peak, botUnit.Transform.Position.Y); peakZ = botUnit.Transform.Position.Z; }
+Check(bot.Shoved > shovedBefore && peak > 2.5f, $"knockback launches it (peak y {peak:0.0})");
+Check(peakZ > 26f, $"away from the blast (z {peakZ:0.0}, from 24.5)");
+Run(2.5f);
+Check(botUnit.Transform.Position.Y < 1.2f && !bot.LastMode.StartsWith("shoved"), $"it lands and takes back control (y {botUnit.Transform.Position.Y:0.0}, {bot.LastMode})");
+
+OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 24.5f)); return true; });
+Run(0.2f);
+Maneuver(new ManeuverPull { Enabled = true, Force = 10f, OriginPos = new Vector3(34.5f, 1f, 24.5f) });
+Run(0.6f);
+var pulledX = botUnit.Transform.Position.X;
+Maneuver(new ManeuverPull { Enabled = false });
+Check(pulledX > 27f, $"a pull drags it toward the puller (x {pulledX:0.0}, from 24.5)");
+Run(1.5f);
+Check(!bot.LastMode.StartsWith("shoved"), "the pull ends when released: " + bot.LastMode);
+
+var teleportsBefore = bot.Teleports;
+Maneuver(new ManeuverTeleport { Position = new Vector3(10.5f, 1f, 30.5f) });
+Run(0.2f);
+Check(Vector3.Distance(botUnit.Transform.Position, new Vector3(10.5f, 1f, 30.5f)) < 2f && bot.Teleports > teleportsBefore,
+    $"a teleport moves it and it replans from there ({botUnit.Transform.Position})");
+
+// 5. A bounce pad on its hunting route launches it.
+OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 3.5f)); Place(enemy, new Vector3(24.5f, 1f, 40.5f)); return true; });
+var padPeak = 0f; var shovedAtPad = bot.Shoved;
+for (var i = 0; i < 30; i++) { Run(0.05f); padPeak = MathF.Max(padPeak, botUnit.Transform.Position.Y); }
+Check(bot.Shoved > shovedAtPad && padPeak > 3f, $"walking onto a bounce pad launches it (peak y {padPeak:0.0})");
+
+// 6. Root holds it in place; a slow cuts its speed (BuffHelper: base x (1 + buff), at least 1 m/s).
+OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 10.5f)); Place(enemy, new Vector3(24.5f, 1f, 45.5f)); buffs[BuffType.Root] = 1; return true; });
+Run(3f);
+var rootedAt = botUnit.Transform.Position;
+Run(1f);
+Check(Vector3.Distance(rootedAt, botUnit.Transform.Position) < 0.05f, "rooted, it does not move");
+OnZone(() => { buffs.Remove(BuffType.Root); buffs[BuffType.SprintSpeed] = -0.5f; return true; });
+Run(0.3f);
+var slowFrom = botUnit.Transform.Position;
+Run(1f);
+var slowed = Vector3.Distance(slowFrom, botUnit.Transform.Position);
+Check(slowed is > 2.8f and < 3.7f, $"slowed by half, it sprints at about 3.25 m/s ({slowed:0.00} m in 1 s)");
+OnZone(() => { buffs.Remove(BuffType.SprintSpeed); return true; });
 
 Console.WriteLine($"ALL {checks} CHECKS PASSED");
 Environment.Exit(0);

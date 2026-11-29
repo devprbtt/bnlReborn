@@ -2662,7 +2662,7 @@ public partial class GameZone : Updater
                                 {
                                     Y = telePos.Y - (unitMidpoint.Y - unitToTeleport.Transform.Position.Y)
                                 };
-                                _serviceZone.SendUnitManeuver(unitToTeleport.Id, new ManeuverTeleport
+                                SendManeuver(unitToTeleport.Id, new ManeuverTeleport
                                 {
                                     Position = telePos
                                 });
@@ -2767,7 +2767,7 @@ public partial class GameZone : Updater
                             if (_mapSpawnPoints.TryGetValue(_defaultSpawnId[(int)unit.Team], out var mapSpawnPoint))
                             {
                                 var spawnPos = GetSpawnPosition(mapSpawnPoint.Position, 2);
-                                _serviceZone.SendUnitManeuver(unit.Id, new ManeuverTeleport
+                                SendManeuver(unit.Id, new ManeuverTeleport
                                 {
                                     Position = spawnPos
                                 });
