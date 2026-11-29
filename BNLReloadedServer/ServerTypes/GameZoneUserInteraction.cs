@@ -1822,11 +1822,22 @@ public partial class GameZone
                     : player.Team == TeamType.Team1 ? TeamType.Team2 : TeamType.Team1;
                 var bot = AddBot(Catalogue.Key(args[0]), team, out var botError);
                 Log.Info(LogCat.Match, bot != null ? $"add_bot {args[0]} -> {bot.Name} team {team}" : $"add_bot {args[0]} refused: {botError}");
+                Databases.RegionServerDatabase.GetPlayerService(playerId)?.SendNotification(new NotificationZeus
+                {
+                    Text = bot != null ? $"Added {bot.Name} to team {(team == TeamType.Team1 ? 1 : 2)}." : $"Bot not added: {botError}."
+                });
                 break;
             }
             case "remove_bots":
-                Log.Info(LogCat.Match, $"remove_bots removed {RemoveBots()}");
+            {
+                var removed = RemoveBots();
+                Log.Info(LogCat.Match, $"remove_bots removed {removed}");
+                Databases.RegionServerDatabase.GetPlayerService(playerId)?.SendNotification(new NotificationZeus
+                {
+                    Text = $"Removed {removed} bot{(removed == 1 ? "" : "s")}."
+                });
                 break;
+            }
             case "add_ammo" when args.Count == 1 &&
                                  float.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var ammo):
                 player.AddAmmo(ammo);

@@ -118,6 +118,29 @@ public class ServiceDebug(ISender sender) : IServiceDebug
                 GameInstance?.DebugZoneCommand(sender.AssociatedPlayerId.Value, command, inlineArgs);
                 break;
 
+            // Typed in the F10 Debug Console: "add_bot <hero card id> [1|2]" and "remove_bots" (custom games only).
+            case "add_bot" or "remove_bots":
+            {
+                var botArgs = commandParts.Length > 1
+                    ? commandParts[1].Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    : [];
+                if (command == "add_bot" && botArgs.Length is not (1 or 2))
+                {
+                    SendExecute(rpcId, null, "Usage: add_bot <hero card id> [1|2]");
+                    break;
+                }
+                if (GameInstance is not { } instance)
+                {
+                    SendExecute(rpcId, null, "Join a custom game match first");
+                    break;
+                }
+                instance.DebugZoneCommand(sender.AssociatedPlayerId.Value, command, botArgs);
+                SendExecute(rpcId, command == "add_bot"
+                    ? "requested " + string.Join(' ', botArgs) + " (custom games only, up to 10 bots)"
+                    : "requested");
+                break;
+            }
+
             case "switch_hero":
                 SendExecute(rpcId, null, "Hero switching is not available after the match has started");
                 break;
