@@ -136,7 +136,7 @@ public partial class GameZone : IBotZone
             if (!report) continue;
             var unit = ((IBotZone)this).PlayerUnit(bot.PlayerId);
             Log.Info(LogCat.Match, $"Server bot {bot.Name}: mode={bot.LastMode} shots={bot.Shots} hits={bot.Hits} moves={bot.Moves} " +
-                $"plans={bot.Plans} switches={bot.GearSwitches} reloads={bot.Reloads} channels={bot.Channels} pulses={bot.Pulses} orbs={bot.Orbs} dashes={bot.Dashes}/{bot.DashTries} refused={bot.DashRefused} dashHits={bot.DashHits} allyHits={bot.AllyHits} health={(unit == null ? "none" : unit.HealthPercentage.ToString("0.00"))} " +
+                $"plans={bot.Plans} reactions={bot.Reactions} sprint={bot.Sprinting} switches={bot.GearSwitches} reloads={bot.Reloads} channels={bot.Channels} pulses={bot.Pulses} orbs={bot.Orbs} dashes={bot.Dashes}/{bot.DashTries} refused={bot.DashRefused} dashHits={bot.DashHits} allyHits={bot.AllyHits} health={(unit == null ? "none" : unit.HealthPercentage.ToString("0.00"))} " +
                 $"dead={unit?.IsDead} pos={unit?.Transform.Position}" +
                 (bot.Builder.Planned ? $" build[{bot.Builder.Summary()}] last: {bot.Builder.LastEvent}" : ""));
         }

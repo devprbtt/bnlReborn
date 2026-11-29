@@ -62,7 +62,8 @@ public sealed class ServerBot
     public string Name { get; }
 
     // Counters for tests and logs.
-    public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused;
+    public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused, Reactions;
+    public bool Sprinting { get; private set; }
     public string LastMode { get; private set; } = "idle";
     // Tick failures, kept by the zone for log rate limiting.
     public int Failures, ConsecutiveFailures;
@@ -93,6 +94,11 @@ public sealed class ServerBot
     private Choice? _current;
     private float _clock, _nextDecision, _nextShot, _gearChosenAt, _reloadDone, _nextPlan, _strafeFlip, _acquiredAt, _lastPlan = -10f;
     private Unit? _acquired, _healGoal;
+    // Who last shot the bot: an enemy that damaged it within ThreatWindow. After the reaction delay the bot turns to
+    // it, prefers it as a target, and when it cannot see it walks to where it can.
+    private const float ThreatWindow = 2f, ThreatMemory = 5f, ThreatBonus = 0.5f;
+    private Unit? _threat;
+    private float _threatSince, _threatUntil;
     private BotProfileRule? _healRule;
     private readonly BotAimTracker _aim = new();
 
@@ -137,7 +143,7 @@ public sealed class ServerBot
         var me = zone.PlayerUnit(PlayerId);
         if (me == null || me.IsDead || !me.IsActive)
         {
-            _current = null; _path.Clear(); _reloading = false; _aim.Clear(); _dash = null; LastMode = "dead";
+            _current = null; _path.Clear(); _reloading = false; _aim.Clear(); _dash = null; _threat = null; Sprinting = false; LastMode = "dead";
             if (me?.CurrentChannelData != null) zone.EndChannel(PlayerId);
             return;
         }
@@ -163,6 +169,7 @@ public sealed class ServerBot
             if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
         }
 
+        NoteThreat(me);
         if (_clock >= _nextDecision)
         {
             _nextDecision = _clock + DecideEvery;
@@ -186,6 +193,49 @@ public sealed class ServerBot
             zone.EndChannel(PlayerId);
         if (_current != null && zone.CombatAllowed) Fire(zone, me, grid);
     }
+
+    // Unit.RecentDamagers sets an attacker's assist expiry on every hit, so an expiry that moved forward since the
+    // last tick is a new hit, timed on the bot's own clock. The latest living enemy hit within ThreatWindow counts.
+    private readonly Dictionary<Unit, DateTimeOffset> _seenHits = new();
+    private readonly Dictionary<Unit, float> _hitAt = new();
+
+    private void NoteThreat(Unit me)
+    {
+        foreach (var (attacker, expiry) in me.RecentDamagers)
+        {
+            if (_seenHits.TryGetValue(attacker, out var seen) && seen >= expiry) continue;
+            _seenHits[attacker] = expiry;
+            _hitAt[attacker] = _clock;
+        }
+        Unit? latest = null; var latestAt = float.MinValue;
+        foreach (var (attacker, at) in _hitAt)
+        {
+            if (_clock - at > ThreatWindow || attacker.IsDead || !attacker.IsActive || attacker.Team == Team || attacker.Id == me.Id) continue;
+            if (at > latestAt) { latestAt = at; latest = attacker; }
+        }
+        if (latest != null)
+        {
+            if (latest != _threat) { _threat = latest; _threatSince = latestAt; Reactions++; }
+            _threatUntil = latestAt + ThreatMemory;
+        }
+        else if (_threat != null && (_clock > _threatUntil || _threat.IsDead || !_threat.IsActive)) _threat = null;
+        if (_hitAt.Count > 32)
+            foreach (var old in _hitAt.Where(h => _clock - h.Value > ThreatMemory).Select(h => h.Key).ToList()) { _hitAt.Remove(old); _seenHits.Remove(old); }
+    }
+
+    // How close a reacting bot gets to an attacker it can see: inside its longest attack rule's best range.
+    private static float AttackReach(Unit me)
+    {
+        var reach = 0f;
+        for (var g = 1; g < me.Gears.Count && g <= 2; g++)
+        for (byte tool = 0; tool < 2; tool++)
+            foreach (var r in BotProfiles.For(me.Gears[g].Card.Id ?? "", tool))
+                if (r.Intent == "attack") reach = Math.Max(reach, Math.Min(r.BestRange, r.Max) * 0.9f);
+        return reach > 0f ? reach : 15f;
+    }
+
+    // The attacker the bot is reacting to, once its reaction delay has passed.
+    private Unit? Threat => _threat != null && _clock - _threatSince >= ReactionSeconds ? _threat : null;
 
     private static bool IsMoving(Unit u)
     {
@@ -238,7 +288,7 @@ public sealed class ServerBot
                 if (!hasAmmo) continue;
                 foreach (var rule in BotProfiles.For(key, t))
                 {
-                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults);
+                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat);
                     if (c == null) continue;
                     c.Gear = g; c.Tool = t; c.Label = key + "#" + rule.Fire + "#" + rule.Intent;
                     if (g == CurrentGearIndex(me)) c.Score *= 1.05f;
@@ -280,7 +330,7 @@ public sealed class ServerBot
     }
 
     private static Choice? Evaluate(BotProfileRule r, Unit me, List<Unit> enemies, List<Unit> allies, Vector3 eye, BotGrid grid,
-        BotProfileDefaults defaults)
+        BotProfileDefaults defaults, Unit? threat = null)
     {
         var c = new Choice { Rule = r };
         var nearestEnemy = enemies.Count == 0 ? float.MaxValue : enemies.Min(e => Vector3.Distance(me.Transform.Position, e.Transform.Position));
@@ -292,7 +342,7 @@ public sealed class ServerBot
                     var d = Vector3.Distance(me.Transform.Position, e.Transform.Position);
                     var fit = RangeFit(r, d);
                     if (fit <= 0f || !grid.Visible(eye, e.GetMidpoint())) continue;
-                    var score = r.Weight * fit + 0.02f / (1f + d);
+                    var score = r.Weight * fit + 0.02f / (1f + d) + (e == threat ? ThreatBonus * r.Weight : 0f);
                     if (score > c.Score) { c.Score = score; c.Target = e; }
                 }
                 return c.Target != null ? c : null;
@@ -378,9 +428,13 @@ public sealed class ServerBot
         }
         else
         {
-            // Nothing to fire at: walk to a hurt ally it can heal, else the nearest enemy hero, else the nearest
-            // enemy objective.
-            if (_healGoal is { IsDead: false } patient && _healRule != null)
+            // Nothing to fire at: turn on whoever just shot it and get a line on them, else walk to a hurt ally it can
+            // heal, else the nearest enemy hero, else the nearest enemy objective.
+            if (Threat is { } attacker)
+            {
+                goal = attacker.Transform.Position; sight = AttackReach(me); mode = "react";
+            }
+            else if (_healGoal is { IsDead: false } patient && _healRule != null)
             {
                 // Into the heal rule's band with a clear line, or back out of it when too close.
                 var d = Vector3.Distance(pos, patient.Transform.Position);
@@ -398,7 +452,10 @@ public sealed class ServerBot
         }
         LastMode = mode + (_current != null ? " " + _current.Label : "");
 
-        var speed = me.PlayerUnitData?.RunSpeed ?? 3.5f;
+        // Sprint while travelling with nothing to fire at, facing the way it walks (players cannot fire while sprinting).
+        var sprintSpeed = me.PlayerUnitData?.SprintSpeed ?? 0f;
+        var sprint = goal.HasValue && _current == null && mode is ("hunt" or "to-heal") && sprintSpeed > 0f;
+        var speed = sprint ? sprintSpeed : me.PlayerUnitData?.RunSpeed ?? 3.5f;
         var wish = Vector3.Zero;
         if (goal.HasValue)
         {
@@ -431,7 +488,9 @@ public sealed class ServerBot
 
         // Face the target while fighting, else the way it walks.
         var face = _forced && _forcedFace is { } buildFace ? buildFace - Eye(me)
-            : target != null && target.Id != me.Id ? target.GetMidpoint() - Eye(me) : new Vector3(_velocity.X, 0, _velocity.Z);
+            : target != null && target.Id != me.Id ? target.GetMidpoint() - Eye(me)
+            : mode == "react" && Threat is { } shooter ? shooter.GetMidpoint() - Eye(me)
+            : new Vector3(_velocity.X, 0, _velocity.Z);
         if (face.LengthSquared() > 0.0001f)
         {
             _yaw = MathF.Atan2(face.X, face.Z);
@@ -444,8 +503,10 @@ public sealed class ServerBot
             Position = next,
             Rotation = BotRotation(_yaw, _pitch),
             LocalVelocity = ZoneTransformHelper.ToVector3s(local),
-            IsJump = targetY > pos.Y + 0.05f
+            IsJump = targetY > pos.Y + 0.05f,
+            IsSprint = sprint && Horizontal(_velocity) > 0.5f
         };
+        Sprinting = transform.IsSprint;
         zone.Move(me.Id, NowMs(), transform);
         Moves++;
     }

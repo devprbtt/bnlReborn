@@ -81,6 +81,10 @@ Check(blockedPath.Count == 0 || Vector2.Distance(new Vector2(blockedPath[^1].Pos
     Check(!own.Visible(from, to) && own.FirstBlocked(from, to) is { } stop && MathF.Floor(stop.X) == 8,
         "no line of fire through the bot's own force field");
     Check(own.FirstBlockedBody(from, to) == null, "the body (dash) still passes its own force field");
+    // Spawn exits: hunting an enemy seen through its own field, the bot used to count the goal as reached and stand in
+    // spawn; now it must walk out through the field to get a line of fire.
+    var hunt = own.FindPath(new Vector3(6.5f, 1f, 3.5f), to, 1.5f, 20f);
+    Check(hunt.Count > 0 && hunt[^1].Position.X > 8f, $"a bot behind its own force field walks out to fire (ends at x={(hunt.Count > 0 ? hunt[^1].Position.X : 0):0.0})");
     var forceGate = new CardBlock { Id = "block_force_gate", BlockId = 3, Solid = true, Passable = BlockPassableType.Ally, HasTeam = true };
     ((ServerCatalogue)Databases.Catalogue).Replicate(new List<Card> { air, stone, gate, forceGate });
     var gateRaw = gated.ToArray();
