@@ -46,6 +46,10 @@ public interface IBotZone
     bool ForcedMotion(uint playerId, float dt, Vector3s rotation);   // true: the zone moved the hero this tick
     void TouchPads(uint playerId, Vector3 velocity);
     void ResetMotion(uint playerId);
+    // Abilities: ready (a charge, a behaviour, its device requirement met, not disabled, no trigger held) and cast
+    // through the zone's ability request; true when the zone accepted it (a charge spent or a trigger toggled).
+    bool AbilityReady(uint playerId);
+    bool CastAbility(uint playerId, AbilityCastData cast);
 }
 
 // A hero played by the server. Weapon modes are chosen with the hero profile rules (the same scoring as the
@@ -136,6 +140,10 @@ public sealed class ServerBot
     private float _followUntil, _lastBusy;
     private const float FollowSeconds = 4f, HomeGearAfter = 1.5f;
     public int FollowUps, Scoped;
+    // Abilities and mid-match building.
+    private float _nextAbility, _nextMidBuild = 20f;
+    private bool _midBuild;
+    public int AbilityUses, AbilityRefused, MidBuilds;
     private static ulong _shotSeed = (ulong)Random.Shared.NextInt64() | 1UL << 62;
 
     public ServerBot(uint playerId, Key hero, TeamType team, string name, int seed)
@@ -192,7 +200,10 @@ public sealed class ServerBot
         {
             _nextDecision = _clock + DecideEvery;
             Decide(zone, me, grid);
+            TryAbility(zone, me, grid);
         }
+        // Mid-match building: with nothing to fight near its own objective, put back missing support devices.
+        if (MidMatchBuild(zone, me, grid, dt)) return;
         var target = _current?.Target;
         if (target != null && (target.IsDead || !target.IsActive)) { _current = null; target = null; }
 
@@ -493,7 +504,7 @@ public sealed class ServerBot
         var speed = sprint
             ? MathF.Max(1f, sprintSpeed * MathF.Max(0f, 1f + me.GetBuff(BuffType.SprintSpeed)))
             : MathF.Max(1f, (me.PlayerUnitData?.RunSpeed ?? 3.5f) * MathF.Max(0f, 1f + me.GetBuff(BuffType.RunSpeed)));
-        var rooted = me.IsBuff(BuffType.Root);
+        var rooted = me.IsBuff(BuffType.Root) || (me.AbilityTriggered && BotProfiles.Ability(me.AbilityCard?.Id)?.Use == "emplace");
         if (rooted) { sprint = false; goal = null; }
         var wish = Vector3.Zero;
         if (goal.HasValue)
@@ -750,6 +761,132 @@ public sealed class ServerBot
         var angle = root < 0f ? MathF.PI / 4f : MathF.Atan((v2 - MathF.Sqrt(root)) / (gravity * horizontal));
         var flat = Vector3.Normalize(new Vector3(to.X, 0, to.Z));
         return Vector3.Normalize(flat * MathF.Cos(angle) + Vector3.UnitY * MathF.Sin(angle));
+    }
+
+    // Abilities ---------------------------------------------------------------------------------------------------
+
+    private void TryAbility(IBotZone zone, Unit me, BotGrid grid)
+    {
+        if (me.AbilityCard is not { Behavior: not null } card || BotProfiles.Ability(card.Id) is not { } rule) return;
+        var eye = Eye(me);
+        var target = _current?.Rule.Intent == "attack" ? _current.Target : null;
+        var d = target == null ? float.MaxValue : Vector3.Distance(eye, target.GetMidpoint());
+        if (me.AbilityTriggered)
+        {
+            // A held trigger (Roly's emplacement) is released once the fight is over; the use spacing does not apply.
+            if (rule.Use == "emplace" && target == null && _clock - _lastBusy > 1.5f) CastAbility(zone, me, card, null, eye);
+            return;
+        }
+        if (_clock < _nextAbility || !zone.CombatAllowed || me.IsBuff(BuffType.Disarm)) return;
+        if (!zone.AbilityReady(PlayerId)) return;
+        var pos = me.Transform.Position;
+        var use = rule.Use switch
+        {
+            "attack" => target != null && d >= rule.Min && d <= rule.Max && grid.Visible(eye, target.GetMidpoint()),
+            "close" => zone.LivingTargets(Team).Any(e => e.PlayerId != null && Vector3.Distance(pos, e.Transform.Position) <= rule.Max &&
+                                                         grid.Visible(eye, e.GetMidpoint())),
+            "fight" => target != null && d <= rule.Max,
+            "heal" => zone.LivingHeroes().Any(a => a.Team == Team && a.Id != me.Id && Fraction(a) < rule.Below &&
+                                                   Vector3.Distance(pos, a.Transform.Position) <= rule.Max) ||
+                      (rule.Self && Fraction(me) < rule.Below),
+            "escape" => (target != null || Threat != null) && Fraction(me) < rule.Below,
+            "emplace" => target != null && d >= rule.Min && d <= rule.Max,
+            _ => false
+        };
+        if (use) CastAbility(zone, me, card, target, eye);
+    }
+
+    private void CastAbility(IBotZone zone, Unit me, CardAbility card, Unit? target, Vector3 eye)
+    {
+        _nextAbility = _clock + 1f;
+        var cast = new AbilityCastData { AbilityKey = card.Key, ShotPos = eye };
+        var application = (card.Behavior as AbilityBehaviorCast)?.Application;
+        Vector3 dir = Vector3.Zero; ulong shotId = 0;
+        float speed = 0f, gravity = 0f, timeout = 5f, radius = 0.1f; var hitOnTimeout = false; Key? projectile = null;
+        if (application is AbilityApplicationProjectile or AbilityApplicationHitscan or AbilityApplicationUnitProjectile)
+        {
+            if (target == null) return;
+            if (application is AbilityApplicationProjectile ap)
+                (speed, gravity, projectile, timeout, hitOnTimeout, radius) = ProjectileBallistics(ap.ProjectileKey, ap.Speed);
+            if (application is AbilityApplicationUnitProjectile au) speed = au.Speed;
+            var point = target.GetMidpoint();
+            var v = ZoneTransformHelper.ToVector3(target.Transform.LocalVelocity);
+            var world = Vector3.Transform(v, ZoneTransformHelper.ToQuaternion(target.Transform.Rotation)); world.Y = 0f;
+            if (speed > 0f) point = AimProfile.Human.AimPoint(point, world, Vector3.Distance(eye, point) / speed);
+            dir = AimDirection(eye, point, speed, gravity);
+            // A thrower's hand is not a crosshair: a couple of degrees of error.
+            dir = Vector3.Normalize(dir + new Vector3((float)_random.NextDouble() - 0.5f, (float)_random.NextDouble() - 0.5f,
+                (float)_random.NextDouble() - 0.5f) * 0.06f);
+            shotId = NewShotId();
+            cast.Shots = [new ShotData { ShotId = shotId, TargetPos = eye + dir * Math.Max(10f, Vector3.Distance(eye, point)) }];
+        }
+        if (!zone.CastAbility(PlayerId, cast)) { AbilityRefused++; _nextAbility = _clock + 3f; return; }
+        AbilityUses++;
+        _nextAbility = _clock + 5f;   // spaced like a player's, even with charges left (three grenades in a row is a bot tell)
+        OnEvent?.Invoke($"ability {card.Id}" + (target != null ? $" at {target.Id}" : ""));
+        switch (application)
+        {
+            case AbilityApplicationProjectile when projectile != null:
+                zone.CreateProjectile(shotId, new ProjectileInfo
+                {
+                    ProjectileKey = projectile.Value, Transform = new ZoneTransform { Position = eye, Rotation = LookEuler(dir) },
+                    Speed = speed, OwnerUnitId = me.Id, OwnerTeam = me.Team
+                });
+                _flights.Add(new Flight { ShotId = shotId, Position = eye, Velocity = dir * speed, Gravity = gravity, Timeout = timeout,
+                    HitOnTimeout = hitOnTimeout, Radius = radius });
+                break;
+            case AbilityApplicationHitscan hitscan:
+                ResolveRay(zone, new BotGrid(zone.Map, Team), shotId, eye, dir, Math.Max(hitscan.Range, 10f), me, false);
+                break;
+            case AbilityApplicationUnitProjectile au:
+                _orbLaunches.Enqueue((dir, au.Speed, _clock));
+                break;
+        }
+    }
+
+    private static (float Speed, float Gravity, Key? Projectile, float Timeout, bool HitOnTimeout, float Radius) ProjectileBallistics(Key key, float speed)
+    {
+        var card = Databases.Catalogue.GetCard<CardProjectile>(key);
+        var gravity = card?.Behaviour switch { ProjectileBehaviourGrenade => Gravity, ProjectileBehaviourRocket rocket => rocket.Gravity ?? 0f, _ => 0f };
+        var radius = card?.Behaviour switch { ProjectileBehaviourGrenade g => g.TriggerRadius, ProjectileBehaviourRocket r => r.TriggerRadius, _ => 0.1f };
+        return (Math.Max(1f, speed), gravity, key, card?.Behaviour?.Timeout ?? 5f, card?.Behaviour?.HitOnTimeout ?? false, radius);
+    }
+
+    // Mid-match building ----------------------------------------------------------------------------------------
+
+    // Every MidBuildEvery seconds, with nothing to fight and within MidBuildRange of its own nearest objective, the
+    // bot plans the support devices it is missing (turrets, stations, mortars, nests) and builds them; a target or an
+    // attacker ends it.
+    private const float MidBuildEvery = 30f, MidBuildRange = 35f;
+
+    private bool MidMatchBuild(IBotZone zone, Unit me, BotGrid grid, float dt)
+    {
+        if (_midBuild)
+        {
+            if (_current != null || Threat != null || Builder.Done)
+            {
+                if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
+                _midBuild = false; _nextMidBuild = _clock + MidBuildEvery;
+                return false;
+            }
+            (_forcedGoal, _forcedFace, _forcedSight) = Builder.Tick(zone, me, grid, PlayerId, _clock);
+            _forced = true;
+            if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) Shoved++;
+            else Steer(zone, me, grid, dt, null);
+            _forced = false;
+            _lastPosition = me.Transform.Position;
+            LastMode = "build (match)";
+            return true;
+        }
+        if (_clock < _nextMidBuild || _current != null || Threat != null || !zone.CombatAllowed) return false;
+        _nextMidBuild = _clock + MidBuildEvery;
+        var own = zone.Objectives().Where(o => o.Team == Team).OrderBy(o => Vector3.Distance(me.Transform.Position, o.Transform.Position)).FirstOrDefault();
+        if (own == null || Vector3.Distance(me.Transform.Position, own.Transform.Position) > MidBuildRange) return false;
+        Builder.Reset();
+        Builder.Plan(zone, me, grid, PlayerId, supportOnly: true);
+        if (Builder.Done) return false;
+        _midBuild = true; MidBuilds++;
+        return false;
     }
 
     // Facing while something else moves the hero: the target, else the attacker it is reacting to, else unchanged.

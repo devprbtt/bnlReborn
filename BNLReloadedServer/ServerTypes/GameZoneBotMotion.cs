@@ -73,4 +73,17 @@ public partial class GameZone
     }
 
     void IBotZone.ResetMotion(uint playerId) => _botMotion.Remove(playerId);
+
+    bool IBotZone.AbilityReady(uint playerId) =>
+        _playerIdToUnitId.TryGetValue(playerId, out var unitId) && _playerUnits.TryGetValue(unitId, out var unit) &&
+        unit is { IsDead: false, AbilityTriggered: false, AbilityCharges: > 0, AbilityCard.Behavior: not null } &&
+        !unit.IsBuff(BuffType.Disabled) && ValidateAbility(unit);
+
+    bool IBotZone.CastAbility(uint playerId, AbilityCastData cast)
+    {
+        if (!_playerIdToUnitId.TryGetValue(playerId, out var unitId) || !_playerUnits.TryGetValue(unitId, out var unit)) return false;
+        var (charges, triggered) = (unit.AbilityCharges, unit.AbilityTriggered);
+        ReceivedAbilityCastRequest(0, playerId, cast, BotServiceZone.Create());
+        return unit.AbilityCharges != charges || unit.AbilityTriggered != triggered;
+    }
 }

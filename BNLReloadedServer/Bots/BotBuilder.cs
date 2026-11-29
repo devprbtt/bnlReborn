@@ -97,7 +97,7 @@ public sealed class BotBuilder
 
     // Planning --------------------------------------------------------------------------------------------------
 
-    public void Plan(IBotZone zone, Unit me, BotGrid grid, uint playerId)
+    public void Plan(IBotZone zone, Unit me, BotGrid grid, uint playerId, bool supportOnly = false)
     {
         _planned = true;
         _startResource = me.Resource;
@@ -136,6 +136,14 @@ public sealed class BotBuilder
 
         float[] sides = [-2f, 2f, -4f, 4f];
         var s = 0;
+        if (supportOnly)
+        {
+            // Mid-match: only the support devices it no longer has standing.
+            var standing = zone.OwnedUnits(playerId).Select(u => u.Key).ToHashSet();
+            support = support.Where(slot => Placed(me, Databases.Catalogue.GetCard<CardDevice>(me.Devices[slot].DeviceKey)!) is not { } p ||
+                                            !standing.Contains(p.Key)).ToList();
+            wallSlot = 0; trapSlot = 0; unitTraps.Clear();
+        }
         foreach (var slot in support)
             AddGroundTask(grid, me, Kind.Support, slot, origin - toward * behind + right * (lane + sides[s++ % sides.Length]), -toward, near);
         if (wallSlot > 0)

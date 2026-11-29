@@ -39,17 +39,34 @@ CardUnit Hero(string id) => new CardUnit
     Health = new UnitHealth { Health = new Health { MaxHealth = 300, HealthType = HealthType.Player } }
 };
 var sargeHero = Hero("fixture_sarge_hero"); var hunterHero = Hero("fixture_hunter_hero");
-((ServerCatalogue)Databases.Catalogue).Replicate([gear, hero, mode, air, stone, pad, slope, m60, rifle, revolver, sargeHero, hunterHero, new CardGameMode { Id = "game_mode_custom" },
+var kreepyHero = Hero("fixture_kreepy_hero"); var rolyHero = Hero("fixture_roly_hero");
+// Abilities with the live ids (the profile rules are keyed by them) and live behaviour shapes.
+var fragProjectile = new CardProjectile { Id = "projectile_fixture_frag", Behaviour = new ProjectileBehaviourGrenade { TriggerRadius = 0.3f, Timeout = 3f, HitOnTimeout = true } };
+var frag = new CardAbility { Id = "ability_sarge_frag_grenade", Icon = "", KillscoreIcon = "", Prefab = "", Charges = new AbilityCharges { MaxCharges = 3, ChargeCooldown = 30 },
+    Behavior = new AbilityBehaviorCast { Application = new AbilityApplicationProjectile { ProjectileKey = fragProjectile.Key, Speed = 18f },
+        HitEffect = new InstEffectDamage { Damage = new Damage { PlayerDamage = 40 } } } };
+var klown = new CardAbility { Id = "ability_kreepy_killer_klown", Icon = "", KillscoreIcon = "", Prefab = "", Charges = new AbilityCharges { MaxCharges = 1, ChargeCooldown = 45 },
+    Behavior = new AbilityBehaviorCast { Application = new AbilityApplicationSelf() } };
+var emplace = new CardAbility { Id = "ability_roly_emplacement_mode", Icon = "", KillscoreIcon = "", Prefab = "", Charges = new AbilityCharges { MaxCharges = 1, ChargeCooldown = 45 },
+    Behavior = new AbilityBehaviorTrigger { TriggerEffects = [], MaxDuration = 10f } };
+((ServerCatalogue)Databases.Catalogue).Replicate([gear, hero, mode, air, stone, pad, slope, m60, rifle, revolver, sargeHero, hunterHero, kreepyHero, rolyHero, fragProjectile, frag, klown, emplace, new CardGameMode { Id = "game_mode_custom" },
     new CardMatch { Id = "fixture_match", Data = new MatchDataShieldCapture() }, new CardGlobalLogic { Id = "global_logic" }]);
 ((UnitDataPlayer)hero.Data!).Gears = [gear.Key];
 ((UnitDataPlayer)sargeHero.Data!).Gears = [gear.Key, m60.Key];
 ((UnitDataPlayer)hunterHero.Data!).Gears = [gear.Key, rifle.Key, revolver.Key];
+((UnitDataPlayer)kreepyHero.Data!).Gears = [gear.Key];
+((UnitDataPlayer)rolyHero.Data!).Gears = [gear.Key, m60.Key];
+((UnitDataPlayer)sargeHero.Data!).ActiveAbilityKey = frag.Key;
+((UnitDataPlayer)kreepyHero.Data!).ActiveAbilityKey = klown.Key;
+((UnitDataPlayer)rolyHero.Data!).ActiveAbilityKey = emplace.Key;
 
 var players = new ConcurrentDictionary<uint, PlayerLobbyState>();
 foreach (var id in new[] { 1u, 3u })
     players[id] = new PlayerLobbyState { PlayerId = id, Team = id == 1 ? TeamType.Team1 : TeamType.Team2, Hero = hero.Key, Nickname = "fixture" };
 players[5] = new PlayerLobbyState { PlayerId = 5, Team = TeamType.Team1, Hero = sargeHero.Key, Nickname = "fixture" };
 players[6] = new PlayerLobbyState { PlayerId = 6, Team = TeamType.Team1, Hero = hunterHero.Key, Nickname = "fixture" };
+players[7] = new PlayerLobbyState { PlayerId = 7, Team = TeamType.Team1, Hero = kreepyHero.Key, Nickname = "fixture" };
+players[8] = new PlayerLobbyState { PlayerId = 8, Team = TeamType.Team1, Hero = rolyHero.Key, Nickname = "fixture" };
 var dbPlayers = (ConcurrentDictionary<uint, PlayerData>)typeof(PlayerDatabase).GetField("_players", Any)!.GetValue(Databases.PlayerDatabase)!;
 foreach (var id in players.Keys) dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
 
@@ -229,6 +246,10 @@ for (var i = 0; i < 60; i++)
     }
     lastPos = sargeUnit.Transform.Position;
 }
+Check(sarge.AbilityUses >= 1 && sargeUnit.AbilityCharges < 3,
+    $"in the fight the Sarge bot throws a frag grenade (uses {sarge.AbilityUses}, charges {sargeUnit.AbilityCharges} of 3, refused {sarge.AbilityRefused})");
+Check(sarge.AbilityUses == 1, $"one grenade in a 3 s fight, not all three ({sarge.AbilityUses})");
+Check(sarge.Hits > 0, $"its shots and grenade land ({sarge.Hits} hits)");
 Check(firingTicks > 40 && sarge.Shots > 3, $"the Sarge bot fights ({firingTicks} ticks, {sarge.Shots} shots)");
 Check(still <= 2, $"it never fires standing still ({still} still ticks while fighting)");
 
@@ -261,6 +282,33 @@ Check(hunterStill <= 2 && hunter.Scoped == scopedBefore, $"up close he no-scopes
 OnZone(() => { Place(enemy, new Vector3(24.5f, 1f, 2.5f)); Place(hunterUnit, new Vector3(24.5f, 1f, 30.5f)); return true; });
 Hunt(100);
 Check(hunterUnit.CurrentGear?.Card.Id == "gear_hunter_rifle", $"at range again he goes back to the rifle ({hunterUnit.CurrentGear?.Card.Id})");
+
+// 8b. Abilities: a close-range self cast only with an enemy near; a trigger held while fighting, released after.
+{
+    var kreepyUnit = OnZone(() => (Unit)Call("CreatePlayerUnit", 7u, new ServiceZone(new NullSender()))!);
+    var kreepy = new ServerBot(7, kreepyHero.Key, TeamType.Team1, "[BOT] Kreepy", 17);
+    OnZone(() => { foreach (var u in new[] { sargeUnit, hunterUnit }) Place(u, new Vector3(2.5f, 1f, 46.5f));
+        Place(kreepyUnit, new Vector3(30.5f, 1f, 20.5f)); Place(enemy, new Vector3(30.5f, 1f, 40.5f)); return true; });
+    for (var i = 0; i < 20; i++) { OnZone(() => { kreepy.Tick(botZone, 0.05f); return true; }); Thread.Sleep(3); }
+    Check(kreepy.AbilityUses == 0, "an enemy 20 m away does not trigger the close-range ability");
+    OnZone(() => { Place(enemy, new Vector3(30.5f, 1f, 26.5f)); return true; });
+    for (var i = 0; i < 20; i++) { OnZone(() => { kreepy.Tick(botZone, 0.05f); return true; }); Thread.Sleep(3); }
+    Check(kreepy.AbilityUses == 1 && kreepyUnit.AbilityCharges == 0, $"an enemy within 10 m does (uses {kreepy.AbilityUses}, charges {kreepyUnit.AbilityCharges})");
+    OnZone(() => { Place(kreepyUnit, new Vector3(2.5f, 1f, 44.5f)); return true; });
+
+    var rolyUnit = OnZone(() => (Unit)Call("CreatePlayerUnit", 8u, new ServiceZone(new NullSender()))!);
+    var roly = new ServerBot(8, rolyHero.Key, TeamType.Team1, "[BOT] Roly", 19);
+    OnZone(() => { Place(rolyUnit, new Vector3(30.5f, 1f, 20.5f)); Place(enemy, new Vector3(30.5f, 1f, 32.5f)); return true; });
+    for (var i = 0; i < 12; i++) { OnZone(() => { roly.Tick(botZone, 0.05f); return true; }); Thread.Sleep(3); }
+    var emplacedAt = rolyUnit.Transform.Position;
+    for (var i = 0; i < 20; i++) { OnZone(() => { roly.Tick(botZone, 0.05f); return true; }); Thread.Sleep(3); }
+    Check(rolyUnit.AbilityTriggered && Vector3.Distance(emplacedAt, rolyUnit.Transform.Position) < 0.05f,
+        $"fighting at 12 m Roly emplaces and holds still (triggered {rolyUnit.AbilityTriggered}, moved {Vector3.Distance(emplacedAt, rolyUnit.Transform.Position):0.00} m)");
+    OnZone(() => { enemy.IsActive = false; return true; });
+    for (var i = 0; i < 60; i++) { OnZone(() => { roly.Tick(botZone, 0.05f); return true; }); Thread.Sleep(3); }
+    Check(!rolyUnit.AbilityTriggered, "with the fight over he releases the emplacement");
+    OnZone(() => { enemy.IsActive = true; Place(rolyUnit, new Vector3(4.5f, 1f, 44.5f)); return true; });
+}
 
 // 9. Ramps: feet ride the ramp surface, and a route climbs ramps stacked on slope blocks.
 {

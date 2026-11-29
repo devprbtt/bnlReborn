@@ -41,11 +41,27 @@ public sealed class BotProfileDefaults
     [JsonPropertyName("minGearHold")] public float MinGearHold { get; set; } = 1.5f;
 }
 
+// When a server bot uses its hero's ability. use: attack (the target it fights, min..max away, in sight), close (any
+// enemy within max), fight (fighting a target within max), heal (an ally within max below `below`; `self` counts the
+// bot too), escape (in a fight and itself below `below`), emplace (a trigger ability held while it fights a target
+// min..max away, released after the fight).
+public sealed class BotAbilityRule
+{
+    [JsonPropertyName("ability")] public string Ability { get; set; } = "";
+    [JsonPropertyName("use")] public string Use { get; set; } = "";
+    [JsonPropertyName("min")] public float Min { get; set; }
+    [JsonPropertyName("max")] public float Max { get; set; } = 20f;
+    [JsonPropertyName("below")] public float Below { get; set; } = 0.5f;
+    [JsonPropertyName("self")] public bool Self { get; set; }
+    [JsonPropertyName("note")] public string Note { get; set; } = "";
+}
+
 public sealed class BotProfileFile
 {
     [JsonPropertyName("version")] public int Version { get; set; }
     [JsonPropertyName("defaults")] public BotProfileDefaults Defaults { get; set; } = new();
     [JsonPropertyName("rules")] public List<BotProfileRule> Rules { get; set; } = [];
+    [JsonPropertyName("abilities")] public List<BotAbilityRule> Abilities { get; set; } = [];
 }
 
 public static class BotProfiles
@@ -87,6 +103,9 @@ public static class BotProfiles
             LoadError = null;
         }
     }
+
+    public static BotAbilityRule? Ability(string? abilityId) =>
+        abilityId == null ? null : File.Abilities.FirstOrDefault(a => a.Ability == abilityId);
 
     public static List<BotProfileRule> For(string gearKey, byte tool)
     {

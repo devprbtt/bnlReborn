@@ -91,5 +91,22 @@
     { "hero": "unit_hero_trondson", "gear": "gear_trondson_sonic_staff_echo_location", "fire": "alt", "intent": "heal_area", "max": 11, "weight": 1.6, "aim": "none" },
     { "hero": "unit_hero_trondson", "gear": "gear_trondson_kobold_lamps", "fire": "primary", "intent": "attack", "min": 8, "best": 20, "max": 25, "weight": 0.95, "note": "(owner) lobbed; burns 3 s" },
     { "hero": "unit_hero_trondson", "gear": "gear_trondson_kobold_lamps", "fire": "alt", "intent": "skip", "note": "(owner) hardens our walls when defending; needs objective-defence awareness" }
+  ],
+  "abilities": [
+    { "ability": "ability_sarge_frag_grenade", "use": "attack", "min": 4, "max": 22, "note": "thrown grenade (3 charges)" },
+    { "ability": "ability_abe_avalanche", "use": "attack", "min": 3, "max": 18 },
+    { "ability": "ability_cogwheel_volley_throw", "use": "attack", "min": 6, "max": 40, "note": "needs one of his mortars standing" },
+    { "ability": "ability_hunter_spot_prey", "use": "attack", "min": 8, "max": 80, "note": "hitscan mark (3 charges)" },
+    { "ability": "ability_djinn_jinx", "use": "attack", "min": 4, "max": 25, "note": "flown projectile unit" },
+    { "ability": "ability_boxer_power_surge", "use": "close", "max": 8, "note": "opponents within 8" },
+    { "ability": "ability_kreepy_killer_klown", "use": "close", "max": 10 },
+    { "ability": "ability_magnus_lightning_cage", "use": "close", "max": 5, "note": "cage spawned at the caster" },
+    { "ability": "ability_astro_boost", "use": "fight", "max": 20, "note": "friendly buff within 5" },
+    { "ability": "ability_kira_jpop_star", "use": "fight", "max": 20 },
+    { "ability": "ability_trondson_heigh_ho", "use": "fight", "max": 20 },
+    { "ability": "ability_engineer_bfs", "use": "fight", "max": 25 },
+    { "ability": "ability_eliza_miracle_cure", "use": "heal", "max": 10, "below": 0.5, "note": "heals allies, not the caster" },
+    { "ability": "ability_ninja_vanish", "use": "escape", "below": 0.35, "note": "needs his nest standing" },
+    { "ability": "ability_roly_emplacement_mode", "use": "emplace", "min": 6, "max": 35, "note": "trigger, up to 10 s; released when the fight ends" }
   ]
 }
