@@ -29,20 +29,26 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def health(started, revision, manifest):
+def public_home():
     root = Path('/opt/bnlreloaded/current')
     cfg = {k.replace('_', '').lower(): v for k, v in json.loads((root/'Configs/configs.json').read_text()).items()}
+    with urllib.request.urlopen('http://127.0.0.1:'+str(cfg.get('controlpanelport', 8080))+'/api/public/home', timeout=2) as response:
+        return json.load(response)
+
+
+# The Casual map count is read from the live server before the stop; a fixed number went stale when a map was added.
+def health(started, revision, manifest, friendly_maps):
+    root = Path('/opt/bnlreloaded/current')
     for _ in range(60):
         try:
             log = run('journalctl', '-q', '-u', 'bnlreloaded.service', '--since', started, '--no-pager')
             listeners = run('ss', '-ltn')
-            with urllib.request.urlopen('http://127.0.0.1:'+str(cfg.get('controlpanelport', 8080))+'/api/public/home', timeout=2) as response:
-                home = json.load(response)
+            home = public_home()
             if (run('systemctl', 'is-active', 'bnlreloaded.service') == 'active' and
                 all('127.0.0.1:'+str(p) in listeners for p in (28100, 28101, 28102)) and
                 'BNL Reborn signed game-ticket authentication is enabled.' in log and
                 'Server running; press Ctrl+C to stop.' in log and
-                home['play']['map_preferences_version'] == 2 and len(home['play']['friendly_maps']) == 26):
+                home['play']['map_preferences_version'] == 2 and len(home['play']['friendly_maps']) == friendly_maps):
                 break
         except Exception:
             pass
@@ -78,8 +84,11 @@ def main():
     assert json.loads((current/'BNLReloadedServer.deps.json').read_text())['libraries'] == \
         json.loads((upload/'BNLReloadedServer.deps.json').read_text())['libraries'], 'Dependency drift'
     assert run('systemctl', 'is-active', 'bnlreloaded.service') == 'active'
+    friendly_maps = len(public_home()['play']['friendly_maps'])
+    assert friendly_maps > 0
     print(json.dumps({'preflight': 'passed', 'base': manifest['expected_base'], 'revision': revision,
-                      'catalogue_changes': 0, 'map_changes': 0, 'apply': args.apply}), flush=True)
+                      'friendly_maps': friendly_maps, 'catalogue_changes': 0, 'map_changes': 0,
+                      'apply': args.apply}), flush=True)
     if not args.apply:
         return
     backup = Path('/root/config-backups')/('beta102-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
@@ -105,7 +114,7 @@ def main():
         pointer = base/'.current-beta102'; assert not pointer.exists() and not pointer.is_symlink()
         pointer.symlink_to(release); pointer.replace(current)
         subprocess.run(['systemctl', 'start', 'bnlreloaded.service'], check=True)
-        health(started, revision, manifest)
+        health(started, revision, manifest, friendly_maps)
     except Exception:
         if stopped:
             subprocess.run(['systemctl', 'stop', 'bnlreloaded.service'], check=True)
