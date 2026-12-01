@@ -54,6 +54,7 @@ public sealed class ReplayInstance : GameInstanceBase
     private bool _rewindInPlace;
     private bool _rewindPending;
     private ReplayWorld _world = new();
+    private readonly ReplayCardRemap _cards;
     private readonly int _seekWindow;
 
     private int _generation;
@@ -67,9 +68,10 @@ public sealed class ReplayInstance : GameInstanceBase
     public string MatchId { get; }
 
     public ReplayInstance(IReplayHost host, string path, string matchId, uint viewerId, int seekWindow = 8,
-        Func<Key, CardUnit?>? unitCard = null)
+        Func<Key, CardUnit?>? unitCard = null, Func<Key, Card?>? card = null)
     {
         _host = host;
+        _cards = new ReplayCardRemap(card);
         _seekWindow = Math.Clamp(seekWindow, 1, 8);
         _path = path;
         _viewerId = viewerId;
@@ -483,6 +485,7 @@ public sealed class ReplayInstance : GameInstanceBase
     // World-changing packets also update the record of what the client holds.
     private void SendTracked(byte[] framed)
     {
+        framed = _cards.Rewrite(framed);
         _world.Observe(framed);
         Send(framed);
     }
