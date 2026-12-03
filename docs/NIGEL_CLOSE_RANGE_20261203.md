@@ -7,3 +7,9 @@ Grounded ADS spread and shot bloom are zero for standing, crouching and walking.
 Use the revision-guarded patch in `catalogue/nigel-close-range-20261203/nigel-close-range.patch.json` with `tools/apply_six_hero_balance.py --expected-card-count 2`. Preflight checks both live revisions. Applying creates a private snapshot of both documents before writing and reads back each full document. The generator `tools/prepare_nigel_close_range.py` works offline from a live capture. The existing catalogue change feed can apply the values without a server restart.
 
 The Nigel engine and wire fixture covers damage through 100 m, unchanged falloff and world damage, ADS FOV, spread, movement and the precast. The guarded writer fixture covers dry run, idempotency, revision drift, successful apply and rollback.
+
+## Live application
+
+Both cards were applied and all 16 changed fields were verified in CouchDB and in the running catalogue at server revision `a6e675ad84f6`. The service stayed active. The private rollback snapshot is `/root/config-backups/six-hero-balance-20261203T223310Z`.
+
+Validation passed 76 engine and wire checks, six guarded-writer scenarios and 24 Unity checks using the native bloom and shot ray calculation. Players can reconnect to refresh their catalogue. A live match was outside the validation run.
