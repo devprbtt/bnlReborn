@@ -82,10 +82,16 @@ public sealed class ActionScoreLedger(ActionScoreRules rules)
         while (events.Count > 256) events.Dequeue();
         Dirty = true;
     }
-    public string Snapshot(bool baseline, bool includeBreakdown = false) => JsonSerializer.Serialize(new {
+    public string Snapshot(bool baseline, bool includeBreakdown = false,
+        IReadOnlyDictionary<uint, Dictionary<ScoreType, float>>? matchStats = null) => JsonSerializer.Serialize(new {
         match = MatchId, baseline, sequence,
         players = totals.Select(p => new { player = p.Key, total = p.Value, reasons = baseline || includeBreakdown ? Breakdown(p.Key).Select(r => new { reason = r.Key, points = r.Value }).ToArray() : null }).ToArray(),
-        awards = baseline ? Array.Empty<Award>() : events.ToArray()
+        awards = baseline ? Array.Empty<Award>() : events.ToArray(),
+        stats = matchStats?.Select(p => new
+        {
+            player = p.Key,
+            counters = p.Value.Where(s => float.IsFinite(s.Value)).Select(s => new { key = s.Key.ToString(), value = s.Value }).ToArray()
+        })
     });
     // Zone updates use the reliable ordered service; retain only unpublished awards.
     public void Published() { Dirty = false; events.Clear(); }

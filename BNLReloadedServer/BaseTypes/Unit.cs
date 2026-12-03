@@ -1471,15 +1471,31 @@ public partial class Unit
         var previous = _abilityCooldownMultiplier;
         _abilityCooldownMultiplier = multiplier;
         if (multiplier > previous) return;
+        ScaleRemainingAbilityCooldown(previous <= 0f ? 0f : multiplier / previous);
+    }
+
+    internal void ApplyPosthumousRapidReset()
+    {
+        var perk = new Key("effect_perk_rapid_reset_pos");
+        if (InitialEffects?.ContainsKey(perk) != true ||
+            perk.GetCard<CardEffect>()?.Effect is not ConstEffectOnKill { Effect: InstEffectBunch { Constant: { } keys } })
+            return;
+
+        foreach (var key in keys)
+            if (key.GetCard<CardEffect>()?.Effect is ConstEffectBuff { Buffs: { } buffs } &&
+                buffs.TryGetValue(BuffType.AbilityCooldownReduction, out float reduction) && reduction > 0f)
+                ScaleRemainingAbilityCooldown(1f - Math.Clamp(reduction, 0f, 1f));
+    }
+
+    private void ScaleRemainingAbilityCooldown(float multiplier)
+    {
         if (TimeTillNextAbilityCharge is not { } end || AbilityCard?.Charges is null) return;
 
         var now = DateTimeOffset.Now;
         var remaining = end - now;
         if (remaining <= TimeSpan.Zero) return;
 
-        // A cooldown scheduled at multiplier 0 has no remaining time to scale.
-        var rescaled = previous <= 0f ? TimeSpan.Zero : remaining * (multiplier / previous);
-        TimeTillNextAbilityCharge = now + rescaled;
+        TimeTillNextAbilityCharge = now + remaining * multiplier;
         UpdateData(new UnitUpdate
         {
             AbilityChargeCooldownEnd = (ulong)TimeTillNextAbilityCharge.Value.ToUnixTimeMilliseconds()

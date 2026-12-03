@@ -41,6 +41,11 @@ var brawnHero = Hero("fixture_cp_brawn");
 var brainsHero = Hero("fixture_cp_brains");
 var skillHero = Hero("fixture_cp_skill");
 var dummyCard = Hero(DebugDummyRegistration.Id);
+var worldDummy = new CardUnit
+{
+    Id = "unit_device_generic_test_dummy_world", Data = new UnitDataCommon(), Size = new Vector3s(1, 2, 1),
+    Health = new UnitHealth { Health = new Health { MaxHealth = 100, HealthType = HealthType.World } }
+};
 var turretCard = new CardUnit { Id = "fixture_cp_turret", Data = new UnitDataTurret() };
 var mineCard = new CardUnit
 {
@@ -65,7 +70,7 @@ catalogue.Replicate([
     brawn, brains, skill, gear, brawnHero, brainsHero, skillHero, killerBunch, killerEffect, killerPerk, regenCard, mode,
     new CardGameMode { Id = "game_mode_custom" }, new CardMatch { Id = "fixture_cp_match", Data = new MatchDataShieldCapture() },
     new CardBlock { Id = "fixture_air", BlockId = 0, Passable = BlockPassableType.Any, Transparent = true, LightTransparent = true, SkylightTransparent = true },
-    new CardGlobalLogic { Id = "global_logic" }, cpBlock, cpDevice, dummyCard, turretCard, mineCard, .. perkCards, .. effectCards
+    new CardGlobalLogic { Id = "global_logic" }, cpBlock, cpDevice, dummyCard, worldDummy, turretCard, mineCard, .. perkCards, .. effectCards
 ]);
 cpDevice.DeviceLevels = [cpBlock.Key];
 ((ConstEffectOnKill)killerEffect.Effect!).Effect = new InstEffectBunch { Constant = [killerBunch.Key], Instant = [] };
@@ -390,6 +395,18 @@ OnZone(() =>
     ((Action)Call("OnTick", 1UL)!)();
     Check(enemyMine.IsDead, "an enemy practice target triggers a mine in the zone tick");
     Check(!friendlyMine.IsDead, "a same-team practice target leaves a mine armed");
+    var world = CreateDevice(worldDummy, TeamType.Team2, new Vector3(38, 5, 38), true);
+    var worldMine = CreateDevice(mineCard, TeamType.Team1, world.Transform.Position);
+    zone.ReceivedTurretTarget(owner.PlayerId.Value, turret.Id, world.Id);
+    Check(turret.TurretTargetId == world.Id, "map turret targeting also accepts map-editor world dummies");
+    ((Action)Call("OnTick", 2UL)!)();
+    Check(worldMine.IsDead, "map-editor world dummies trigger opposing mines");
+    var before = u[9].Stats!.GetValueOrDefault(ScoreType.Assists);
+    u[9].ActiveEffects = u[9].ActiveEffects.RemoveAll(e => e.Key == killerBunch.Key);
+    Call("UnitIsDamaged", world, 50f, u[9].CreateImpactData(casterPlayerId: u[9].PlayerId));
+    world.Killed(world.CreateBlankImpactData());
+    Check(Proc(u[9]) && u[9].Stats!.GetValueOrDefault(ScoreType.Assists) == before,
+        "a device or hazard finishing a map-editor dummy triggers Accomplice without awarding a match assist");
     return true;
 });
 

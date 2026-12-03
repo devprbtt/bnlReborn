@@ -1574,7 +1574,7 @@ public partial class GameZone
             }
         }
 
-        if (damage > 0 && target.IsHeroPracticeTarget && attackerPlayer != null && AreOpponents(target, attackerPlayer))
+        if (damage > 0 && target.IsCombatPracticeTarget && attackerPlayer != null && AreOpponents(target, attackerPlayer))
             target.RecordAssistDamage(attackerPlayer, damage);
 
         var targetTeam = target.Team;
@@ -1633,7 +1633,7 @@ public partial class GameZone
         // so a last-carrier kill restores cube protection before another queued hit.
         if (_conquest?.Attacking == true && target.PlayerId.HasValue && target.Team == _conquest.Attacker)
             TickConquest(0, true, target.Id);
-        var assists = target.PlayerId != null || target.IsHeroPracticeTarget
+        var assists = target.PlayerId != null || target.IsCombatPracticeTarget
             ? target.RecentDamagers.Where(a => a.Value > DateTimeOffset.Now && AreOpponents(target, a.Key))
                 .Select(k => k.Key.PlayerId)
             .Where(a => a is not null && a != impact.CasterPlayerId).OfType<uint>().ToList() : [];
@@ -1702,7 +1702,7 @@ public partial class GameZone
                 .Where(i => _playerIdToUnitId.ContainsKey(i) && _playerUnits.ContainsKey(_playerIdToUnitId[i]))
                 .Select(i => _playerUnits[_playerIdToUnitId[i]]);
 
-            target.KillStatsUpdate(targetTeam, impact.Crit, killer, killerPlayer, assisters, killerIsOpponent);
+            target.KillStatsUpdate(targetTeam, impact.Crit, killer, killerPlayer, assisters, killerIsOpponent, topDamagers);
             if (target is { PlayerId: not null })
             {
                 UpdateRespawnTime(target);
@@ -1760,12 +1760,11 @@ public partial class GameZone
                 break;
 
             case UnitDataPlayer when killerPlayer is not null && killerIsOpponent:
-                var selfImpact = killerPlayer.CreateImpactData();
-                foreach (var effect in killerPlayer.ActiveEffects.GetEffectsOfType<ConstEffectOnKill>().Select(kil => kil.Effect).OfType<InstEffect>())
-                {
-                    ApplyInstEffect(killerPlayer.GetSelfSource(selfImpact), [killerPlayer], effect, selfImpact);
-                }
+                ApplyOnKillEffects(killerPlayer);
                 ApplyClassKillPerks(killerPlayer, assists, topDamagers);
+                break;
+            case UnitDataPlayer when target.IsCombatPracticeTarget && killerPlayer == null:
+                ApplyAccomplice(assists, topDamagers);
                 break;
 
             case UnitDataPortal when target.PortalLinked.LinkedPortalUnitId is not null:
@@ -1785,7 +1784,8 @@ public partial class GameZone
                 break;
         }
 
-        if (target.IsHeroPracticeTarget && targetUnitCard?.Data is not UnitDataPlayer && killerIsOpponent)
+        if (target.IsCombatPracticeTarget && targetUnitCard?.Data is not UnitDataPlayer &&
+            (killerPlayer == null || killerIsOpponent))
             ApplyAccomplice(assists, topDamagers);
 
         AwardKillResources(target, killerPlayer, killerIsOpponent, mining);

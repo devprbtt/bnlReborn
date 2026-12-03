@@ -34,7 +34,7 @@ public partial class GameZone
             foreach (var victim in _units.Values)
             {
                 if (victim.IsDead || victim.RecentDamageTaken.Count == 0 ||
-                    (victim.PlayerId == null && !victim.IsHeroPracticeTarget)) continue;
+                    (victim.PlayerId == null && !victim.IsCombatPracticeTarget)) continue;
                 foreach (var top in TopDamagers(victim))
                     if (leads.TryGetValue(top, out var victims)) victims.Add(victim.Id);
             }

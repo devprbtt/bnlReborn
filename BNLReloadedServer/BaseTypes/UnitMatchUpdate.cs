@@ -290,7 +290,7 @@ public partial class Unit
     }
 
     public void KillStatsUpdate(TeamType targetTeam, bool crit, Unit? killer, Unit? killerPlayer,
-        IEnumerable<Unit> assisters, bool killerIsOpponent)
+        IEnumerable<Unit> assisters, bool killerIsOpponent, IReadOnlySet<uint>? topDamagers = null)
     {
         switch (UnitCard?.Health?.Health?.HealthType)
         {
@@ -362,6 +362,8 @@ public partial class Unit
                 foreach (var assister in assisters)
                 {
                     assister.UpdateStat(ScoreType.Assists, 1);
+                    if (assister.PlayerId is { } id && topDamagers is not null)
+                        assister.UpdateStat(topDamagers.Contains(id) ? ScoreType.TopDamageAssist : ScoreType.OtherAssist, 1);
                 }
                 RecentDamagers.Clear();
                 RecentDamageTaken.Clear();

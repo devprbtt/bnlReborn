@@ -131,4 +131,34 @@ Apply(killer, perk);
 Check(Near(Remaining(killer), baseCooldown * 0.04, 0.05), "a second kill cuts 80% of what is left again");
 killer.PurgeEffects(true, false);
 
+var rapidResetBuff = new CardEffect
+{
+    Id = "effect_perk_rapid_reset_pos_bunch", Positive = true, Duration = 0.5f,
+    Effect = new ConstEffectBuff { Buffs = new() { [BuffType.AbilityCooldownReduction] = 0.6f } }
+};
+var rapidReset = new CardEffect
+{
+    Id = "effect_perk_rapid_reset_pos", Positive = true,
+    Effect = new ConstEffectOnKill { Effect = new InstEffectBunch { Constant = [new Key(rapidResetBuff.Id)] } }
+};
+catalogue.Replicate([.. catalogue.All, rapidResetBuff, rapidReset]);
+var posthumous = CreateHero();
+posthumous.InitialEffects = posthumous.InitialEffects.Add(rapidReset.Key, null);
+posthumous.AbilityUsed();
+posthumous.Killed(posthumous.CreateBlankImpactData());
+var proc = typeof(Unit).GetMethod("ApplyPosthumousRapidReset",
+    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+cooldownUpdates.Clear();
+proc.Invoke(posthumous, null);
+Check(posthumous.IsDead && posthumous.ActiveEffects.Count == 0 && Near(Remaining(posthumous), 8),
+    "posthumous Rapid Reset applies the catalogue reduction without restoring effects");
+proc.Invoke(posthumous, null);
+Check(Near(Remaining(posthumous), 3.2) && cooldownUpdates.Count == 2,
+    "each posthumous kill cuts the remaining cooldown and sends the updated end time");
+var noPerk = CreateHero();
+noPerk.AbilityUsed();
+noPerk.Killed(noPerk.CreateBlankImpactData());
+proc.Invoke(noPerk, null);
+Check(Near(Remaining(noPerk), baseCooldown) && cooldownUpdates.Count == 3,
+    "posthumous kills without Rapid Reset preserve the base cooldown");
 Console.WriteLine($"Ability cooldown fixture passed: {checks} checks.");

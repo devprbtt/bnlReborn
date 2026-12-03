@@ -71,6 +71,7 @@ public partial class GameInstance : IGameInstance
     private bool _restartingZone;
 
     private readonly ConcurrentDictionary<uint, Timer> _disconnectTimers = new();
+    private readonly ConcurrentDictionary<uint, byte> _pendingReconnectAnnouncements = new();
     // Only suppress the transport disconnect belonging to an accepted hero-change request.
     private readonly ConcurrentDictionary<uint, Guid> _heroChangeDisconnects = new();
 
@@ -201,7 +202,7 @@ public partial class GameInstance : IGameInstance
             {
                 var announcedByClients = Lobby?.GetPlayerLobbyState(userId)?.Status == LobbyStatus.Offline;
                 Lobby?.AddPlayer(userId, value.Team, value.SquadId);
-                if (IsStarted && !announcedByClients)
+                if (IsStarted && !announcedByClients && !_pendingReconnectAnnouncements.ContainsKey(userId))
                 {
                     ChatRooms.BothTeamsRoom.SendServiceMessage(CatalogueStringHelper.OnEnterChat, true, new Dictionary<string, string>
                     {
@@ -243,7 +244,8 @@ public partial class GameInstance : IGameInstance
         });
 
         var changingHero = ConsumeHeroChangeDisconnect(userId, player.Guid);
-        if (!changingHero && !GameInitiator.IsPlayerSpectator(userId) && IsStarted)
+        if (!changingHero && !GameInitiator.IsPlayerSpectator(userId) && IsStarted && HasEnded != true &&
+            IsCurrentConnection(userId, player) && _pendingReconnectAnnouncements.TryAdd(userId, 0))
         {
             ChatRooms.BothTeamsRoom.SendServiceMessage(CatalogueStringHelper.OnDisconnected, true, new Dictionary<string, string>
             {
@@ -307,6 +309,7 @@ public partial class GameInstance : IGameInstance
         CancelDisconnectTimer(userId);
         _heroChangeDisconnects.TryRemove(userId, out _);
         _connectedUsers.TryRemove(userId, out var player);
+        _pendingReconnectAnnouncements.TryRemove(userId, out _);
         // Detach now rather than in the queued lobby/zone work below: the zone keeps broadcasting
         // block updates until that work runs, and by then the client has already left the scene.
         if (player is not null) DetachSession(player.Guid);
@@ -418,6 +421,9 @@ public partial class GameInstance : IGameInstance
     public void SetMap(MapInfo? mapInfo, MapData map)
     {
         MapInfo = mapInfo;
+        if (GameInitiator is MatchmakerInitiator and not BNLReloadedServer.Clans.ClanFightInitiator)
+            StaticMapWeather.ApplyDecemberRotation(map, GameInitiator.GetGameMode().GetCard<CardGameMode>()?.Ranking,
+                DateTimeOffset.UtcNow);
         MapData = map;
     }
 
@@ -811,6 +817,10 @@ public partial class GameInstance : IGameInstance
                         }
 
                         Zone?.JoinedInProgress(playerId, zoneService);
+                        if (_pendingReconnectAnnouncements.TryRemove(playerId, out _) &&
+                            HasEnded != true && !IsPlayerSpectator(playerId))
+                            ChatRooms.BothTeamsRoom.SendServiceMessage("<PLAYER> has reconnected", false,
+                                new Dictionary<string, string> { { "player_id", playerId.ToString() } });
                     }
                     else
                     {
