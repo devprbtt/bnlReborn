@@ -26,3 +26,21 @@ Check(updates[predicted].Id == 58, "matching successful placement is preserved")
 unit.CurrentBuildInfo.BuildOutsidePosition = new Vector3s(-1, -1, -1);
 updates.Clear(); method.Invoke(zone, new object[] { updates, unit, actual });
 Check(updates.Count == 1 && updates.ContainsKey(inside), "out-of-bounds prediction cannot be read from the map");
+
+var hit = new HitData { Direction = Direction2D.Right };
+Check(hit.ResolveBuildDirection(Direction2D.Front) == Direction2D.Front, "legacy build hits use the starting direction");
+hit.UseBuildDirection = true;
+using (var stream = new MemoryStream())
+{
+    var writer = new BinaryWriter(stream);
+    HitData.WriteRecord(writer, hit);
+    writer.Flush();
+    stream.Position = 0;
+    var decoded = HitData.ReadRecord(new BinaryReader(stream));
+    Check(stream.Position == stream.Length && decoded.ResolveBuildDirection(Direction2D.Front) == Direction2D.Right,
+        "the final rotated hit preserves packet framing and overrides the starting direction");
+}
+hit.Direction = (Direction2D)255;
+Check(hit.ResolveBuildDirection(Direction2D.Front) == Direction2D.Front, "invalid direction overrides are ignored");
+hit.Direction = null;
+Check(hit.ResolveBuildDirection(Direction2D.Front) == Direction2D.Front, "missing direction overrides are ignored");

@@ -556,7 +556,7 @@ public partial class GameZone
                             return false;
                         }
                         var updates = _zoneData.BlocksData.AddBlock(blockCard.Key, blockLoc, (Vector3s)impactData.InsidePoint,
-                            unitSource.CurrentBuildInfo?.Direction ?? Direction2D.Left, unitSource);
+                            sourceDirection ?? unitSource.CurrentBuildInfo?.Direction ?? Direction2D.Left, unitSource);
                         if (updates.Count <= 0)
                         {
                             SendAuthoritativeBuildCorrection(unitSource, blockLoc);

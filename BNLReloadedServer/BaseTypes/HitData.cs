@@ -17,9 +17,15 @@ public class HitData
 
     public bool? Crit { get; set; }
 
+    // The seventh header bit reuses the existing Direction byte without adding a field to the payload.
+    public bool UseBuildDirection { get; set; }
+
+    public Direction2D ResolveBuildDirection(Direction2D startingDirection) =>
+        UseBuildDirection && Direction is { } direction && Enum.IsDefined(direction) ? direction : startingDirection;
+
     public void Write(BinaryWriter writer)
     {
-        new BitField(true, true, true, Direction.HasValue, TargetId.HasValue, Crit.HasValue).Write(writer);
+        new BitField(true, true, true, Direction.HasValue, TargetId.HasValue, Crit.HasValue, UseBuildDirection).Write(writer);
         writer.Write(InsidePoint);
         writer.WriteByteEnum(OutsideShift);
         writer.Write(Normal);
@@ -34,8 +40,9 @@ public class HitData
 
     public void Read(BinaryReader reader)
     {
-        var bitField = new BitField(6);
+        var bitField = new BitField(7);
         bitField.Read(reader);
+        UseBuildDirection = bitField[6];
         if (bitField[0])
             InsidePoint = reader.ReadVector3();
         if (bitField[1])

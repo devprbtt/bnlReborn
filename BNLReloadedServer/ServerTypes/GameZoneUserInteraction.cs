@@ -1178,7 +1178,9 @@ public partial class GameZone
                         };
 
                         ApplyInstEffect(casterSource, [], instEffect, impactData, hitData.OutsideShift,
-                            buildInfo.Direction);
+                            toolBuild.Bullet is ToolBulletHitscan
+                                ? hitData.ResolveBuildDirection(buildInfo.Direction)
+                                : buildInfo.Direction);
                         shot.Caster.CurrentBuildInfo = null;
                         break;
 
