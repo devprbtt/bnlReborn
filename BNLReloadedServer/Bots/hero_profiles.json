@@ -65,10 +65,10 @@
     { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_trick_bananas", "fire": "primary", "intent": "attack", "min": 6, "best": 20, "max": 25, "weight": 0.9 },
     { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_trick_bananas", "fire": "alt", "intent": "skip", "note": "peel belongs in a chasing enemy's path; needs chase detection" },
 
-    { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "primary", "intent": "attack", "min": 0, "best": 30, "max": 30, "weight": 1.0 },
-    { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "alt", "intent": "attack", "min": 0, "best": 15, "max": 15, "weight": 1.05, "note": "channel beam" },
-    { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "alt", "intent": "heal_ally", "min": 0, "max": 15, "weight": 1.3, "note": "beam heals allied heroes" },
-    { "hero": "unit_hero_magnus", "gear": "gear_magnus_ball_lightning", "fire": "primary", "intent": "attack", "min": 5, "best": 40, "max": 60, "weight": 0.9 },
+    { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "primary", "intent": "attack", "min": 0, "best": 30, "max": 30, "weight": 1.2, "note": "zaps: his attack out to their 30 m range" },
+    
+    { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "alt", "intent": "heal_ally", "min": 0, "max": 15, "weight": 1.3, "allyBelow": 0.5, "note": "beam only for allies in low health" },
+    { "hero": "unit_hero_magnus", "gear": "gear_magnus_ball_lightning", "fire": "primary", "intent": "attack", "min": 28, "best": 40, "max": 60, "weight": 0.9, "note": "beyond the zaps range" },
     { "hero": "unit_hero_magnus", "gear": "gear_magnus_ball_lightning", "fire": "alt", "intent": "attack", "min": 0, "best": 3.5, "max": 3.5, "weight": 1.4, "note": "point-blank burst" },
 
     { "hero": "unit_hero_ninja", "gear": "gear_ninja_katana_and_teleport", "fire": "primary", "intent": "attack", "min": 0, "best": 2.5, "max": 2.5, "weight": 1.4 },

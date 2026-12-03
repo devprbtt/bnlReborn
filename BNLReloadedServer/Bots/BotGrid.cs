@@ -133,8 +133,23 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         return card.Id is "block_force_gate" or "block_force_gate_disco";
     }
 
+    // Objective cubes are units, not blocks, but they stop shots like walls: every cube blocks sight; the bot's own
+    // team's cubes also stop its shots (an enemy cube is a target, resolved with the other shot targets).
+    private readonly List<(Vector3 Centre, Vector3 Half, bool Own)> _cubes = [];
+
+    public BotGrid WithCubes(IEnumerable<Unit> objectives)
+    {
+        foreach (var o in objectives)
+        {
+            var size = o.UnitCard?.Size;
+            var half = new Vector3((size?.x ?? 1) * 0.5f, (size?.y ?? 1) * 0.5f, (size?.z ?? 1) * 0.5f);
+            _cubes.Add((o.GetMidpoint(), half, o.Team == team));
+        }
+        return this;
+    }
+
     // Clear line of fire from a to b through the block grid, sampled every 0.2 m; cells within 1 m of b are ignored
-    // (the target may itself stand in them).
+    // (the target may itself stand in them). No cube may stand in between either.
     public bool Visible(Vector3 a, Vector3 b)
     {
         var d = b - a;
@@ -145,11 +160,26 @@ public sealed class BotGrid(MapBinary map, TeamType team)
             if ((b - p).LengthSquared() < 1f) break;
             if (!ShotClear((int)MathF.Floor(p.X), (int)MathF.Floor(p.Y), (int)MathF.Floor(p.Z))) return false;
         }
+        foreach (var c in _cubes)
+            if (BotAim.SegmentHitsBox(a, b, c.Centre, c.Half, out var at) && (b - at).LengthSquared() >= 1f && (at - a).LengthSquared() > 0.01f)
+                return false;
         return true;
     }
 
-    // The first cell along a segment (sampled every 0.1 m) that stops a shot, or null.
-    public Vector3? FirstBlocked(Vector3 a, Vector3 b) => FirstStop(a, b, ShotClear);
+    // The first point along a segment that stops a shot (a block, sampled every 0.1 m, or one of the team's own cubes),
+    // or null.
+    public Vector3? FirstBlocked(Vector3 a, Vector3 b)
+    {
+        var stop = FirstStop(a, b, ShotClear);
+        var best = stop.HasValue ? Vector3.Distance(a, stop.Value) : float.MaxValue;
+        foreach (var c in _cubes)
+        {
+            if (!c.Own || !BotAim.SegmentHitsBox(a, b, c.Centre, c.Half, out var at)) continue;
+            var d = Vector3.Distance(a, at);
+            if (d < best) { best = d; stop = at; }
+        }
+        return stop;
+    }
 
     // The first cell along a segment that stops the hero's body (dashes), or null: allied force fields let it through.
     public Vector3? FirstBlockedBody(Vector3 a, Vector3 b) => FirstStop(a, b, Clear);

@@ -165,7 +165,7 @@ public sealed class ServerBot
             if (me?.CurrentChannelData != null) zone.EndChannel(PlayerId);
             return;
         }
-        var grid = new BotGrid(zone.Map, Team);
+        var grid = new BotGrid(zone.Map, Team).WithCubes(zone.Objectives());
 
         // A dash owns the hero's movement until it ends.
         if (_dash != null) { TickDash(zone, me, grid, dt); return; }
@@ -190,7 +190,8 @@ public sealed class ServerBot
             _buildPhase = null;
             if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
         }
-        if (MaintainStations(zone, me, grid, dt)) return;
+        UpdateRetreat(zone, me);
+        if (!_retreating && MaintainStations(zone, me, grid, dt)) return;
 
         NoteThreat(me);
         if (_clock >= _nextDecision)
@@ -258,6 +259,35 @@ public sealed class ServerBot
             .Select(u => u.PlayerId!.Value).Append(PlayerId).Distinct().OrderBy(id => id).ToList();
         return (healers.IndexOf(PlayerId), healers.Count);
     }
+
+    // Low on health with no enemy around: back to the team's nearest heal station, inside its aura until healed. An
+    // enemy hero within NearbyEnemy, or someone shooting the bot, ends the retreat and it fights.
+    public const float RetreatBelow = 0.35f, HealedAbove = 0.9f, StationStand = 1.8f;
+    private bool _retreating;
+    private Unit? _retreatTo;
+    public int Retreats;
+    public bool Retreating => _retreating;
+
+    private void UpdateRetreat(IBotZone zone, Unit me)
+    {
+        var pos = me.Transform.Position;
+        var hp = Fraction(me);
+        var enemyNear = Threat != null || _threat != null || EnemyNearby(me, zone.LivingTargets(Team));
+        _retreatTo = zone.TeamDevices(Team).Where(BotBuilder.IsHealStation).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault();
+        if (!_retreating && hp < RetreatBelow && !enemyNear && _retreatTo != null)
+        {
+            _retreating = true; Retreats++;
+            if (_current?.Target is { } t && IsObjective(t)) _current = null;
+            OnEvent?.Invoke($"retreat at {hp:0.00} health to the heal station at {_retreatTo.Transform.Position}");
+        }
+        else if (_retreating && (hp >= HealedAbove || enemyNear || _retreatTo == null))
+        {
+            _retreating = false;
+            OnEvent?.Invoke(hp >= HealedAbove ? $"healed to {hp:0.00}" : enemyNear ? "retreat ended: enemy near, fighting" : "retreat ended: no heal station");
+        }
+    }
+
+    private static Vector3 Floor(Unit u) => new(u.GetMidpoint().X, u.Transform.Position.Y, u.GetMidpoint().Z);
 
     // Mid-match, a healer with nothing around it rebuilds the heal + ammo sets its sites are missing. An enemy nearby,
     // or someone shooting it, ends the errand; it checks again every StationCheckEvery seconds.
@@ -370,7 +400,7 @@ public sealed class ServerBot
         // Enemy heroes nearby come first. With none within NearbyEnemy, the enemy cube that can be damaged now is a
         // target too (shielded cubes take no damage).
         var attackTargets = enemies;
-        if (!EnemyNearby(me, enemies))
+        if (!EnemyNearby(me, enemies) && !_retreating)
             attackTargets = enemies.Concat(zone.ExposedObjectives(EnemyTeam)).ToList();
         var defaults = BotProfiles.File.Defaults;
         Choice? best = null;
@@ -397,7 +427,7 @@ public sealed class ServerBot
                 }
             }
         }
-        if (CubeChoice(zone, me, enemies) is { } cubeHit) best = cubeHit;
+        if (!_retreating && CubeChoice(zone, me, enemies) is { } cubeHit) best = cubeHit;
         // An enemy hero showing up nearby ends work on the cube at once.
         if (_current?.Target is { } onCube && IsObjective(onCube) && (EnemyNearby(me, enemies) || best?.Target != onCube)) _current = null;
         (_healGoal, _healRule) = best == null ? HurtAllyToReach(me, allies, defaults) : (null, null);
@@ -511,6 +541,11 @@ public sealed class ServerBot
         {
             goal = _forcedGoal; goalRadius = 0.6f; sight = _forcedSight; mode = _forcedMode;
         }
+        else if (_retreating && _retreatTo is { IsDead: false } station)
+        {
+            // Into the station's heal aura and wait there; it still shoots anything far off it can see.
+            goal = Floor(station); goalRadius = StationStand; mode = "retreat";
+        }
         else if (target != null && _current != null && IsObjective(target))
         {
             mode = "cube";   // beside the cube with its tool: stay and hit it
@@ -581,7 +616,7 @@ public sealed class ServerBot
         var sprintSpeed = me.PlayerUnitData?.SprintSpeed ?? 0f;
         var firing = target != null && target.Id != me.Id && _current != null;
         var reactBlind = mode == "react" && Threat is { } blindTo && !grid.Visible(Eye(me), blindTo.GetMidpoint());
-        var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" or "objective" or "stations" || reactBlind) && sprintSpeed > 0f;
+        var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" or "objective" or "stations" or "retreat" || reactBlind) && sprintSpeed > 0f;
         var speed = sprint
             ? MathF.Max(1f, sprintSpeed * MathF.Max(0f, 1f + me.GetBuff(BuffType.SprintSpeed)))
             : MathF.Max(1f, (me.PlayerUnitData?.RunSpeed ?? 3.5f) * MathF.Max(0f, 1f + me.GetBuff(BuffType.RunSpeed)));
@@ -606,7 +641,7 @@ public sealed class ServerBot
 
         // Never fire standing still: strafe across the target's line, holding the rule's distance band (a scoped
         // sniper is the exception).
-        if (firing && !rooted && mode is not ("scoped" or "cube" or "objective") && (mode == "strafe" || wish.LengthSquared() < 0.01f))
+        if (firing && !rooted && mode is not ("scoped" or "cube" or "objective" or "retreat") && (mode == "strafe" || wish.LengthSquared() < 0.01f))
             wish = StrafeDirection(grid, pos, target!, _current!.Rule) * speed;
         if (mode == "scoped") { wish = Vector3.Zero; Scoped++; }
 
@@ -1205,7 +1240,7 @@ public sealed class ServerBot
         }
         foreach (var id in _orbs.Keys.Where(id => live.All(u => u.Id != id)).ToList()) _orbs.Remove(id);
         if (_orbs.Count == 0) { _orbLaunches.Clear(); return; }
-        var grid = new BotGrid(zone.Map, Team);
+        var grid = new BotGrid(zone.Map, Team).WithCubes(zone.Objectives());
         foreach (var orb in _orbs.Values)
         {
             if (orb.Done) continue;
@@ -1245,8 +1280,8 @@ public sealed class ServerBot
     private void TickFlights(IBotZone zone, float dt)
     {
         if (_flights.Count == 0) return;
-        var grid = new BotGrid(zone.Map, Team);
-        var enemies = zone.LivingTargets(Team).ToList();
+        var grid = new BotGrid(zone.Map, Team).WithCubes(zone.Objectives());
+        var enemies = zone.LivingTargets(Team).Concat(zone.EnemyObjectives(Team)).ToList();   // enemy cubes stop projectiles too
         var withAllies = enemies.Concat(zone.LivingHeroes().Where(u => u.Team == Team && u.PlayerId != PlayerId)).ToList();
         for (var i = _flights.Count - 1; i >= 0; i--)
         {

@@ -234,6 +234,133 @@ Console.WriteLine($"enemy near: {nearTicks} ticks near, {fightTicks} fighting, {
 Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && attacker.Hits - attacker.ObjectiveShots > heroHits,
     $"an enemy hero within 30 m takes priority over the cube ({fightTicks}/{nearTicks} ticks fighting, {cubeWhileNear} on the cube)");
 
+// 6. Cubes stop sight and shots: a cube between the bot and an enemy hides the enemy, the bot's own team's cube stops
+//    its shots like a wall, and a rooted bot with the enemy hidden behind a cube never hits it.
+{
+    var cube = front1;   // Team 1's damageable cube, 2 x 2 x 2
+    var mid = cube.GetMidpoint();
+    var before = mid + new Vector3(-4f, 0.2f, 0f); var behind = mid + new Vector3(4f, 0.2f, 0f); var beside = mid + new Vector3(0f, 0.2f, 4f);
+    var plain1 = new BotGrid(mb, TeamType.Team1);
+    var g1 = new BotGrid(mb, TeamType.Team1).WithCubes(botZone.Objectives());
+    var g2 = new BotGrid(mb, TeamType.Team2).WithCubes(botZone.Objectives());
+    Check(plain1.Visible(before, behind) && !g1.Visible(before, behind) && !g2.Visible(before, behind),
+        "a cube between two points hides one from the other, for both teams (the block grid alone saw through it)");
+    Check(g1.Visible(before, beside + new Vector3(-4f, 0f, 0f)), "a line beside the cube stays clear");
+    var stop = g1.FirstBlocked(before, behind);
+    Check(stop is { } s1 && MathF.Abs(s1.X - (mid.X - 1f)) < 0.1f, $"the team's own cube stops its shots at the near face ({stop})");
+    Check(g2.FirstBlocked(before, behind) is not { } s2 || s2.X > mid.X + 1f, "an enemy cube is a target, not a wall, for the shot check");
+
+    botsField.Clear();
+    var shooter = new ServerBot(2, vander, TeamType.Team2, "[BOT] Shooter", 31);
+    botsField[2] = shooter;
+    var rootBuffs = (Dictionary<BuffType, float>)typeof(Unit).GetField("_buffs", Any)!.GetValue(units[2])!;
+    OnZone(() =>
+    {
+        foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
+        Place(units[2], new Vector3(before.X, cube.Transform.Position.Y, before.Z));
+        Place(units[4], new Vector3(behind.X, cube.Transform.Position.Y, behind.Z));
+        rootBuffs[BuffType.Root] = 1; return true;
+    });
+    for (var t = 0f; t < 3f; t += 0.05f) { OnZone(() => { shooter.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+    var heroHitsBehind = shooter.Hits - shooter.ObjectiveShots;
+    Console.WriteLine($"rooted, enemy behind the enemy's cube: shots {shooter.Shots}, hero hits {heroHitsBehind}, cube hits {shooter.ObjectiveShots}, mode {shooter.LastMode}");
+    Check(shooter.Shots == 0 && heroHitsBehind == 0, $"it does not fire at an enemy hidden behind the enemy's cube ({shooter.Shots} shots, {heroHitsBehind} hero hits)");
+    OnZone(() => { rootBuffs.Remove(BuffType.Root); return true; });
+
+    // Its own cube in the way: before the fix the shot went straight through it (own cubes were not shot targets).
+    var own = new ServerBot(1, vander, TeamType.Team1, "[BOT] OwnCube", 33);
+    botsField.Clear(); botsField[1] = own;
+    var ownBuffs = (Dictionary<BuffType, float>)typeof(Unit).GetField("_buffs", Any)!.GetValue(units[1])!;
+    OnZone(() =>
+    {
+        foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
+        Place(units[1], new Vector3(before.X, cube.Transform.Position.Y, before.Z));
+        Place(units[2], new Vector3(behind.X, cube.Transform.Position.Y, behind.Z));
+        ownBuffs[BuffType.Root] = 1; return true;
+    });
+    for (var t = 0f; t < 3f; t += 0.05f) { OnZone(() => { own.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+    Console.WriteLine($"rooted, enemy behind its own cube: shots {own.Shots}, hero hits {own.Hits}, mode {own.LastMode}");
+    Check(own.Shots == 0 && own.Hits == 0, $"it does not shoot through its own cube at an enemy behind it ({own.Shots} shots, {own.Hits} hits)");
+    OnZone(() => { ownBuffs.Remove(BuffType.Root); return true; });
+}
+
+// 7. Vander: zaps (gloves primary) are his attack out to 30 m, the ball lightning only beyond; the gloves' alt beam only
+//    heals allies in low health, it is no longer an attack.
+{
+    float Fit(BotProfileRule r, float d)
+    {
+        if (d < r.Min || d > r.Max) return 0f;
+        var best = Math.Clamp(r.BestRange, r.Min, r.Max);
+        return d <= best || r.Max <= best ? 1f : 1f - 0.5f * (d - best) / (r.Max - best);
+    }
+    string BestAttack(float d)
+    {
+        var picks = new List<(string Label, float Score)>();
+        foreach (var gear in new[] { "gear_magnus_static_gloves", "gear_magnus_ball_lightning" })
+        for (byte tool = 0; tool < 2; tool++)
+        foreach (var r in BotProfiles.For(gear, tool))
+            if (r.Intent == "attack" && Fit(r, d) > 0f) picks.Add((gear + "#" + r.Fire, r.Weight * Fit(r, d)));
+        return picks.Count == 0 ? "none" : picks.MaxBy(p => p.Score).Label;
+    }
+    foreach (var d in new[] { 6f, 12f, 20f, 29f })
+        Check(BestAttack(d) == "gear_magnus_static_gloves#primary", $"at {d} m Vander zaps ({BestAttack(d)})");
+    Check(BestAttack(45f) == "gear_magnus_ball_lightning#primary", $"beyond the zaps' range, ball lightning ({BestAttack(45f)})");
+    var altRules = BotProfiles.For("gear_magnus_static_gloves", 1).ToList();
+    Check(altRules.All(r => r.Intent == "heal_ally") && altRules.Count == 1 && altRules[0].AllyBelow is > 0f and <= 0.5f,
+        $"the alt beam only heals allies below half health ({string.Join(", ", altRules.Select(r => r.Intent + "@" + r.AllyBelow))})");
+}
+
+// 8. Retreat: low on health with nobody around it walks into its team's nearest heal station aura and waits there; once
+//    healed it stops; with an enemy within 30 m it keeps fighting instead.
+{
+    var healthField = typeof(Unit).GetField("_health", Any)!;
+    void SetHealth(Unit u, float fraction) => healthField.SetValue(u, fraction * u.UnitMaxHealth(u.UnitCard!.Health!.Health!.MaxHealth));
+    var station = botZone.TeamDevices(TeamType.Team1).Where(BotBuilder.IsHealStation).OrderBy(u => u.Transform.Position.X).First();
+    var stationFloor = new Vector3(station.GetMidpoint().X, station.Transform.Position.Y, station.GetMidpoint().Z);
+    botsField.Clear();
+    var hurt = new ServerBot(1, vander, TeamType.Team1, "[BOT] Hurt", 41);
+    typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(hurt, 1e9f);
+    botsField[1] = hurt;
+    var g = new BotGrid(mb, TeamType.Team1);
+    var startAt = front1.Transform.Position + new Vector3(-12f, 0f, 6f);
+    var startY = g.SurfaceAt(new Vector3(startAt.X, 40f, startAt.Z), 0f, 40) ?? front1.Transform.Position.Y;
+    OnZone(() =>
+    {
+        foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
+        Place(units[1], new Vector3(startAt.X, startY, startAt.Z)); SetHealth(units[1], 0.25f); return true;
+    });
+    var closest = float.MaxValue; var inAura = 0;
+    for (var t = 0f; t < 20f; t += 0.05f)
+    {
+        OnZone(() => { hurt.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+        var d = Vector3.Distance(units[1].Transform.Position, stationFloor);
+        closest = MathF.Min(closest, d);
+        if (d <= 3.5f) inAura++;
+    }
+    Console.WriteLine($"retreat: retreats {hurt.Retreats}, closest {closest:0.0} m to the station at {stationFloor}, {inAura} ticks in the aura, mode {hurt.LastMode}");
+    Check(hurt.Retreats == 1 && hurt.Retreating && closest <= 3.5f && inAura > 100 && hurt.LastMode.StartsWith("retreat"),
+        $"at 25% health with no enemy it goes into the heal station aura and waits ({inAura} ticks within 3.5 m)");
+    OnZone(() => { SetHealth(units[1], 0.95f); return true; });
+    for (var t = 0f; t < 0.5f; t += 0.05f) { OnZone(() => { hurt.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+    Check(!hurt.Retreating, "healed, it stops retreating");
+
+    OnZone(() =>
+    {
+        var me = units[1].Transform.Position;
+        SetHealth(units[1], 0.25f);
+        units[2].IsActive = true; Place(units[2], me + new Vector3(8f, 0f, 0f)); return true;   // units[3] died in step 5
+    });
+    var retreatTicks = 0; var fightTicks2 = 0;
+    for (var t = 0f; t < 3f; t += 0.05f)
+    {
+        OnZone(() => { hurt.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+        if (hurt.Retreating) retreatTicks++;
+        if (hurt.LastMode.Contains("#attack")) fightTicks2++;
+    }
+    Console.WriteLine($"low with an enemy near: {retreatTicks} retreating ticks, {fightTicks2} fighting, mode {hurt.LastMode}");
+    Check(retreatTicks == 0 && fightTicks2 > 0, $"low on health but with an enemy within 30 m it keeps fighting ({fightTicks2} fighting ticks)");
+}
+
 Console.WriteLine(failures == 0 ? $"ALL {checks} CHECKS PASSED" : $"{failures} OF {checks} CHECKS FAILED");
 Environment.Exit(failures == 0 ? 0 : 1);
 
