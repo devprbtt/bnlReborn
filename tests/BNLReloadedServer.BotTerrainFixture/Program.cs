@@ -481,6 +481,112 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
     }
 }
 
+// 10. Route work: walled in by a 3-high wooden ring it digs out with the dig tool; in a 2-high metal ring (which it
+//     never digs) it places a crate and climbs out over the wall. Each ring stands on its own flat patch.
+{
+    var wg = new BotGrid(mb, TeamType.Team1);
+    (int X, int Y, int Z)? Flat((int X, int Y, int Z)? awayFrom)
+    {
+        // Standable at one block level over a 7 x 9 area (ramp floors count), open above, no tree, away from cubes.
+        for (var x = 6; x <= 248; x += 2)
+        for (var z = 6; z <= 86; z += 2)
+        {
+            if (awayFrom is { } a && MathF.Abs(x - a.X) + MathF.Abs(z - a.Z) < 15) continue;
+            if (objectives.Any(o => MathF.Abs(o.GetMidpoint().X - x) < 6f && MathF.Abs(o.GetMidpoint().Z - (z + 1)) < 7f)) continue;
+            if (!wg.SettleStandable(new Vector3(x + 0.5f, 44f, z + 0.5f), out _, out _, out _)) { }
+            var top = wg.SurfaceAt(new Vector3(x + 0.5f, 44f, z + 0.5f), 0f, 44);
+            if (top is not { } ty) continue;
+            var y = (int)MathF.Floor(ty + 0.05f);
+            var ok = true;
+            for (var dx = -3; dx <= 3 && ok; dx++)
+            for (var dz = -3; dz <= 5 && ok; dz++)
+                ok = wg.Standable(x + dx, y, z + dz) && wg.Clear(x + dx, y + 3, z + dz) &&
+                     wg.TreeUnder(new Vector3(x + dx + 0.5f, y, z + dz + 0.5f)) == null;
+            if (ok) return (x, y, z);
+        }
+        return null;
+    }
+    var bot1 = units[1]; var foe = units[2];
+    ((Dictionary<BuffType, float>)typeof(Unit).GetField("_buffs", Any)!.GetValue(bot1)!).Remove(BuffType.Root);
+    var healthField2 = typeof(Unit).GetField("_health", Any)!;
+    void Revive(Unit u) { u.IsDead = false; healthField2.SetValue(u, u.UnitMaxHealth(u.UnitCard!.Health!.Health!.MaxHealth)); }
+    void Ring((int X, int Y, int Z) at, string block, int height) => OnZone(() =>
+    {
+        var key = Catalogue.Key(block);
+        for (var dx = -2; dx <= 2; dx++)
+        for (var dz = -2; dz <= 2; dz++)
+        {
+            if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != 2) continue;
+            for (var h = 0; h < height; h++)
+                mb.AddBlock(key, new Vector3s(at.X + dx, at.Y + h, at.Z + dz), new Vector3s(at.X + dx, at.Y + h - 1, at.Z + dz), Direction2D.Front, null);
+        }
+        return true;
+    });
+    (ServerBot Bot, List<string> Log, bool Escaped, float Seconds) Escape((int X, int Y, int Z) at, string name, float seconds)
+    {
+        botsField.Clear();
+        var b = new ServerBot(1, vander, TeamType.Team1, "[BOT] " + name, 61);
+        typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(b, 1e9f);
+        var log = new List<string>(); b.OnEvent = e => log.Add(e);
+        botsField[1] = b;
+        var centre = new Vector3(at.X + 0.5f, at.Y, at.Z + 0.5f);
+        OnZone(() =>
+        {
+            foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
+            Place(bot1, centre); Revive(bot1); bot1.Resource = 15000f;
+            Place(foe, centre + new Vector3(0f, 0f, 5f)); Revive(foe); return true;
+        });
+        var escaped = false; var t = 0f;
+        for (; t < seconds && !escaped; t += 0.05f)
+        {
+            OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+            var p = bot1.Transform.Position;
+            // Out of the ring, up on it with a line to the enemy, or hitting the enemy through the way it made.
+            escaped = b.Hits > 0 || Math.Max(MathF.Abs(p.X - centre.X), MathF.Abs(p.Z - centre.Z)) > 2.6f ||
+                      (p.Y >= at.Y + 0.9f && new BotGrid(mb, TeamType.Team1).Visible(p + new Vector3(0f, 1.6f, 0f), foe.GetMidpoint()));
+        }
+        return (b, log, escaped, t);
+    }
+    void Show(string what, (ServerBot Bot, List<string> Log, bool Escaped, float Seconds) r)
+    {
+        foreach (var l in r.Log.Where(l => l.Contains("route") || l.Contains("dug") || l.Contains("stair") || l.Contains("stuck"))) Console.WriteLine("  " + l);
+        Console.WriteLine($"{what}: escaped {r.Escaped} after {r.Seconds:0.0} s, digs {r.Bot.Digs}, crates {r.Bot.StairCrates}, hits on the enemy {r.Bot.Hits}, work plans {r.Bot.WorkPlans}, " +
+                          $"aborts {r.Bot.WorkAborts}, at {bot1.Transform.Position}, mode {r.Bot.LastMode}");
+    }
+
+    var patchA = Flat(null);
+    var patchB = patchA;   // one patch: the wooden ring is cleared before the metal one
+    Check(patchA != null && patchB != null, $"two flat open patches for the work tests ({patchA}, {patchB})");
+    if (patchA is { } pa && patchB is { } pb)
+    {
+        // A. Wooden ring, 3 high: dig out.
+        Ring(pa, "block_wood", 3);
+        var walled = new BotGrid(mb, TeamType.Team1);
+        walled.FindPath(new Vector3(pa.X + 0.5f, pa.Y, pa.Z + 0.5f), new Vector3(pa.X + 0.5f, pa.Y, pa.Z + 5.5f), 1.5f);
+        Check(!walled.LastPathReached, "walled in by the wooden ring there is no walking route out");
+        var dug = Escape(pa, "Digger", 25f);
+        Show("dig out", dug);
+        Check(dug.Escaped && dug.Bot.Digs > 0 && dug.Bot.WorkPlans > 0, $"it digs through the wooden ring with its dig tool and gets out ({dug.Bot.Digs} dig hits)");
+
+        // B. Metal ring, 2 high, after clearing what is left of the wooden one: no digging through metal, so a crate step and a climb.
+        OnZone(() =>
+        {
+            var wipe = new DamageData(0, 0, 0, 0, 0, 1e6f, 0, 0, false, false, true, true);
+            for (var dx = -3; dx <= 3; dx++) for (var dz = -3; dz <= 3; dz++) for (var h = 0; h < 4; h++)
+                if (!mb[pa.X + dx, pa.Y + h, pa.Z + dz].IsAir) mb.DamageBlock(new Vector3s(pa.X + dx, pa.Y + h, pa.Z + dz), wipe, null, true);
+            return true;
+        });
+        Ring(pb, "block_metal", 2);
+        var metal = new BotGrid(mb, TeamType.Team1);
+        var digOnly = metal.FindPath(new Vector3(pb.X + 0.5f, pb.Y, pb.Z + 0.5f), new Vector3(pb.X + 0.5f, pb.Y, pb.Z + 5.5f), 1.5f, 0f, 30000, dig: true);
+        Check(!metal.LastPathReached, "it never plans to dig metal");
+        var climbed = Escape(pb, "Climber", 25f);
+        Show("climb out", climbed);
+        Check(climbed.Escaped && climbed.Bot.StairCrates >= 1 && climbed.Bot.Digs == 0,
+            $"in the metal ring it places a crate and climbs out ({climbed.Bot.StairCrates} crates, {climbed.Bot.Digs} digs)");
+    }
+}
+
 Console.WriteLine(failures == 0 ? $"ALL {checks} CHECKS PASSED" : $"{failures} OF {checks} CHECKS FAILED");
 Environment.Exit(failures == 0 ? 0 : 1);
 

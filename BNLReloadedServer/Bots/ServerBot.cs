@@ -167,6 +167,8 @@ public sealed class ServerBot
             return;
         }
         var grid = new BotGrid(zone.Map, Team).WithCubes(zone.Objectives());
+        foreach (var c in _forbidden) grid.Forbid(c);
+        if (DigTool(me).WorldDamage is > 0f and var dig) grid.DigDamage = dig;
 
         // A dash owns the hero's movement until it ends.
         if (_dash != null) { TickDash(zone, me, grid, dt); return; }
@@ -231,7 +233,7 @@ public sealed class ServerBot
             (_current == null || !zone.CombatAllowed || me.IsBuff(BuffType.Disarm) || CurrentGearIndex(me) != _current.Gear ||
              channel.ToolIndex != _current.Tool || channel.TargetUnit != _current.Target?.Id))
             zone.EndChannel(PlayerId);
-        if (_current != null && zone.CombatAllowed && !me.IsBuff(BuffType.Disarm)) Fire(zone, me, grid);
+        if (_current != null && zone.CombatAllowed && !me.IsBuff(BuffType.Disarm) && !_working) Fire(zone, me, grid);
     }
 
     // The builder steers: walk to the task, hold the build, place it.
@@ -639,12 +641,31 @@ public sealed class ServerBot
         var rooted = me.IsBuff(BuffType.Root);
         if (rooted) { sprint = false; goal = null; }
         var wish = Vector3.Zero;
+        Vector3? workFace = null;
+        _working = false;
         if (goal.HasValue)
         {
             if (_clock - _lastPlan >= MinReplan && (_clock >= _nextPlan || Vector3.Distance(goal.Value, _pathGoal) > 3f || _wp >= _path.Count))
             {
                 _lastPlan = _clock;
-                _path = mode == "strafe" ? grid.FindPath(pos, goal.Value, goalRadius, 0f, 400) : grid.FindPath(pos, goal.Value, goalRadius, sight);
+                if (mode == "strafe") _path = grid.FindPath(pos, goal.Value, goalRadius, 0f, 400);
+                else
+                {
+                    _path = grid.FindPath(pos, goal.Value, goalRadius, sight);
+                    // No walking route (or stuck on one): plan again with digging and crate steps, not while fighting.
+                    var walkReached = grid.LastPathReached;
+                    if ((!walkReached || _planWork) && !firing && WorkMode(mode) && DigTool(me).Reach > 0f)
+                    {
+                        var work = grid.FindPath(pos, goal.Value, goalRadius, sight, 30000, dig: true, build: BotBuilder.CrateSlot(me) > 0);
+                        if (grid.LastPathReached && work.Any(w => w.Action != BotGrid.PathAction.None))
+                        {
+                            _path = work; WorkPlans++;
+                            OnEvent?.Invoke($"route with work ({mode}): {work.Count(w => w.Action == BotGrid.PathAction.Dig)} digs, " +
+                                            $"{work.Count(w => w.Action == BotGrid.PathAction.Build)} crate steps");
+                        }
+                    }
+                    _planWork = false;
+                }
                 _wp = 0; _pathGoal = goal.Value; _nextPlan = _clock + ReplanEvery; Plans++;
             }
             while (_wp < _path.Count && Horizontal(_path[_wp].Position - pos) < 0.35f && MathF.Abs(_path[_wp].Position.Y - pos.Y) < 1.2f) _wp++;
@@ -652,6 +673,13 @@ public sealed class ServerBot
             {
                 var to = _path[_wp].Position - pos; to.Y = 0;
                 if (to.LengthSquared() > 0.0001f) wish = Vector3.Normalize(to) * speed;
+            }
+            // At a work waypoint: stand (or step where the crate placer wants) and dig or build.
+            if (!rooted && WorkOnPath(zone, me, grid, out var stepTo) is { } wf)
+            {
+                workFace = wf;
+                var step = stepTo is { } st ? st - pos : Vector3.Zero; step.Y = 0;
+                wish = step.LengthSquared() > 0.09f ? Vector3.Normalize(step) * speed * 0.6f : Vector3.Zero;
             }
         }
 
@@ -690,6 +718,7 @@ public sealed class ServerBot
             if (_stuckFor >= 1f && _clock - _lastUnstick >= 1f)
             {
                 _lastUnstick = _clock; Unsticks++; _path.Clear(); _wp = 0; _nextPlan = 0f; _lastPlan = -10f;
+                _planWork = true;   // the next route may dig or build its way out
                 if (_stuckFor >= 3f && grid.SettleStandable(pos, out var ux, out var uy, out var uz))
                 {
                     var centre = new Vector3(ux + 0.5f, uy, uz + 0.5f);
@@ -703,7 +732,8 @@ public sealed class ServerBot
         _velocity = (next - pos) / Math.Max(dt, 0.001f);
 
         // Face the target while fighting, else the way it walks.
-        var face = _forced && _forcedFace is { } buildFace ? buildFace - Eye(me)
+        var face = workFace is { } working ? working - Eye(me)
+            : _forced && _forcedFace is { } buildFace ? buildFace - Eye(me)
             : target != null && target.Id != me.Id ? target.GetMidpoint() - Eye(me)
             : mode == "react" && !reactBlind && Threat is { } shooter ? shooter.GetMidpoint() - Eye(me)
             : new Vector3(_velocity.X, 0, _velocity.Z);
@@ -1035,7 +1065,7 @@ public sealed class ServerBot
         public List<List<(int X, int Y, int Z)>> Segments = [];   // the bare trunk above each base
         public List<Vector3> Stands = [];
         public int StandIndex; public float StandSince;
-        public float Started, BasesGoneAt = -1f, NextHit;
+        public float Started, BasesGoneAt = -1f;
     }
     private TreeCut? _cut;
     private readonly HashSet<(int, int, int)> _standingTrees = [];
@@ -1094,6 +1124,117 @@ public sealed class ServerBot
 
     private void Remember(TreeCut cut) { foreach (var b in cut.Bases) _standingTrees.Add(b); }
 
+    // The dig tool: the tool gear's mining mode (a short hitscan shovel/drill/blade, or a melee swing) and its reach.
+    private static (byte Index, float Reach, float WorldDamage) DigTool(Unit me)
+    {
+        if (me.Gears.Count == 0) return (0, 0f, 0f);
+        for (byte t = 0; t < 2; t++)
+        {
+            var tool = me.Gears[0].GetTool(t)?.Tool;
+            var reach = tool switch { ToolMelee m => m.Range, ToolShot { Bullet: ToolBulletHitscan } s => s.Range, _ => 0f };
+            if (reach <= 0f) continue;
+            var effect = tool switch { ToolMelee m => m.HitEffect, ToolShot s => s.HitEffect, _ => null };
+            return (t, reach, effect == null ? 25f : WorldDamage(effect));
+        }
+        return (0, 0f, 0f);
+        static float WorldDamage(InstEffect e) => e switch
+        {
+            InstEffectDamage d => d.Damage?.WorldDamage ?? 0f,
+            InstEffectBunch b => b.Instant?.Select(WorldDamage).DefaultIfEmpty(0f).Max() ?? 0f,
+            _ => 0f
+        };
+    }
+
+    private float _nextBlockHit;
+
+    // One dig-tool hit on a block, as a player's client makes it: switch to the tool gear, cast at the block and report
+    // the hit where the shot lands in it. ApplyInstEffect damages the block at InsidePoint + Normal, so the normal is
+    // zero (an outward one moved the hit into the air in front of the block). True when a hit was sent.
+    private bool ToolHitBlock(IBotZone zone, Unit me, BotGrid grid, (int X, int Y, int Z) cell)
+    {
+        var (toolIndex, reach, _) = DigTool(me);
+        var eye = Eye(me);
+        var centre = new Vector3(cell.X + 0.5f, cell.Y + 0.5f, cell.Z + 0.5f);
+        if (reach <= 0f || Vector3.Distance(eye, centre) > reach + 0.2f || grid.ShotLandsIn(eye, cell) is not { } hitAt) return false;
+        if (CurrentGearIndex(me) != 0)
+        {
+            if (_clock >= _nextShot) { zone.SwitchGear(PlayerId, me.Gears[0].Key); GearSwitches++; _nextShot = _clock + Math.Max(0.2f, me.Gears[0].Card.PickupTime) + 0.1f; }
+            return false;
+        }
+        if (_clock < _nextBlockHit || _clock < _nextShot) return false;
+        var dir = Vector3.Normalize(centre - eye);
+        var id = NewShotId();
+        zone.Cast(PlayerId, new CastData { ToolIndex = toolIndex, ShotPos = eye, Shots = [new ShotData { ShotId = id, TargetPos = centre }] });
+        zone.Hit(NowMs(), id, new HitData { InsidePoint = hitAt + dir * 0.05f, OutsideShift = BlockShift.None, Normal = Vector3s.Zero, TargetId = null, Crit = false });
+        var timing = me.Gears[0].GetTool(toolIndex)?.Tool switch { ToolShot s => s.Timing, ToolMelee m => m.Timing, _ => null };
+        _nextBlockHit = _clock + Math.Max(0.15f, timing?.AttackTime ?? 0.4f);
+        return true;
+    }
+
+    // Route work -------------------------------------------------------------------------------------------------
+    // When no walking route reaches the goal (or the bot is stuck), it plans with dig moves (break the blocks in the way
+    // with the dig tool) and crate steps (place a crate ahead and climb it). At a work waypoint it stops, does the work,
+    // then walks on; work that fails for WorkTimeout seconds is forbidden and the route replanned.
+    public const float WorkTimeout = 8f;
+    private readonly BotBuilder _stair = new();
+    private readonly HashSet<(int, int, int)> _forbidden = [];
+    private int _workIndex = -1;
+    private float _workSince;
+    private bool _working, _planWork, _stairPlanned;
+    public int Digs, StairCrates, WorkAborts, WorkPlans;
+
+    private static bool WorkMode(string mode) => mode is "hunt" or "objective" or "to-heal" or "retreat" or "stations" or "build" or "cut-tree";
+
+    // The bot is at a work waypoint: dig or place, and hold still. Returns the point to face, or null when there is no
+    // work here (walk on).
+    private Vector3? WorkOnPath(IBotZone zone, Unit me, BotGrid grid, out Vector3? stepTo)
+    {
+        stepTo = null;
+        if (_wp >= _path.Count || _path[_wp].Action == BotGrid.PathAction.None || _path[_wp].Cells is not { Length: > 0 } cells) return null;
+        var pos = me.Transform.Position;
+        var w = _path[_wp];
+        if (_workIndex != _wp) { _workIndex = _wp; _workSince = _clock; _stairPlanned = false; }
+        var near = cells.Any(c => Horizontal(new Vector3(c.X + 0.5f, pos.Y, c.Z + 0.5f) - pos) < 1.9f && MathF.Abs(c.Y - pos.Y) < 2.5f);
+        if (!near) { _workSince = _clock; return null; }   // still walking to it
+        if (_clock - _workSince > WorkTimeout)
+        {
+            foreach (var c in cells) _forbidden.Add(c);
+            WorkAborts++;
+            OnEvent?.Invoke($"route work failed: {w.Action} at {string.Join(" ", cells.Select(c => $"{c.X},{c.Y},{c.Z}"))}; replanning");
+            if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
+            _path.Clear(); _wp = 0; _nextPlan = 0f; _lastPlan = -10f; _workIndex = -1;
+            return null;
+        }
+        if (w.Action == BotGrid.PathAction.Dig)
+        {
+            var blocking = cells.Where(c => !grid.AirAt(c) && grid.DigHits(c.X, c.Y, c.Z) != 0).ToList();
+            if (blocking.Count == 0) return null;   // dug: walk in
+            var eye = Eye(me);
+            var cell = blocking.OrderBy(c => Vector3.Distance(eye, new Vector3(c.X + 0.5f, c.Y + 0.5f, c.Z + 0.5f))).First();
+            _working = true;
+            if (ToolHitBlock(zone, me, grid, cell))
+            {
+                Digs++;
+                if (grid.AirAt(cell)) OnEvent?.Invoke($"dug {cell.X},{cell.Y},{cell.Z}");
+            }
+            return new Vector3(cell.X + 0.5f, cell.Y + 0.5f, cell.Z + 0.5f);
+        }
+        // Build: a crate in the cell ahead, then the waypoint's climb takes the bot onto it.
+        var crate = cells[0];
+        if (!grid.AirAt(crate)) return null;
+        _working = true;
+        if (!_stairPlanned)
+        {
+            _stairPlanned = true;
+            if (!_stair.PlanCrate(zone, me, PlayerId, crate)) { _workSince = -WorkTimeout; return null; }   // no crate device or resource
+        }
+        var (goal, face, _) = _stair.Tick(zone, me, grid, PlayerId, _clock);
+        if (!grid.AirAt(crate)) { StairCrates++; OnEvent?.Invoke($"stair crate at {crate.X},{crate.Y},{crate.Z}"); }
+        else if (_stair.Done) _workSince = -WorkTimeout;   // the placer gave up: forbid and replan next tick
+        stepTo = goal;
+        return face ?? new Vector3(crate.X + 0.5f, crate.Y + 0.5f, crate.Z + 0.5f);
+    }
+
     // Hit the lowest bare-trunk block the tool can reach from here and that a shot actually lands in; when none is,
     // walk to the next standing spot around the trunk.
     private void CutTrunk(IBotZone zone, Unit me, BotGrid grid, float dt, TreeCut cut)
@@ -1106,35 +1247,20 @@ public sealed class ServerBot
             var r = me.Gears[0].GetTool(t)?.Tool switch { ToolMelee m => m.Range, ToolShot { Bullet: ToolBulletHitscan } s => s.Range, _ => 0f };
             if (r > 0f) { toolIndex = t; reach = r; break; }
         }
-        (int X, int Y, int Z)? target = null; Vector3? landing = null;
+        (int X, int Y, int Z)? target = null;
         foreach (var segment in cut.Segments.Where(s => s.All(grid.TrunkAt)))
         foreach (var cell in segment)
         {
             var centre = new Vector3(cell.X + 0.5f, cell.Y + 0.5f, cell.Z + 0.5f);
-            if (Vector3.Distance(eye, centre) > reach + 0.2f || grid.ShotLandsIn(eye, cell) is not { } at) continue;
-            target = cell; landing = at; break;
+            if (Vector3.Distance(eye, centre) > reach + 0.2f || grid.ShotLandsIn(eye, cell) == null) continue;
+            target = cell; break;
         }
         Vector3? goal = null; Vector3? face = null;
-        if (target is { } tc && landing is { } hitAt)
+        if (target is { } tc)
         {
             face = new Vector3(tc.X + 0.5f, tc.Y + 0.5f, tc.Z + 0.5f);
             cut.StandSince = _clock;
-            if (CurrentGearIndex(me) != 0)
-            {
-                if (_clock >= _nextShot) { zone.SwitchGear(PlayerId, me.Gears[0].Key); GearSwitches++; _nextShot = _clock + Math.Max(0.2f, me.Gears[0].Card.PickupTime) + 0.1f; }
-            }
-            else if (_clock >= cut.NextHit && _clock >= _nextShot)
-            {
-                var dir = Vector3.Normalize(face.Value - eye);
-                var id = NewShotId();
-                zone.Cast(PlayerId, new CastData { ToolIndex = toolIndex, ShotPos = eye, Shots = [new ShotData { ShotId = id, TargetPos = face.Value }] });
-                // ApplyInstEffect damages the block at InsidePoint + Normal: a zero normal keeps the hit in the trunk
-                // block (an outward normal moved it into the air in front of it).
-                zone.Hit(NowMs(), id, new HitData { InsidePoint = hitAt + dir * 0.05f, OutsideShift = BlockShift.None, Normal = Vector3s.Zero, TargetId = null, Crit = false });
-                TrunkHits++;
-                var timing = me.Gears[0].GetTool(toolIndex)?.Tool switch { ToolShot s => s.Timing, ToolMelee m => m.Timing, _ => null };
-                cut.NextHit = _clock + Math.Max(0.15f, timing?.AttackTime ?? 0.4f);
-            }
+            if (ToolHitBlock(zone, me, grid, tc)) TrunkHits++;
         }
         else if (cut.Stands.Count > 0)
         {

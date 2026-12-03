@@ -206,6 +206,36 @@ public sealed class BotBuilder
         return _tasks.Count > 0;
     }
 
+    // The bot's cheapest solid full-cube block device (a crate), as a wall uses: the slot, or 0 without one.
+    public static int CrateSlot(Unit me)
+    {
+        int slot = 0; var cost = float.MaxValue;
+        foreach (var (s, data) in me.Devices.OrderBy(kv => kv.Key))
+        {
+            var device = Databases.Catalogue.GetCard<CardDevice>(data.DeviceKey);
+            if (device?.Id == null || !device.FullBlock || Placed(me, device) is not CardBlock { Solid: true, Visual.Type: BlockVisualType.Cube }) continue;
+            if (data.TotalCost < cost) { cost = data.TotalCost; slot = s; }
+        }
+        return slot;
+    }
+
+    // One crate in `cell`, placed from where the bot stands (a stair step on its route). False without a crate device
+    // or the resource for it.
+    public bool PlanCrate(IBotZone zone, Unit me, uint playerId, (int X, int Y, int Z) cell)
+    {
+        Reset();
+        _planned = true;
+        _startResource = me.Resource;
+        var slot = CrateSlot(me);
+        if (slot == 0 || !me.Devices.TryGetValue(slot, out var data) || me.Resource < data.TotalCost) return false;
+        var device = Databases.Catalogue.GetCard<CardDevice>(data.DeviceKey)!;
+        _tasks.Add(new Task { Kind = Kind.Wall, Slot = slot, Device = device.Key, Placed = Placed(me, device)!.Key,
+            X = cell.X, Y = cell.Y, Z = cell.Z, Stand = me.Transform.Position, Shifts = 4 });   // exactly this cell
+        foreach (var u in zone.OwnedUnits(playerId)) _knownUnits.Add(u.Id);
+        LastEvent = $"stair crate at {cell.X},{cell.Y},{cell.Z}";
+        return true;
+    }
+
     // Where the bot waits once the plan is done: on its own side of its wall, facing the enemy cube.
     public Vector3? ReadyAt { get; private set; }
     public Vector3? ReadyFace { get; private set; }
@@ -422,7 +452,7 @@ public sealed class BotBuilder
     }
 
     private bool Affordable(Unit me, Task t) =>
-        me.Devices.TryGetValue(t.Slot, out var d) && me.Resource - d.TotalCost >= _startResource * Reserve;
+        me.Devices.TryGetValue(t.Slot, out var d) && me.Resource - d.TotalCost >= (_tasks.Count == 1 ? 0f : _startResource * Reserve);
 
     private bool Confirmed(IBotZone zone, Task t, uint playerId)
     {

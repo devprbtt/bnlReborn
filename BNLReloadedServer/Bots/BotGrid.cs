@@ -345,14 +345,47 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         return false;
     }
 
-    public readonly record struct Waypoint(Vector3 Position, bool Up);
+    public enum PathAction : byte { None, Dig, Build }
 
-    // A* over walk / jump-up-one / drop moves. Goal: any standable cell within goalRadius horizontally (and 3 cells
-    // vertically) of goal; with sightRange > 0, any cell within sightRange of goal with a clear grid line from eye
-    // height. When unreachable, the path leads to the explored cell closest to the goal.
-    public List<Waypoint> FindPath(Vector3 from, Vector3 goal, float goalRadius, float sightRange = 0f, int budget = 60000)
+    // A waypoint; Dig: break Cells (feet, head) with the dig tool before stepping in; Build: place a crate in Cells[0]
+    // and step up onto it.
+    public readonly record struct Waypoint(Vector3 Position, bool Up, PathAction Action = PathAction.None, (int X, int Y, int Z)[]? Cells = null);
+
+    // Digging: a block in the way the bot may break with its dig tool. Never locked or indestructible blocks, force
+    // fields, metal, or its own team's blocks; at most MaxDigHits tool hits.
+    public const int MaxDigHits = 12;
+    public float DigDamage { get; set; } = 25f;   // a tool's mining world damage (25 for every hero tool)
+    private readonly HashSet<(int, int, int)> _noWork = [];
+    public void Forbid((int X, int Y, int Z) cell) => _noWork.Add(cell);
+
+    public int DigHits(int x, int y, int z)
+    {
+        if (!Inside(x, y, z)) return -1;
+        var b = map[x, y, z];
+        if (b.IsAir || Clear(x, y, z)) return 0;
+        var card = b.Card;
+        if (b.IsLocked || !card.Destructible || card.Health is not { MaxHealth: > 0 } health || _noWork.Contains((x, y, z)) ||
+            card.Id is "block_metal" or "block_force_gate" or "block_force_gate_disco" || (b.Team == team && b.Team != TeamType.Neutral)) return -1;
+        var perHit = DigDamage - health.Toughness;
+        if (perHit <= 0f) return -1;
+        var left = health.MaxHealth * (1f - b.Damage / 255f);
+        var hits = (int)MathF.Ceiling(left / perHit);
+        return hits <= MaxDigHits ? Math.Max(1, hits) : -1;
+    }
+
+    public bool LastPathReached { get; private set; }
+
+    // A* over walk / jump-up-one / drop moves; with dig, also through diggable blocks at walking height; with build,
+    // also up a crate placed in front (a step onto a ledge two up). Goal: any standable cell within goalRadius
+    // horizontally (and 3 cells vertically) of goal; with sightRange > 0, any cell within sightRange of goal with a
+    // clear grid line from eye height. When unreachable, the path leads to the explored cell closest to the goal
+    // (LastPathReached false).
+    public List<Waypoint> FindPath(Vector3 from, Vector3 goal, float goalRadius, float sightRange = 0f, int budget = 60000,
+        bool dig = false, bool build = false)
     {
         var path = new List<Waypoint>();
+        LastPathReached = false;
+        var actions = new Dictionary<int, (PathAction Action, (int X, int Y, int Z)[] Cells)>();
         if (!SettleStandable(from, out var sx, out var sy, out var sz)) return path;
         int Key(int x, int y, int z) => x + map.SizeX * (z + map.SizeZ * y);
         void Unkey(int k, out int x, out int y, out int z) { x = k % map.SizeX; var r = k / map.SizeX; z = r % map.SizeZ; y = r / map.SizeZ; }
@@ -360,8 +393,11 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         bool IsGoal(int x, int y, int z)
         {
             var c = new Vector3(x + 0.5f, y, z + 0.5f);
+            // The bot's own cell is judged from its actual eye: from a cell's centre a line may clear a wall edge that
+            // it grazes from where the bot stands, and the bot would stop with no shot.
+            var eye = x == sx && y == sy && z == sz ? from + Vector3.UnitY * EyeHeight : c + Vector3.UnitY * EyeHeight;
             if (sightRange > 0f)
-                return Vector3.Distance(c + Vector3.UnitY * EyeHeight, goal) <= sightRange && Visible(c + Vector3.UnitY * EyeHeight, goal);
+                return Vector3.Distance(eye, goal) <= sightRange && Visible(eye, goal);
             return new Vector2(c.X - goal.X, c.Z - goal.Z).Length() <= goalRadius && MathF.Abs(c.Y - goal.Y) <= 3f;
         }
 
@@ -396,9 +432,46 @@ public sealed class BotGrid(MapBinary map, TeamType team)
                 g[next] = cost;
                 parent[next] = current;
                 if (jump) up.Add(next); else up.Remove(next);
+                actions.Remove(next);
                 open.Enqueue(next, cost + H(nx, ny, nz));
             }
+            if (!dig && !build) continue;
+            for (var i = 0; i < 4; i++)   // work moves, straight only
+            {
+                int nx = cx + Dx[i], nz = cz + Dz[i];
+                // Dig: break the blocks at feet and head height and walk in on the same floor.
+                if (dig && Supports(nx, cy - 1, nz))
+                {
+                    int feet = DigHits(nx, cy, nz), head = DigHits(nx, cy + 1, nz);
+                    if (feet >= 0 && head >= 0 && feet + head > 0)
+                    {
+                        var next = Key(nx, cy, nz);
+                        var cost = gc + 3f + 0.6f * (feet + head);
+                        if (!g.TryGetValue(next, out var known) || known > cost)
+                        {
+                            g[next] = cost; parent[next] = current; up.Remove(next);
+                            actions[next] = (PathAction.Dig, feet > 0 && head > 0 ? [(nx, cy, nz), (nx, cy + 1, nz)] : feet > 0 ? [(nx, cy, nz)] : [(nx, cy + 1, nz)]);
+                            open.Enqueue(next, cost + H(nx, cy, nz));
+                        }
+                    }
+                }
+                // Build: a crate in the free cell ahead (on a floor), then up onto it; from there a ledge two up is a
+                // normal jump.
+                if (build && Clear(nx, cy, nz) && Supports(nx, cy - 1, nz) && Clear(nx, cy + 1, nz) && Clear(nx, cy + 2, nz) &&
+                    Clear(cx, cy + 2, cz) && !_noWork.Contains((nx, cy, nz)) && !Standable(nx, cy + 1, nz))
+                {
+                    var next = Key(nx, cy + 1, nz);
+                    var cost = gc + 6f;
+                    if (!g.TryGetValue(next, out var known) || known > cost)
+                    {
+                        g[next] = cost; parent[next] = current; up.Add(next);
+                        actions[next] = (PathAction.Build, [(nx, cy, nz)]);
+                        open.Enqueue(next, cost + H(nx, cy + 1, nz));
+                    }
+                }
+            }
         }
+        LastPathReached = found >= 0;
         var end = found >= 0 ? found : best;
         var cells = new List<int>();
         for (var k = end; k != start; k = parent[k]) cells.Add(k);
@@ -406,7 +479,8 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         foreach (var k in cells)
         {
             Unkey(k, out var x, out var y, out var z);
-            path.Add(new Waypoint(new Vector3(x + 0.5f, y, z + 0.5f), up.Contains(k)));
+            var work = actions.TryGetValue(k, out var a) ? a : (PathAction.None, null);
+            path.Add(new Waypoint(new Vector3(x + 0.5f, y, z + 0.5f), up.Contains(k), work.Item1, work.Item2));
         }
         return path;
     }
