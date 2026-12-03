@@ -9,6 +9,9 @@ using BNLReloadedServer.ServerTypes;
 
 int checks=0;
 var closeRange = args.Length == 4 && args[3] == "close-range";
+var earlierFalloff = args.Length == 4 && args[3] == "falloff-30";
+float fullDamage = earlierFalloff ? 34 : closeRange ? 36 : 40;
+float falloffStart = earlierFalloff ? 30 : 40;
 void Check(bool ok,string label){if(!ok)throw new Exception(label);checks++;}
 void Near(float value,float expected,string label)=>Check(MathF.Abs(value-expected)<.0002f,label);
 var before=JsonNode.Parse(File.ReadAllText(args[0]))!.AsArray().ToDictionary(c=>c!["_id"]!.GetValue<string>(),c=>c!);
@@ -30,14 +33,15 @@ foreach(var id in new[]{"gear_hunter_rifle","gear_hunter_rifle_spot_shot"})
 {
     InstEffectDamage Damage(JsonNode card)=>Nodes(card["tools"]![0]).Single(n=>n["type"]?.GetValue<string>()=="damage").ToJsonString().Deserialize<InstEffectDamage>()!;
     var old=Damage(before[id]);var next=Damage(after[id]);
-    Near(next.Damage!.PlayerDamage, closeRange ? 36 : 40, "close body damage");
+    Near(next.Damage!.PlayerDamage, fullDamage, "close body damage");
     Near(next.Damage.WorldDamage, old.Damage!.WorldDamage, "world damage preserved");
     Near(next.CritModifier,1.625f,"headshot multiplier preserved");
-    Near(At(next,39.99f), At(old,39.99f) * (closeRange ? 0.9f : 1f), "close damage follows the tuned base");
-    Check(At(next,40.01f) < (closeRange ? At(next,40f) : At(old,40.01f)), "falloff starts immediately after 40m");
-    foreach(var (distance,baseline) in new[]{(40f,40f),(50f,37f),(60f,34f),(70f,31f),(80f,28f),(90f,25f),(100f,22f)})
+    Near(At(next, falloffStart), fullDamage, "full damage at the falloff threshold");
+    Check(At(next, falloffStart + 0.01f) < fullDamage, "falloff starts immediately after the threshold");
+    foreach (float distance in new[] { 30f, 40f, 50f, 60f, 70f, 80f, 90f, 100f })
     {
-        float expected = baseline * (closeRange ? 0.9f : 1f);
+        float decay = MathF.Max(0f, distance - falloffStart) / (100f - falloffStart);
+        float expected = fullDamage * (1f - 0.45f * decay);
         Near(At(next,distance),expected,"native body damage at"+distance);
         Near(At(next,distance,true),expected*1.625f,"native headshot damage at"+distance);
         Check(At(next,distance)<=At(old,distance)+.0001f,"range tuning cannot increase damage");
@@ -52,7 +56,18 @@ foreach(var id in changed)
 {
     var normalized=after[id].DeepClone();
     var normalizedDamage = Nodes(normalized["tools"]![0]).Single(n => n["type"]?.GetValue<string>() == "damage");
-    if (closeRange)
+    if (earlierFalloff)
+    {
+        normalizedDamage["damage"]!["player_damage"] = 36;
+        normalizedDamage["falloff"]!["max_damage_range"] = 40;
+        Check(normalized["reticles"]![0]!["preview_damage_range"]!.GetValue<int>() == 30,
+            "reticle reflects the new full-damage range");
+        normalized["reticles"]![0]!["preview_damage_range"] = 40;
+        normalized["description"]!["text"] = normalized["description"]!["text"]!.GetValue<string>()
+            .Replace("Damage - 34", "Damage - 36").Replace("Max Damage Range - 30", "Max Damage Range - 40");
+        VerifyScopedWire(before[id], after[id], id);
+    }
+    else if (closeRange)
     {
         normalizedDamage["damage"]!["player_damage"] = 40;
         normalized["description"]!["text"] = normalized["description"]!["text"]!.GetValue<string>()
