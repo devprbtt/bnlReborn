@@ -8,6 +8,7 @@ using BNLReloadedServer.ProtocolHelpers;
 using BNLReloadedServer.ServerTypes;
 
 int checks=0;
+var closeRange = args.Length == 4 && args[3] == "close-range";
 void Check(bool ok,string label){if(!ok)throw new Exception(label);checks++;}
 void Near(float value,float expected,string label)=>Check(MathF.Abs(value-expected)<.0002f,label);
 var before=JsonNode.Parse(File.ReadAllText(args[0]))!.AsArray().ToDictionary(c=>c!["_id"]!.GetValue<string>(),c=>c!);
@@ -29,12 +30,14 @@ foreach(var id in new[]{"gear_hunter_rifle","gear_hunter_rifle_spot_shot"})
 {
     InstEffectDamage Damage(JsonNode card)=>Nodes(card["tools"]![0]).Single(n=>n["type"]?.GetValue<string>()=="damage").ToJsonString().Deserialize<InstEffectDamage>()!;
     var old=Damage(before[id]);var next=Damage(after[id]);
-    Near(next.Damage!.PlayerDamage,40,"close body damage remains40");
+    Near(next.Damage!.PlayerDamage, closeRange ? 36 : 40, "close body damage");
+    Near(next.Damage.WorldDamage, old.Damage!.WorldDamage, "world damage preserved");
     Near(next.CritModifier,1.625f,"headshot multiplier preserved");
-    Near(At(next,39.99f),At(old,39.99f),"close damage retained below new boundary");
-    Check(At(next,40.01f)<At(old,40.01f),"falloff actually starts immediately after40m");
-    foreach(var (distance,expected) in new[]{(40f,40f),(50f,37f),(60f,34f),(70f,31f),(80f,28f),(90f,25f),(100f,22f)})
+    Near(At(next,39.99f), At(old,39.99f) * (closeRange ? 0.9f : 1f), "close damage follows the tuned base");
+    Check(At(next,40.01f) < (closeRange ? At(next,40f) : At(old,40.01f)), "falloff starts immediately after 40m");
+    foreach(var (distance,baseline) in new[]{(40f,40f),(50f,37f),(60f,34f),(70f,31f),(80f,28f),(90f,25f),(100f,22f)})
     {
+        float expected = baseline * (closeRange ? 0.9f : 1f);
         Near(At(next,distance),expected,"native body damage at"+distance);
         Near(At(next,distance,true),expected*1.625f,"native headshot damage at"+distance);
         Check(At(next,distance)<=At(old,distance)+.0001f,"range tuning cannot increase damage");
@@ -48,10 +51,49 @@ Check(changed.SetEquals(["gear_hunter_rifle","gear_hunter_rifle_spot_shot"]),"on
 foreach(var id in changed)
 {
     var normalized=after[id].DeepClone();
-    Nodes(normalized["tools"]![0]).Single(n=>n["type"]?.GetValue<string>()=="damage")["falloff"]!["max_damage_range"]=50;
-    normalized["description"]!["text"]=normalized["description"]!["text"]!.GetValue<string>().Replace("Max Damage Range - 40","Max Damage Range - 50");
-    normalized["reticles"]![0]!["preview_damage_range"]=50;
+    var normalizedDamage = Nodes(normalized["tools"]![0]).Single(n => n["type"]?.GetValue<string>() == "damage");
+    if (closeRange)
+    {
+        normalizedDamage["damage"]!["player_damage"] = 40;
+        normalized["description"]!["text"] = normalized["description"]!["text"]!.GetValue<string>()
+            .Replace("Damage - 36", "Damage - 40");
+        normalized["tools"]![0]!["timing"]!["pre_attack_time"] = 0.0001;
+        normalized["tools"]![1] = before[id]["tools"]![1]!.DeepClone();
+        VerifyScopedWire(before[id], after[id], id);
+    }
+    else
+    {
+        normalizedDamage["falloff"]!["max_damage_range"] = 50;
+        normalized["description"]!["text"] = normalized["description"]!["text"]!.GetValue<string>()
+            .Replace("Max Damage Range - 40", "Max Damage Range - 50");
+        normalized["reticles"]![0]!["preview_damage_range"] = 50;
+    }
     Check(JsonNode.DeepEquals(before[id],normalized),"all other weapon fields remain unchanged");
 }
 File.WriteAllLines(args[2],csv);
 Console.WriteLine("NIGEL_FALLOFF PASS "+checks+" checks; actual engine damage saved");
+
+void VerifyScopedWire(JsonNode oldCard, JsonNode nextCard, string id)
+{
+    CardGear oldGear = (CardGear)oldCard.ToJsonString().Deserialize<Card>()!;
+    CardGear nextGear = (CardGear)nextCard.ToJsonString().Deserialize<Card>()!;
+    using var wire = new MemoryStream();
+    using var writer = new BinaryWriter(wire);
+    CardGear.WriteRecord(writer, nextGear);
+    writer.Flush();
+    wire.Position = 0;
+    CardGear replicated = CardGear.ReadRecord(new BinaryReader(wire));
+    Check(wire.Position == wire.Length, id + " gear packet read completely");
+    var oldAim = (ToolAiming)oldGear.Tools![1];
+    var aimed = (ToolAiming)replicated.Tools![1];
+    var cone = aimed.ConeOfFire!;
+    Near(aimed.CameraFov, 30, id + " wider FOV survives the wire");
+    Near(aimed.MoveSpeedMod, oldAim.MoveSpeedMod, id + " ADS movement speed unchanged");
+    Near(cone.Angle, 0, id + " standing ADS spread");
+    Near(cone.Angle + cone.CrouchMod, 0, id + " crouching ADS spread");
+    Near(cone.Angle + cone.MoveMod, 0, id + " walking ADS spread");
+    Near(cone.MaxBloom, 0, id + " no grounded ADS shot bloom");
+    Near(cone.Angle + cone.JumpMod, oldAim.ConeOfFire!.Angle + oldAim.ConeOfFire!.JumpMod, id + " original airborne ADS cone");
+    Check(cone.ResetSpeed * 0.0001f > 50f && ((ToolShot)replicated.Tools[0]).Timing!.PreAttackTime == 0.001f,
+        id + " prior spread resolves before the first scoped projectile");
+}

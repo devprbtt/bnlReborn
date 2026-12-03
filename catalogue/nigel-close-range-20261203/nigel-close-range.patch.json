@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "source_sha256": "1fb2b502b56fc188fdca8dc55d13547924e36e25e480def3f6dd4eae36d783dd",
+  "cards": [
+    {
+      "id": "gear_hunter_rifle",
+      "expected_revision": "17-6d8d6f8415932550a569e7ed9d520331",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "hit_effect",
+            "damage",
+            "player_damage"
+          ],
+          "before_exists": true,
+          "before": 40,
+          "after": 36
+        },
+        {
+          "path": [
+            "description",
+            "text"
+          ],
+          "before_exists": true,
+          "before": "Long range high powered rifle. Fires a fast moving projectile. Aim for magnificent headshots.\n\n<b>Primary Fire</b>\nDamage - 40   World Damage - 40   Crit Modifier - 1.625   Attack time - 1.15\nMax Damage Range - 40   Max Range - 100\n\nMagazine - 3   Reload - 3s",
+          "after": "Long range high powered rifle. Fires a fast moving projectile. Aim for magnificent headshots.\n\n<b>Primary Fire</b>\nDamage - 36   World Damage - 40   Crit Modifier - 1.625   Attack time - 1.15\nMax Damage Range - 40   Max Range - 100\n\nMagazine - 3   Reload - 3s"
+        },
+        {
+          "path": [
+            "tools",
+            1,
+            "camera_fov"
+          ],
+          "before_exists": true,
+          "before": 20,
+          "after": 30
+        },
+        {
+          "path": [
+            "tools",
+            0,
+            "timing",
+            "pre_attack_time"
+          ],
+          "before_exists": true,
+          "before": 0.0001,
+          "after": 0.001
+        },
+        {
+          "path": [
+            "tools",
+            1,
+            "cone_of_fire",
+            "move_mod"
+          ],
+          "before_exists": true,
+          "before": 1.5,
+          "after": 0
+        },
+        {
+          "path": [
+            "tools",
+            1,
+            "cone_of_fire",
+            "reset_speed"
+          ],
+          "before_exists": true,
+          "before": 1000,
+          "after": 1000000
+        }
+      ]
+    },
+    {
+      "id": "gear_hunter_rifle_spot_shot",
+      "expected_revision": "11-068c441974f55ff6e3fa465697e14964",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "hit_effect",
+            "instant",
+            0,
+            "damage",
+            "player_damage"
+          ],
+          "before_exists": true,
+          "before": 40,
+          "after": 36
+        },
+        {
+          "path": [
+            "description",
+            "text"
+          ],
+          "before_exists": true,
+          "before": "Long range high powered rifle. Fires a fast moving projectile. Aim for magnificent headshots.\n\n<b>Primary Fire</b>\nDamage - 40   World Damage - 40   Crit Modifier - 1.625   Attack time - 1.15\nMax Damage Range - 40   Max Range - 100\n\nMagazine - 3   Reload - 3s",
+          "after": "Long range high powered rifle. Fires a fast moving projectile. Aim for magnificent headshots.\n\n<b>Primary Fire</b>\nDamage - 36   World Damage - 40   Crit Modifier - 1.625   Attack time - 1.15\nMax Damage Range - 40   Max Range - 100\n\nMagazine - 3   Reload - 3s"
+        },
+        {
+          "path": [
+            "tools",
+            1,
+            "camera_fov"
+          ],
+          "before_exists": true,
+          "before": 20,
+          "after": 30
+        },
+        {
+          "path": [
+            "tools",
+            0,
+            "timing",
+            "pre_attack_time"
+          ],
+          "before_exists": true,
+          "before": 0.0001,
+          "after": 0.001
+        },
+        {
+          "path": [
+            "tools",
+            1,
+            "cone_of_fire",
+            "angle"
+          ],
+          "before_exists": true,
+          "before": 0.5,
+          "after": 0
+        },
+        {
+          "path": [
+            "tools",
+            1,
+            "cone_of_fire",
+            "crouch_mod"
+          ],
+          "before_exists": true,
+          "before": -0.5,
+          "after": 0
+        },
+        {
+          "path": [
+            "tools",
+            1,
+            "cone_of_fire",
+            "move_mod"
+          ],
+          "before_exists": true,
+          "before": 5,
+          "after": 0
+        },
+        {
+          "path": [
+            "tools",
+            1,
+            "cone_of_fire",
+            "max_bloom"
+          ],
+          "before_exists": true,
+          "before": 10,
+          "after": 0
+        },
+        {
+          "path": [
+            "tools",
+            1,
+            "cone_of_fire",
+            "jump_mod"
+          ],
+          "before_exists": true,
+          "before": 15,
+          "after": 15.5
+        },
+        {
+          "path": [
+            "tools",
+            1,
+            "cone_of_fire",
+            "reset_speed"
+          ],
+          "before_exists": true,
+          "before": 15,
+          "after": 1000000
+        }
+      ]
+    }
+  ]
+}
