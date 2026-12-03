@@ -361,6 +361,126 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
     Check(retreatTicks == 0 && fightTicks2 > 0, $"low on health but with an enemy within 30 m it keeps fighting ({fightTicks2} fighting ticks)");
 }
 
+// 9. Trees: an enemy on top of a tree that falls once its trunk base is cut (base 101,9,69 on Paradise winter) gets
+//    the tree cut from under it; on a tree leaning on terrain (base 93,18,35) the bot does not try; a hero up a
+//    tree is a splash weapon's target first.
+{
+    var tg = new BotGrid(mb, TeamType.Team1).WithCubes(botZone.Objectives());
+    (Vector3 Feet, (int X, int Y, int Z) Support) TopOf(int bx, int bz)
+    {
+        // The highest tree block above the trunk, with two clear cells over it.
+        for (var y = mb.SizeY - 3; y > 0; y--)
+            if (!mb[bx, y, bz].IsAir && mb[bx, y + 1, bz].IsAir && mb[bx, y + 2, bz].IsAir) return (new Vector3(bx + 0.5f, y + 1, bz + 0.5f), (bx, y, bz));
+        throw new Exception("no top");
+    }
+    Vector3 Ground(float x, float z, float fromY) => new(x, tg.SurfaceAt(new Vector3(x, fromY, z), 0f, 30) ?? fromY, z);
+    var cutterUnit = units[1]; var enemyUnit = units[2];
+    var cutterBuffs = (Dictionary<BuffType, float>)typeof(Unit).GetField("_buffs", Any)!.GetValue(cutterUnit)!;
+    cutterBuffs.Remove(BuffType.Root);
+    var healthField = typeof(Unit).GetField("_health", Any)!;
+    void Full(Unit u) { u.IsDead = false; healthField.SetValue(u, u.UnitMaxHealth(u.UnitCard!.Health!.Health!.MaxHealth)); }   // earlier steps killed some
+
+    // A. The tree falls.
+    var (feetA, topA) = TopOf(101, 69);
+    var supportA = tg.TreeUnder(feetA);
+    var basesA = supportA is { } sa ? tg.TrunkBases(sa) : [];
+    Check(supportA != null && basesA.Contains((101, 9, 69)) && tg.FallsWithout(supportA.Value, basesA),
+        $"standing on the tree at {feetA}: trunk base 101,9,69 found and the tree is predicted to fall ({basesA.Count} bases)");
+    botsField.Clear();
+    var cutter = new ServerBot(1, vander, TeamType.Team1, "[BOT] Lumberjack", 51);
+    typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(cutter, 1e9f);
+    var cutLog = new List<string>(); cutter.OnEvent = e => cutLog.Add(e);
+    botsField[1] = cutter;
+    OnZone(() =>
+    {
+        foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
+        Place(cutterUnit, Ground(97.5f, 69.5f, 14f)); Full(cutterUnit);
+        Place(enemyUnit, feetA); Full(enemyUnit); return true;
+    });
+    for (var t = 0f; t < 25f && cutter.TreesFelled == 0; t += 0.05f)
+    {
+        OnZone(() => { cutter.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+    }
+    foreach (var l in cutLog.Where(l => l.Contains("tree"))) Console.WriteLine("  " + l);
+    Console.WriteLine($"tree A: cuts {cutter.TreeCuts}, trunk hits {cutter.TrunkHits}, felled {cutter.TreesFelled}, base air {tg.AirAt((101, 9, 69))}, " +
+                      $"support air {tg.AirAt(supportA!.Value)}, top air {tg.AirAt(topA)}, bot at {cutterUnit.Transform.Position}, mode {cutter.LastMode}");
+    Check(cutter.TreeCuts == 1 && cutter.TrunkHits > 0 && tg.AirAt(supportA.Value) && tg.AirAt(topA) && cutter.TreesFelled == 1,   // the stump may stay
+        $"it cuts the trunk and the tree under the enemy falls ({cutter.TrunkHits} trunk hits)");
+    for (var t = 0f; t < 2f; t += 0.05f) { OnZone(() => { cutter.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+    Check(!cutter.Cutting && !cutter.LastMode.StartsWith("cut-tree"), $"with the tree down it goes back to fighting ({cutter.LastMode})");
+
+    // B. A tree leaning on terrain: predicted to stay, so no cutting.
+    var (feetB, _) = TopOf(93, 35);
+    var supportB = tg.TreeUnder(feetB)!.Value;
+    var basesB = tg.TrunkBases(supportB);
+    Check(basesB.Contains((93, 18, 35)) && !tg.FallsWithout(supportB, basesB), "the tree at 93,18,35 is predicted to stay up (it leans on terrain)");
+    botsField.Clear();
+    var standB = tg.StandsAround((93, 18, 35)).Last();   // a real spot beside the trunk
+    var looker = new ServerBot(1, vander, TeamType.Team1, "[BOT] Looker", 53);
+    typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(looker, 1e9f);
+    botsField[1] = looker;
+    OnZone(() =>
+    {
+        foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
+        Place(cutterUnit, standB); Full(cutterUnit);
+        Place(enemyUnit, feetB); Full(enemyUnit); return true;
+    });
+    var movedB = 0f; var fromB = cutterUnit.Transform.Position;
+    for (var t = 0f; t < 8f; t += 0.05f)
+    {
+        OnZone(() => { looker.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+        movedB = MathF.Max(movedB, Vector3.Distance(fromB, cutterUnit.Transform.Position));
+    }
+    Console.WriteLine($"tree B: cuts {looker.TreeCuts}, standing {looker.TreesStanding}, shots {looker.Shots}, moved {movedB:0.0} m, mode {looker.LastMode}");
+    Check(looker.TreeCuts == 0 && looker.TrunkHits == 0 && tg.TrunkAt((93, 18, 35)) && (looker.Shots > 0 || movedB > 2f),
+        $"it leaves a tree that would not fall and looks for an angle instead ({looker.Shots} shots, moved {movedB:0.0} m)");
+
+    // C. Splash weapons first against a hero up a tree: at ~29 m Vander's ball lightning (splash) beats his zaps
+    //    against a hero in a tree, while a hero on open ground at the same distance gets the zaps.
+    var (feetC, _) = TopOf(88, 69);
+    var midC = feetC + new Vector3(0f, 1f, 0f);
+    Vector3? spot = null;
+    for (var a = 0; a < 72 && spot == null; a++)
+    {
+        var dir = new Vector3(MathF.Cos(a * MathF.PI / 36f), 0f, MathF.Sin(a * MathF.PI / 36f));
+        var p = Ground(feetC.X + dir.X * 29f, feetC.Z + dir.Z * 29f, feetC.Y + 6f);
+        if (Math.Abs(new Vector2(p.X - feetC.X, p.Z - feetC.Z).Length() - 29f) < 0.5f && tg.Visible(p + new Vector3(0f, 1.6f, 0f), midC)) spot = p;
+    }
+    Check(spot != null, $"a spot 29 m from the tree with a clear line to its top ({spot})");
+    if (spot is { } sp)
+    {
+        Vector3? lastAim = null;
+        string Weapon(Vector3 enemyFeet)
+        {
+            botsField.Clear();
+            var gunner = new ServerBot(1, vander, TeamType.Team1, "[BOT] Gunner", 57);
+            typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(gunner, 1e9f);
+            botsField[1] = gunner;
+            OnZone(() =>
+            {
+                foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
+                Place(cutterUnit, sp); Full(cutterUnit); cutterBuffs[BuffType.Root] = 1;
+                Place(enemyUnit, enemyFeet); Full(enemyUnit); return true;
+            });
+            for (var t = 0f; t < 1.5f; t += 0.05f) { OnZone(() => { gunner.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+            OnZone(() => { cutterBuffs.Remove(BuffType.Root); return true; });
+            var cur = typeof(ServerBot).GetField("_current", Any)!.GetValue(gunner);
+            lastAim = (Vector3?)cur?.GetType().GetField("AimAt")!.GetValue(cur);
+            return gunner.LastMode;
+        }
+        var onTree = Weapon(feetC);
+        Console.WriteLine($"hero hidden up a tree: {onTree}, splash aimed at {lastAim}");
+        Check(onTree.Contains("gear_magnus_ball_lightning#primary"), $"against a hero up a tree it picks the splash weapon ({onTree})");
+        Check(lastAim is { } la && Vector3.Distance(la, feetC + new Vector3(0f, 1f, 0f)) <= 3f * 0.9f,
+            $"hidden in the crown, it aims the splash at a reachable point within the blast radius ({lastAim})");
+        // The rule itself: within the zaps' range the 1.5x tree bonus is what lifts the splash weapon over them.
+        var zapRule = BotProfiles.For("gear_magnus_static_gloves", 0).First(r => r.Intent == "attack");
+        var ballRule = BotProfiles.For("gear_magnus_ball_lightning", 0).First(r => r.Intent == "attack");
+        Check(ballRule.Weight < zapRule.Weight && ballRule.Weight * 1.5f > zapRule.Weight,
+            $"zaps beat ball lightning on open ground ({zapRule.Weight} vs {ballRule.Weight}) but not against a tree camper ({ballRule.Weight * 1.5f})");
+    }
+}
+
 Console.WriteLine(failures == 0 ? $"ALL {checks} CHECKS PASSED" : $"{failures} OF {checks} CHECKS FAILED");
 Environment.Exit(failures == 0 ? 0 : 1);
 

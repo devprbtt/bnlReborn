@@ -50,6 +50,129 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         };
     }
 
+    // Trees -------------------------------------------------------------------------------------------------------
+    // Trunks are block_tree, crowns block_leaf / block_leaf_cross. A tree falls when the zone's stability pass
+    // (MapBinary.PropagateInstability) finds its blocks no longer connected through faces to the ground.
+
+    public static bool IsTrunk(BlockBinary b) => !b.IsAir && b.Card.Id == "block_tree";
+    private static bool IsTreeBlock(BlockBinary b) => !b.IsAir && b.Card.Id is "block_tree" or "block_leaf" or "block_leaf_cross";
+
+    public bool TrunkAt((int X, int Y, int Z) c) => Inside(c.X, c.Y, c.Z) && IsTrunk(map[c.X, c.Y, c.Z]);
+    public bool AirAt((int X, int Y, int Z) c) => !Inside(c.X, c.Y, c.Z) || map[c.X, c.Y, c.Z].IsAir;
+
+    private static readonly (int X, int Y, int Z)[] Faces = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+
+    // The tree block a hero stands on: in the column under its feet (up to three cells down), or under the edge it
+    // stands on (the eight cells around, one down).
+    public (int X, int Y, int Z)? TreeUnder(Vector3 feet)
+    {
+        int x = (int)MathF.Floor(feet.X), y = (int)MathF.Floor(feet.Y + 0.05f), z = (int)MathF.Floor(feet.Z);
+        for (var d = 1; d <= 3; d++)
+            if (Inside(x, y - d, z) && IsTreeBlock(map[x, y - d, z])) return (x, y - d, z);
+        for (var i = 0; i < 8; i++)
+            if (Inside(x + Dx[i], y - 1, z + Dz[i]) && IsTreeBlock(map[x + Dx[i], y - 1, z + Dz[i]])) return (x + Dx[i], y - 1, z + Dz[i]);
+        return null;
+    }
+
+    // The trunk bases of the tree holding `cell`: trunk blocks resting on a block that is not part of the tree.
+    public List<(int X, int Y, int Z)> TrunkBases((int X, int Y, int Z) cell, int limit = 2000)
+    {
+        var bases = new List<(int X, int Y, int Z)>();
+        var seen = new HashSet<(int, int, int)> { cell };
+        var queue = new Queue<(int X, int Y, int Z)>();
+        queue.Enqueue(cell);
+        while (queue.Count > 0 && seen.Count < limit)
+        {
+            var c = queue.Dequeue();
+            if (IsTrunk(map[c.X, c.Y, c.Z]) && Inside(c.X, c.Y - 1, c.Z) && !map[c.X, c.Y - 1, c.Z].IsAir && !IsTreeBlock(map[c.X, c.Y - 1, c.Z]))
+                bases.Add(c);
+            foreach (var f in Faces)
+            {
+                var n = (X: c.X + f.X, Y: c.Y + f.Y, Z: c.Z + f.Z);
+                if (!Inside(n.X, n.Y, n.Z) || !seen.Add(n) || !IsTreeBlock(map[n.X, n.Y, n.Z])) { continue; }
+                queue.Enqueue(n);
+            }
+        }
+        return bases;
+    }
+
+    // Whether `cell` loses its support once `removed` are gone: a flood through every touching non-air block that never
+    // reaches the ground layer and stays small (a tree with its snow). Leaning on terrain or a building it stays up.
+    public bool FallsWithout((int X, int Y, int Z) cell, IReadOnlyCollection<(int X, int Y, int Z)> removed, int cap = 4000)
+    {
+        var skip = new HashSet<(int, int, int)>(removed.Select(r => (r.X, r.Y, r.Z)));
+        var seen = new HashSet<(int, int, int)> { cell };
+        var queue = new Queue<(int X, int Y, int Z)>();
+        queue.Enqueue(cell);
+        while (queue.Count > 0)
+        {
+            var c = queue.Dequeue();
+            if (c.Y <= 0 || seen.Count > cap) return false;
+            foreach (var f in Faces)
+            {
+                var n = (X: c.X + f.X, Y: c.Y + f.Y, Z: c.Z + f.Z);
+                if (!Inside(n.X, n.Y, n.Z) || skip.Contains(n) || map[n.X, n.Y, n.Z].IsAir || !seen.Add(n)) continue;
+                queue.Enqueue(n);
+            }
+        }
+        return true;
+    }
+
+    // The bare trunk above a base: trunk blocks straight up from it while nothing of the tree touches them sideways.
+    // Cutting any one of them severs the crown from the base, and the base is often sunk in terrain a shot cannot
+    // reach.
+    public List<(int X, int Y, int Z)> TrunkSegment((int X, int Y, int Z) b, int max = 6)
+    {
+        var cells = new List<(int X, int Y, int Z)>();
+        for (var y = b.Y; y < b.Y + max && Inside(b.X, y, b.Z) && IsTrunk(map[b.X, y, b.Z]); y++)
+        {
+            var side = false;
+            for (var i = 0; i < 4; i++)
+                if (Inside(b.X + Dx[i], y, b.Z + Dz[i]) && IsTreeBlock(map[b.X + Dx[i], y, b.Z + Dz[i]])) side = true;
+            if (side && cells.Count > 0) break;
+            cells.Add((b.X, y, b.Z));
+        }
+        return cells;
+    }
+
+    // Whether a shot from `eye` at the block's centre stops in that block. The zone moves a hit to the first solid
+    // surface on its way (ConstrainShotHit), so a trunk behind a terrain lip takes nothing.
+    public Vector3? ShotLandsIn(Vector3 eye, (int X, int Y, int Z) c)
+    {
+        var centre = new Vector3(c.X + 0.5f, c.Y + 0.5f, c.Z + 0.5f);
+        var p = FirstBlocked(eye, centre);
+        return p is { } at && (int)MathF.Floor(at.X) == c.X && (int)MathF.Floor(at.Y) == c.Y && (int)MathF.Floor(at.Z) == c.Z ? at : null;
+    }
+
+    // Places to stand beside a trunk block: standable cells up to two away, nearest first.
+    public List<Vector3> StandsAround((int X, int Y, int Z) c)
+    {
+        var stands = new List<Vector3>();
+        for (var dx = -2; dx <= 2; dx++)
+        for (var dz = -2; dz <= 2; dz++)
+        {
+            if (dx == 0 && dz == 0) continue;
+            for (var y = c.Y - 2; y <= c.Y + 2; y++)
+                if (Standable(c.X + dx, y, c.Z + dz)) { stands.Add(new Vector3(c.X + dx + 0.5f, y, c.Z + dz + 0.5f)); break; }
+        }
+        return stands.OrderBy(s => new Vector2(s.X - c.X - 0.5f, s.Z - c.Z - 0.5f).Length()).ToList();
+    }
+
+    // Somewhere to land a splash shot so its radius reaches `centre` when `centre` itself is out of sight (a hero in
+    // a tree crown): the closest of a few points around it within 90% of the radius that a shot from `eye` can reach.
+    public Vector3? SplashPoint(Vector3 eye, Vector3 centre, float radius)
+    {
+        var r = radius * 0.6f;
+        Vector3[] offsets = [Vector3.Zero, new(0f, -1.3f, 0f), new(0f, 1.2f, 0f), new(r, 0f, 0f), new(-r, 0f, 0f), new(0f, 0f, r), new(0f, 0f, -r),
+            new(r, -1f, 0f), new(-r, -1f, 0f), new(0f, -1f, r), new(0f, -1f, -r)];
+        foreach (var o in offsets.OrderBy(o => o.Length()))
+        {
+            var p = centre + o;
+            if (o.Length() <= radius * 0.9f && Visible(eye, p)) return p;
+        }
+        return null;
+    }
+
     // Whether the zone accepts a move to this position (GameZone.ReceivedMoveRequest): it refuses the whole move when
     // the feet cell holds a block that is not passable.
     public bool MoveAccepted(Vector3 p)

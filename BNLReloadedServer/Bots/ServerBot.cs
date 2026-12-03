@@ -81,6 +81,7 @@ public sealed class ServerBot
     {
         public int Gear; public byte Tool; public BotProfileRule Rule = null!; public Unit? Target; public float Score;
         public string Label = "";
+        public Vector3? AimAt;   // a splash shot at a point beside a hidden target instead of the target itself
     }
 
     private sealed class Flight
@@ -201,6 +202,7 @@ public sealed class ServerBot
         }
         var target = _current?.Target;
         if (target != null && (target.IsDead || !target.IsActive)) { _current = null; target = null; }
+        if (UpdateTreeCut(zone, me, grid, dt)) { _lastPosition = me.Transform.Position; return; }
 
         // Back to the primary weapon once there has been nothing to fire at for a moment (a sniper after its revolver).
         if (_current != null) _lastBusy = _clock;
@@ -432,7 +434,7 @@ public sealed class ServerBot
         if (_current?.Target is { } onCube && IsObjective(onCube) && (EnemyNearby(me, enemies) || best?.Target != onCube)) _current = null;
         (_healGoal, _healRule) = best == null ? HurtAllyToReach(me, allies, defaults) : (null, null);
         if (best == null) { _current = null; return; }
-        if (_current != null && _current.Label == best.Label && _current.Target == best.Target) { _current.Score = best.Score; return; }
+        if (_current != null && _current.Label == best.Label && _current.Target == best.Target) { _current.Score = best.Score; _current.AimAt = best.AimAt; return; }
         var currentValid = _current != null && _current.Target is { IsDead: false } &&
             RangeFit(_current.Rule, Vector3.Distance(me.Transform.Position, _current.Target.Transform.Position)) > 0f;
         var followSwitch = (FollowingUp(me) && me.Gears[best.Gear].Card.Id == _followGear) ||
@@ -474,16 +476,30 @@ public sealed class ServerBot
         switch (r.Intent)
         {
             case "attack":
+            {
+                var splash = SplashRadius(tool);
                 foreach (var e in attackTargets ?? enemies)
                 {
                     if (e.PlayerId == null && !CanDamage(tool, e)) continue;   // e.g. Vander's gloves cannot hurt a cube
                     var d = Vector3.Distance(me.Transform.Position, e.Transform.Position);
                     var fit = RangeFit(r, d);
-                    if (fit <= 0f || !grid.Visible(eye, e.GetMidpoint())) continue;
-                    var score = r.Weight * fit + 0.02f / (1f + d) + (e == threat ? ThreatBonus * r.Weight : 0f);
-                    if (score > c.Score) { c.Score = score; c.Target = e; }
+                    if (fit <= 0f) continue;
+                    Vector3? aimAt = null;
+                    var indirect = 1f;
+                    if (!grid.Visible(eye, e.GetMidpoint()))
+                    {
+                        // Out of sight (a hero inside a tree crown): a splash weapon still reaches it through a point
+                        // beside it that a shot can reach.
+                        if (splash <= 0f || e.PlayerId == null || grid.SplashPoint(eye, e.GetMidpoint(), splash) is not { } p) continue;
+                        aimAt = p; indirect = 0.9f;
+                    }
+                    var score = (r.Weight * fit + 0.02f / (1f + d) + (e == threat ? ThreatBonus * r.Weight : 0f)) * indirect;
+                    // Against a hero up a tree, area weapons first.
+                    if (splash > 0f && e.PlayerId != null && grid.TreeUnder(e.Transform.Position) != null) score *= 1.5f;
+                    if (score > c.Score) { c.Score = score; c.Target = e; c.AimAt = aimAt; }
                 }
                 return c.Target != null ? c : null;
+            }
             case "heal_ally":
             {
                 if (r.NoEnemyWithin > 0f && nearestEnemy < r.NoEnemyWithin) return null;
@@ -581,7 +597,7 @@ public sealed class ServerBot
             // heal, else the nearest enemy hero, else the nearest enemy objective.
             if (Threat is { } attacker)
             {
-                goal = attacker.Transform.Position; sight = AttackReach(me); mode = "react";
+                goal = attacker.GetMidpoint(); sight = AttackReach(me); mode = "react";
             }
             else if (_healGoal is { IsDead: false } patient && _healRule != null)
             {
@@ -603,9 +619,9 @@ public sealed class ServerBot
                 var nearHero = heroes.Where(u => Vector3.Distance(pos, u.Transform.Position) <= NearbyEnemy)
                     .OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault();
                 var cube = nearHero == null ? zone.ExposedObjectives(EnemyTeam).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() : null;
-                if (nearHero != null) { goal = nearHero.Transform.Position; sight = 20f; mode = "hunt"; }
+                if (nearHero != null) { goal = nearHero.GetMidpoint(); sight = 20f; mode = "hunt"; }   // the body, as the weapon check sees it
                 else if (cube != null) { goal = CubeGoal(cube); goalRadius = CubeReach(cube); mode = "objective"; }
-                else if ((heroes.OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position
+                else if ((heroes.OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.GetMidpoint()
                           ?? zone.EnemyObjectives(Team).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position) is { } far)
                 { goal = far; sight = 20f; mode = "hunt"; }
             }
@@ -789,7 +805,7 @@ public sealed class ServerBot
             return;
         }
         var eye = Eye(me);
-        var aimPoint = IsObjective(c.Target) ? Nearest(c.Target, eye) : c.Target.GetMidpoint();
+        var aimPoint = c.AimAt ?? (IsObjective(c.Target) ? Nearest(c.Target, eye) : c.Target.GetMidpoint());
         var tool = logic.Tool;
         if (tool is ToolShot { Range: <= 0f, Bullet: ToolBulletHitscan } pulse)
         {
@@ -809,6 +825,7 @@ public sealed class ServerBot
 
         // The target as a player would see it, partly led over the flight time; then the crosshair error and the
         // gun's spread (BotAim.Fire).
+        if (c.AimAt == null)
         {
             var v = ZoneTransformHelper.ToVector3(c.Target.Transform.LocalVelocity);
             var world = Vector3.Transform(v, ZoneTransformHelper.ToQuaternion(c.Target.Transform.Rotation));
@@ -988,6 +1005,152 @@ public sealed class ServerBot
     private static Vector3 CubeGoal(Unit cube) => new(cube.GetMidpoint().X, cube.Transform.Position.Y, cube.GetMidpoint().Z);
     private static float CubeReach(Unit cube) =>
         (cube.UnitCard?.Size is { } s ? Math.Max((float)s.x, s.z) * 0.5f : 0.5f) + 1.2f;
+
+    // A weapon mode's splash radius (InstEffectSplashDamage in its hit effect), 0 without one.
+    public static float SplashRadius(Tool? tool)
+    {
+        var effect = tool switch
+        {
+            ToolShot s => s.HitEffect, ToolSpinup s => s.HitEffect, ToolThrow t => t.HitEffect, ToolMelee m => m.HitEffect, _ => null
+        };
+        return effect == null ? 0f : Splash(effect);
+        static float Splash(InstEffect e) => e switch
+        {
+            InstEffectSplashDamage s => s.Radius,
+            InstEffectBunch b => b.Instant?.Select(Splash).DefaultIfEmpty(0f).Max() ?? 0f,
+            InstEffectAllUnitsBunch b => b.Instant?.Select(Splash).DefaultIfEmpty(0f).Max() ?? 0f,
+            _ => 0f
+        };
+    }
+
+    // Trees -----------------------------------------------------------------------------------------------------
+    // An enemy hero up a tree within TreeNear: when cutting the trunk would drop the tree (BotGrid.FallsWithout) and
+    // the hero is hidden in the crown or the bot is already close to the trunk, the bot walks to the trunk and hits
+    // its base with its tool until it breaks. A tree that would not fall, or still stands once its base is gone, is
+    // remembered and the bot goes back to finding an angle (and its splash weapons).
+    public const float TreeNear = 25f, CutCloseEnough = 6f, CutTimeout = 20f;
+    private sealed class TreeCut
+    {
+        public Unit Enemy = null!; public List<(int X, int Y, int Z)> Bases = []; public (int X, int Y, int Z) Support;
+        public List<List<(int X, int Y, int Z)>> Segments = [];   // the bare trunk above each base
+        public List<Vector3> Stands = [];
+        public int StandIndex; public float StandSince;
+        public float Started, BasesGoneAt = -1f, NextHit;
+    }
+    private TreeCut? _cut;
+    private readonly HashSet<(int, int, int)> _standingTrees = [];
+    private float _nextTreeCheck;
+    public int TreeCuts, TreesFelled, TreesStanding, TrunkHits;
+    public bool Cutting => _cut != null;
+
+    private bool UpdateTreeCut(IBotZone zone, Unit me, BotGrid grid, float dt)
+    {
+        if (_cut is { } cut)
+        {
+            string? end = null;
+            if (_retreating) end = "retreating";
+            else if (cut.Enemy.IsDead || !cut.Enemy.IsActive) end = "enemy gone";
+            else if (Threat is { } shooter && shooter != cut.Enemy) end = "shot by another enemy";
+            else if (_clock - cut.Started > CutTimeout) { end = "took too long"; Remember(cut); }
+            else if (cut.Segments.All(s => s.Any(c => !grid.TrunkAt(c))))   // every trunk severed
+            {
+                if (cut.BasesGoneAt < 0f) cut.BasesGoneAt = _clock;
+                if (grid.AirAt(cut.Support)) { end = "tree felled"; TreesFelled++; }
+                else if (_clock - cut.BasesGoneAt > 1.5f) { end = "tree still standing; finding an angle"; TreesStanding++; Remember(cut); }
+            }
+            if (end != null) { OnEvent?.Invoke($"tree cut ended: {end}"); _cut = null; _path.Clear(); _wp = 0; return false; }
+            CutTrunk(zone, me, grid, dt, cut);
+            return true;
+        }
+        if (_retreating || _clock < _nextTreeCheck) return false;
+        _nextTreeCheck = _clock + 0.5f;
+        var pos = me.Transform.Position;
+        var eye = Eye(me);
+        // Busy with an enemy that is not up a tree: keep fighting it.
+        if (_current?.Target is { PlayerId: not null } fighting && grid.TreeUnder(fighting.Transform.Position) == null &&
+            Vector3.Distance(pos, fighting.Transform.Position) <= NearbyEnemy) return false;
+        foreach (var e in zone.LivingTargets(Team).Where(u => u.PlayerId != null && Vector3.Distance(pos, u.Transform.Position) <= TreeNear)
+                     .OrderBy(u => Vector3.Distance(pos, u.Transform.Position)))
+        {
+            if (grid.TreeUnder(e.Transform.Position) is not { } support) continue;
+            var bases = grid.TrunkBases(support);
+            if (bases.Count == 0 || bases.Any(b => _standingTrees.Contains(b)) || bases.Max(b => b.Y) >= e.Transform.Position.Y - 1.5f) continue;
+            var nearest = bases.Min(b => Horizontal(new Vector3(b.X + 0.5f, pos.Y, b.Z + 0.5f) - pos));
+            if (grid.Visible(eye, e.GetMidpoint()) && nearest > CutCloseEnough) continue;   // in sight from here: shoot it
+            if (!grid.FallsWithout(support, bases)) { foreach (var b in bases) _standingTrees.Add(b); TreesStanding++; continue; }
+            var segments = bases.Select(b => grid.TrunkSegment(b)).Where(s => s.Count > 0).ToList();
+            _cut = new TreeCut
+            {
+                Enemy = e, Bases = bases, Support = support, Started = _clock, Segments = segments, StandSince = _clock,
+                Stands = segments.SelectMany(s => grid.StandsAround(s[0])).OrderBy(p => Vector3.Distance(p, pos)).ToList()
+            };
+            TreeCuts++;
+            OnEvent?.Invoke($"cutting the tree under player {e.PlayerId} at {e.Transform.Position}: bases {string.Join(" ", bases.Select(b => $"{b.X},{b.Y},{b.Z}"))}");
+            CutTrunk(zone, me, grid, dt, _cut);
+            return true;
+        }
+        return false;
+    }
+
+    private void Remember(TreeCut cut) { foreach (var b in cut.Bases) _standingTrees.Add(b); }
+
+    // Hit the lowest bare-trunk block the tool can reach from here and that a shot actually lands in; when none is,
+    // walk to the next standing spot around the trunk.
+    private void CutTrunk(IBotZone zone, Unit me, BotGrid grid, float dt, TreeCut cut)
+    {
+        var eye = Eye(me);
+        var pos = me.Transform.Position;
+        byte toolIndex = 0; var reach = 0f;
+        for (byte t = 0; t < 2 && me.Gears.Count > 0; t++)
+        {
+            var r = me.Gears[0].GetTool(t)?.Tool switch { ToolMelee m => m.Range, ToolShot { Bullet: ToolBulletHitscan } s => s.Range, _ => 0f };
+            if (r > 0f) { toolIndex = t; reach = r; break; }
+        }
+        (int X, int Y, int Z)? target = null; Vector3? landing = null;
+        foreach (var segment in cut.Segments.Where(s => s.All(grid.TrunkAt)))
+        foreach (var cell in segment)
+        {
+            var centre = new Vector3(cell.X + 0.5f, cell.Y + 0.5f, cell.Z + 0.5f);
+            if (Vector3.Distance(eye, centre) > reach + 0.2f || grid.ShotLandsIn(eye, cell) is not { } at) continue;
+            target = cell; landing = at; break;
+        }
+        Vector3? goal = null; Vector3? face = null;
+        if (target is { } tc && landing is { } hitAt)
+        {
+            face = new Vector3(tc.X + 0.5f, tc.Y + 0.5f, tc.Z + 0.5f);
+            cut.StandSince = _clock;
+            if (CurrentGearIndex(me) != 0)
+            {
+                if (_clock >= _nextShot) { zone.SwitchGear(PlayerId, me.Gears[0].Key); GearSwitches++; _nextShot = _clock + Math.Max(0.2f, me.Gears[0].Card.PickupTime) + 0.1f; }
+            }
+            else if (_clock >= cut.NextHit && _clock >= _nextShot)
+            {
+                var dir = Vector3.Normalize(face.Value - eye);
+                var id = NewShotId();
+                zone.Cast(PlayerId, new CastData { ToolIndex = toolIndex, ShotPos = eye, Shots = [new ShotData { ShotId = id, TargetPos = face.Value }] });
+                // ApplyInstEffect damages the block at InsidePoint + Normal: a zero normal keeps the hit in the trunk
+                // block (an outward normal moved it into the air in front of it).
+                zone.Hit(NowMs(), id, new HitData { InsidePoint = hitAt + dir * 0.05f, OutsideShift = BlockShift.None, Normal = Vector3s.Zero, TargetId = null, Crit = false });
+                TrunkHits++;
+                var timing = me.Gears[0].GetTool(toolIndex)?.Tool switch { ToolShot s => s.Timing, ToolMelee m => m.Timing, _ => null };
+                cut.NextHit = _clock + Math.Max(0.15f, timing?.AttackTime ?? 0.4f);
+            }
+        }
+        else if (cut.Stands.Count > 0)
+        {
+            // Nothing to hit from here: the next spot around the trunk, moving on after 4 s at one.
+            if (_clock - cut.StandSince > 4f) { cut.StandIndex++; cut.StandSince = _clock; }
+            var stand = cut.Stands[cut.StandIndex % cut.Stands.Count];
+            if (Horizontal(stand - pos) > 0.5f || MathF.Abs(stand.Y - pos.Y) > 1.2f) goal = stand;
+            var low = cut.Segments.Where(s => s.All(grid.TrunkAt)).Select(s => s[Math.Min(1, s.Count - 1)]).FirstOrDefault();
+            face = new Vector3(low.X + 0.5f, low.Y + 0.5f, low.Z + 0.5f);
+        }
+        _forcedGoal = goal; _forcedFace = face; _forcedSight = 0f; _forcedMode = "cut-tree";
+        _current = null; _healGoal = null; _forced = true;
+        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+        else Steer(zone, me, grid, dt, null);
+        _forced = false;
+    }
 
     public static bool IsObjective(Unit u) => u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective;
 
