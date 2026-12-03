@@ -33,6 +33,8 @@ public interface IBotZone
     ZonePhaseType Phase { get; }
     CardMatch? Match { get; }
     IEnumerable<Unit> Objectives();                       // every living objective, both teams
+    IEnumerable<Unit> ExposedObjectives(TeamType team);   // the team's living objectives that can be damaged now
+    IEnumerable<Unit> TeamDevices(TeamType team);         // living placed devices of the team, any owner
     IEnumerable<Unit> OwnedUnits(uint playerId);          // living non-hero units the player owns (devices)
     bool UnitInCell(int x, int y, int z);
     void StartBuild(uint playerId, BuildInfo info);
@@ -67,6 +69,8 @@ public sealed class ServerBot
 
     // Counters for tests and logs.
     public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused, Reactions, Shoved, Teleports;
+    public int Climbs, Unsticks, ObjectiveShots, StationPlans;
+    private float _stuckFor, _lastUnstick = -10f;
     public bool Sprinting { get; private set; }
     public string LastMode { get; private set; } = "idle";
     // Tick failures, kept by the zone for log rate limiting.
@@ -121,6 +125,7 @@ public sealed class ServerBot
     private Vector3? _forcedGoal, _forcedFace;
     private float _forcedSight;
     private bool _forced;
+    private string _forcedMode = "build";
     private readonly BotBloom _bloom = new();
     private bool _reloading, _strafeRight;
     private List<BotGrid.Waypoint> _path = [];
@@ -172,13 +177,12 @@ public sealed class ServerBot
         if (zone.BuildAllowed)
         {
             if (_buildPhase != zone.Phase) { _buildPhase = zone.Phase; Builder.Reset(); }
-            if (!Builder.Planned) Builder.Plan(zone, me, grid, PlayerId);
-            (_forcedGoal, _forcedFace, _forcedSight) = Builder.Tick(zone, me, grid, PlayerId, _clock);
-            _current = null; _healGoal = null; _forced = true;
-            if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
-            else Steer(zone, me, grid, dt, null);
-            _forced = false;
-            _lastPosition = me.Transform.Position;
+            if (!Builder.Planned)
+            {
+                var (index, count) = IsHealer(me) ? HealerSlot(zone) : (-1, 0);
+                Builder.Plan(zone, me, grid, PlayerId, index, count);
+            }
+            DriveBuilder(zone, me, grid, dt, "build");
             return;
         }
         if (_buildPhase != null)
@@ -186,6 +190,7 @@ public sealed class ServerBot
             _buildPhase = null;
             if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
         }
+        if (MaintainStations(zone, me, grid, dt)) return;
 
         NoteThreat(me);
         if (_clock >= _nextDecision)
@@ -224,6 +229,62 @@ public sealed class ServerBot
              channel.ToolIndex != _current.Tool || channel.TargetUnit != _current.Target?.Id))
             zone.EndChannel(PlayerId);
         if (_current != null && zone.CombatAllowed && !me.IsBuff(BuffType.Disarm)) Fire(zone, me, grid);
+    }
+
+    // The builder steers: walk to the task, hold the build, place it.
+    private void DriveBuilder(IBotZone zone, Unit me, BotGrid grid, float dt, string mode)
+    {
+        (_forcedGoal, _forcedFace, _forcedSight) = Builder.Tick(zone, me, grid, PlayerId, _clock);
+        _current = null; _healGoal = null; _forced = true; _forcedMode = mode;
+        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+        else Steer(zone, me, grid, dt, null);
+        _forced = false;
+        _lastPosition = me.Transform.Position;
+    }
+
+    // A healer: any of its weapon modes heals allies (heal_ally or heal_area rules).
+    public static bool IsHealer(Unit u)
+    {
+        for (var g = 1; g < u.Gears.Count && g <= 2; g++)
+        for (byte t = 0; t < 2; t++)
+            if (BotProfiles.For(u.Gears[g].Card.Id ?? "", t).Any(r => r.Intent is "heal_ally" or "heal_area")) return true;
+        return false;
+    }
+
+    // This bot's place among its team's healer bots, which splits the station sites between them.
+    private (int Index, int Count) HealerSlot(IBotZone zone)
+    {
+        var healers = zone.LivingHeroes().Where(u => u.Team == Team && u.PlayerId is { } id && BNLReloadedServer.ServerTypes.GameZone.IsBotPlayer(id) && IsHealer(u))
+            .Select(u => u.PlayerId!.Value).Append(PlayerId).Distinct().OrderBy(id => id).ToList();
+        return (healers.IndexOf(PlayerId), healers.Count);
+    }
+
+    // Mid-match, a healer with nothing around it rebuilds the heal + ammo sets its sites are missing. An enemy nearby,
+    // or someone shooting it, ends the errand; it checks again every StationCheckEvery seconds.
+    private const float StationCheckEvery = 15f;
+    private bool _maintaining;
+    private float _nextStationCheck = 5f;
+
+    private bool MaintainStations(IBotZone zone, Unit me, BotGrid grid, float dt)
+    {
+        var quiet = Threat == null && _threat == null && !EnemyNearby(me, zone.LivingTargets(Team));
+        if (_maintaining && (!quiet || Builder.Done))
+        {
+            if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
+            OnEvent?.Invoke(Builder.Done ? "stations: done " + Builder.Summary() : "stations: interrupted by an enemy");
+            _maintaining = false; _nextStationCheck = _clock + StationCheckEvery;
+            return false;
+        }
+        if (!_maintaining)
+        {
+            if (!quiet || _clock < _nextStationCheck || !IsHealer(me)) return false;
+            _nextStationCheck = _clock + StationCheckEvery;
+            var (index, count) = HealerSlot(zone);
+            if (!Builder.PlanStations(zone, me, grid, PlayerId, index, count)) return false;
+            _maintaining = true; StationPlans++;
+        }
+        DriveBuilder(zone, me, grid, dt, "stations");
+        return true;
     }
 
     // Unit.RecentDamagers sets an attacker's assist expiry on every hit, so an expiry that moved forward since the
@@ -306,6 +367,11 @@ public sealed class ServerBot
         var enemies = zone.LivingTargets(Team).ToList();
         var allies = zone.LivingHeroes().Where(u => u.Team == Team && u.Id != me.Id).ToList();
         var eye = Eye(me);
+        // Enemy heroes nearby come first. With none within NearbyEnemy, the enemy cube that can be damaged now is a
+        // target too (shielded cubes take no damage).
+        var attackTargets = enemies;
+        if (!EnemyNearby(me, enemies))
+            attackTargets = enemies.Concat(zone.ExposedObjectives(EnemyTeam)).ToList();
         var defaults = BotProfiles.File.Defaults;
         Choice? best = null;
         for (var g = 1; g < me.Gears.Count && g <= 2; g++)
@@ -320,7 +386,7 @@ public sealed class ServerBot
                 if (!hasAmmo) continue;
                 foreach (var rule in BotProfiles.For(key, t))
                 {
-                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat);
+                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat, attackTargets, logic.Tool);
                     if (c == null) continue;
                     c.Gear = g; c.Tool = t; c.Label = key + "#" + rule.Fire + "#" + rule.Intent;
                     if (g == CurrentGearIndex(me)) c.Score *= 1.05f;
@@ -331,6 +397,9 @@ public sealed class ServerBot
                 }
             }
         }
+        if (CubeChoice(zone, me, enemies) is { } cubeHit) best = cubeHit;
+        // An enemy hero showing up nearby ends work on the cube at once.
+        if (_current?.Target is { } onCube && IsObjective(onCube) && (EnemyNearby(me, enemies) || best?.Target != onCube)) _current = null;
         (_healGoal, _healRule) = best == null ? HurtAllyToReach(me, allies, defaults) : (null, null);
         if (best == null) { _current = null; return; }
         if (_current != null && _current.Label == best.Label && _current.Target == best.Target) { _current.Score = best.Score; return; }
@@ -368,15 +437,16 @@ public sealed class ServerBot
     }
 
     private static Choice? Evaluate(BotProfileRule r, Unit me, List<Unit> enemies, List<Unit> allies, Vector3 eye, BotGrid grid,
-        BotProfileDefaults defaults, Unit? threat = null)
+        BotProfileDefaults defaults, Unit? threat = null, List<Unit>? attackTargets = null, Tool? tool = null)
     {
         var c = new Choice { Rule = r };
         var nearestEnemy = enemies.Count == 0 ? float.MaxValue : enemies.Min(e => Vector3.Distance(me.Transform.Position, e.Transform.Position));
         switch (r.Intent)
         {
             case "attack":
-                foreach (var e in enemies)
+                foreach (var e in attackTargets ?? enemies)
                 {
+                    if (e.PlayerId == null && !CanDamage(tool, e)) continue;   // e.g. Vander's gloves cannot hurt a cube
                     var d = Vector3.Distance(me.Transform.Position, e.Transform.Position);
                     var fit = RangeFit(r, d);
                     if (fit <= 0f || !grid.Visible(eye, e.GetMidpoint())) continue;
@@ -439,7 +509,18 @@ public sealed class ServerBot
         var mode = "idle";
         if (_forced)
         {
-            goal = _forcedGoal; goalRadius = 0.6f; sight = _forcedSight; mode = "build";
+            goal = _forcedGoal; goalRadius = 0.6f; sight = _forcedSight; mode = _forcedMode;
+        }
+        else if (target != null && _current != null && IsObjective(target))
+        {
+            mode = "cube";   // beside the cube with its tool: stay and hit it
+        }
+        else if (target != null && _current != null && target.PlayerId != null && _current.Rule.Intent == "attack" &&
+                 Vector3.Distance(pos, target.Transform.Position) > NearbyEnemy &&
+                 zone.ExposedObjectives(EnemyTeam).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() is { } goCube)
+        {
+            // A far enemy in sight: shoot while still heading for the cube.
+            goal = CubeGoal(goCube); goalRadius = CubeReach(goCube); mode = "objective";
         }
         else if (target != null && _current != null)
         {
@@ -479,9 +560,20 @@ public sealed class ServerBot
                 else { goal = patient.Transform.Position; sight = Math.Max(_healRule.Min + 0.5f, _healRule.Max * 0.6f); }
                 mode = "to-heal";
             }
-            var hunt = goal.HasValue ? null : zone.LivingTargets(Team).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position
-                       ?? zone.EnemyObjectives(Team).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position;
-            if (hunt.HasValue) { goal = hunt; sight = 20f; mode = "hunt"; }
+            // Hunting: an enemy hero nearby, else the enemy cube that can be damaged now (into weapon reach of it),
+            // else the nearest enemy hero anywhere, else any enemy objective.
+            if (!goal.HasValue)
+            {
+                var heroes = zone.LivingTargets(Team).ToList();
+                var nearHero = heroes.Where(u => Vector3.Distance(pos, u.Transform.Position) <= NearbyEnemy)
+                    .OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault();
+                var cube = nearHero == null ? zone.ExposedObjectives(EnemyTeam).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() : null;
+                if (nearHero != null) { goal = nearHero.Transform.Position; sight = 20f; mode = "hunt"; }
+                else if (cube != null) { goal = CubeGoal(cube); goalRadius = CubeReach(cube); mode = "objective"; }
+                else if ((heroes.OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position
+                          ?? zone.EnemyObjectives(Team).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position) is { } far)
+                { goal = far; sight = 20f; mode = "hunt"; }
+            }
         }
         LastMode = mode + (_current != null ? " " + _current.Label : "");
 
@@ -489,7 +581,7 @@ public sealed class ServerBot
         var sprintSpeed = me.PlayerUnitData?.SprintSpeed ?? 0f;
         var firing = target != null && target.Id != me.Id && _current != null;
         var reactBlind = mode == "react" && Threat is { } blindTo && !grid.Visible(Eye(me), blindTo.GetMidpoint());
-        var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" || reactBlind) && sprintSpeed > 0f;
+        var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" or "objective" or "stations" || reactBlind) && sprintSpeed > 0f;
         var speed = sprint
             ? MathF.Max(1f, sprintSpeed * MathF.Max(0f, 1f + me.GetBuff(BuffType.SprintSpeed)))
             : MathF.Max(1f, (me.PlayerUnitData?.RunSpeed ?? 3.5f) * MathF.Max(0f, 1f + me.GetBuff(BuffType.RunSpeed)));
@@ -514,7 +606,7 @@ public sealed class ServerBot
 
         // Never fire standing still: strafe across the target's line, holding the rule's distance band (a scoped
         // sniper is the exception).
-        if (firing && !rooted && mode != "scoped" && (mode == "strafe" || wish.LengthSquared() < 0.01f))
+        if (firing && !rooted && mode is not ("scoped" or "cube" or "objective") && (mode == "strafe" || wish.LengthSquared() < 0.01f))
             wish = StrafeDirection(grid, pos, target!, _current!.Rule) * speed;
         if (mode == "scoped") { wish = Vector3.Zero; Scoped++; }
 
@@ -530,6 +622,33 @@ public sealed class ServerBot
         if (targetY > y) y = Math.Min(targetY, y + JumpSpeed * dt);
         else if (targetY < y) y = Math.Max(targetY, y - FallSpeed * dt);
         next.Y = y;
+        // Never ask for a spot the zone refuses: it drops the whole move, so a bot stepping forward onto a ledge while
+        // its feet were still below the top sent the same refused move every tick and froze half way up. Rise in
+        // place first, then step over.
+        if (!grid.MoveAccepted(next))
+        {
+            var climb = new Vector3(pos.X, y, pos.Z);
+            next = grid.MoveAccepted(climb) ? climb : pos;
+            Climbs++;
+        }
+        // Watchdog: wanting to walk but not getting anywhere for a second drops the route and replans from where the
+        // bot actually is; after three seconds it also walks back to the middle of the nearest open cell.
+        if (wish.LengthSquared() > 0.25f && Horizontal(next - pos) < 0.01f * Math.Max(1f, wish.Length()))
+        {
+            _stuckFor += dt;
+            if (_stuckFor >= 1f && _clock - _lastUnstick >= 1f)
+            {
+                _lastUnstick = _clock; Unsticks++; _path.Clear(); _wp = 0; _nextPlan = 0f; _lastPlan = -10f;
+                if (_stuckFor >= 3f && grid.SettleStandable(pos, out var ux, out var uy, out var uz))
+                {
+                    var centre = new Vector3(ux + 0.5f, uy, uz + 0.5f);
+                    if (grid.MoveAccepted(centre)) next = new Vector3(Math.Clamp(centre.X, pos.X - 0.3f, pos.X + 0.3f), Math.Max(y, uy), Math.Clamp(centre.Z, pos.Z - 0.3f, pos.Z + 0.3f));
+                    if (!grid.MoveAccepted(next)) next = pos;
+                }
+                OnEvent?.Invoke($"stuck {_stuckFor:0.0} s at {pos} ({mode}); replanning");
+            }
+        }
+        else _stuckFor = 0f;
         _velocity = (next - pos) / Math.Max(dt, 0.001f);
 
         // Face the target while fighting, else the way it walks.
@@ -635,7 +754,7 @@ public sealed class ServerBot
             return;
         }
         var eye = Eye(me);
-        var aimPoint = c.Target.GetMidpoint();
+        var aimPoint = IsObjective(c.Target) ? Nearest(c.Target, eye) : c.Target.GetMidpoint();
         var tool = logic.Tool;
         if (tool is ToolShot { Range: <= 0f, Bullet: ToolBulletHitscan } pulse)
         {
@@ -787,16 +906,99 @@ public sealed class ServerBot
         return BotAim.SegmentHitsBox(a, b, u.GetMidpoint(), half, out point);
     }
 
-    // What a shot can strike: enemy heroes and practice targets, plus allied heroes (never the bot itself) for heals.
-    private IEnumerable<Unit> ShotTargets(IBotZone zone, bool allies) =>
-        allies ? zone.LivingTargets(Team).Concat(zone.LivingHeroes().Where(u => u.Team == Team && u.PlayerId != PlayerId))
-               : zone.LivingTargets(Team);
+    // What a shot can strike: enemy heroes, practice targets and objectives (a shielded cube still stops the shot),
+    // plus allied heroes (never the bot itself) for heals.
+    private IEnumerable<Unit> ShotTargets(IBotZone zone, bool allies)
+    {
+        var enemy = zone.LivingTargets(Team).Concat(zone.EnemyObjectives(Team));
+        return allies ? enemy.Concat(zone.LivingHeroes().Where(u => u.Team == Team && u.PlayerId != PlayerId)) : enemy;
+    }
 
     private void CountHit(Unit? target)
     {
         if (target == null) return;
         if (target.Team == Team) AllyHits++; else Hits++;
+        if (target.UnitCard?.Health?.Health?.HealthType == HealthType.Objective) ObjectiveShots++;
     }
+
+    // Whether a weapon mode's hit damage can apply to the unit, by the zone's targeting rule
+    // (Unit.ContainsLabelOrIsUnitType): a damage effect with no unit-type or label filter, or one listing the unit's
+    // type and labels. Projectile weapons without a tool hit effect carry their damage on the projectile: allowed.
+    public static bool CanDamage(Tool? tool, Unit target)
+    {
+        var effect = tool switch
+        {
+            ToolShot s => s.HitEffect, ToolSpinup s => s.HitEffect, ToolThrow t => t.HitEffect, ToolMelee m => m.HitEffect, _ => null
+        };
+        var objective = IsObjective(target);
+        // Cubes only take a damage effect's objective_damage: in the live catalogue that is every hero's tool (gear 0)
+        // melee and no weapon, so a weapon without a tool hit effect never counts against one.
+        return effect == null ? !objective && tool is ToolShot or ToolSpinup or ToolThrow : DamageApplies(effect, target, objective);
+    }
+
+    private static bool DamageApplies(InstEffect effect, Unit target, bool objective)
+    {
+        if (effect.Targeting is { } t && !Targets(t, target)) return false;
+        return effect switch
+        {
+            InstEffectDamage d => !objective || d.Damage?.ObjectiveDamage > 0f,
+            InstEffectBunch b => b.Instant?.Any(i => DamageApplies(i, target, objective)) == true,
+            InstEffectAllUnitsBunch b => b.Instant?.Any(i => DamageApplies(i, target, objective)) == true,
+            _ => false
+        };
+    }
+
+    // Where the bot walks for a cube: the middle of its footprint at its floor (a cube's position is its corner), to
+    // just outside the footprint, within tool reach.
+    private static Vector3 CubeGoal(Unit cube) => new(cube.GetMidpoint().X, cube.Transform.Position.Y, cube.GetMidpoint().Z);
+    private static float CubeReach(Unit cube) =>
+        (cube.UnitCard?.Size is { } s ? Math.Max((float)s.x, s.z) * 0.5f : 0.5f) + 1.2f;
+
+    public static bool IsObjective(Unit u) => u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective;
+
+    // The point of a unit's box nearest to `from` (a cube is hit on its surface, not at its centre).
+    private static Vector3 Nearest(Unit u, Vector3 from)
+    {
+        var size = u.UnitCard?.Size;
+        var half = new Vector3((size?.x ?? 1) * 0.5f, (size?.y ?? 2) * 0.5f, (size?.z ?? 1) * 0.5f);
+        return Vector3.Clamp(from, u.GetMidpoint() - half, u.GetMidpoint() + half);
+    }
+
+    // With no enemy hero nearby and the enemy's damageable cube within reach of its tool's melee, the bot hits the cube.
+    private Choice? CubeChoice(IBotZone zone, Unit me, List<Unit> enemies)
+    {
+        if (EnemyNearby(me, enemies) || me.Gears.Count == 0) return null;
+        var eye = Eye(me);
+        var cube = zone.ExposedObjectives(EnemyTeam).OrderBy(u => Vector3.Distance(eye, Nearest(u, eye))).FirstOrDefault();
+        if (cube == null) return null;
+        for (byte t = 0; t < 2; t++)
+        {
+            // The tool's mining mode: a melee swing or a short hitscan (Vander's electric shovel).
+            var tool = me.Gears[0].GetTool(t)?.Tool;
+            var range = tool switch { ToolMelee m => m.Range, ToolShot { Bullet: ToolBulletHitscan } s => s.Range, _ => 0f };
+            if (range <= 0f || !CanDamage(tool, cube)) continue;
+            if (Vector3.Distance(eye, Nearest(cube, eye)) > range + 0.5f) return null;
+            return new Choice
+            {
+                Gear = 0, Tool = t, Target = cube, Score = 10f, Label = (me.Gears[0].Card.Id ?? "tool") + "#cube",
+                Rule = new BotProfileRule { Intent = "attack", Min = 0f, Max = 999f, Best = 999f, Weight = 10f }
+            };
+        }
+        return null;
+    }
+
+    private static bool Targets(EffectTargeting t, Unit u)
+    {
+        if (u.UnitCard is not { } card) return false;
+        if (t.AffectedLabels is { Count: > 0 } labels && card.Labels?.Intersect(labels).Any() != true) return false;
+        return t.AffectedUnits is not { Count: > 0 } types || card.Data != null && types.Contains(card.Data.Type);
+    }
+
+    // Enemy heroes within NearbyEnemy keep the bot on them; beyond that it plays the objective.
+    public const float NearbyEnemy = 30f;
+    private TeamType EnemyTeam => Team == TeamType.Team1 ? TeamType.Team2 : TeamType.Team1;
+    private static bool EnemyNearby(Unit me, IEnumerable<Unit> enemies) =>
+        enemies.Any(e => Vector3.Distance(me.Transform.Position, e.Transform.Position) <= NearbyEnemy);
 
     private void ResolveRay(IBotZone zone, BotGrid grid, ulong id, Vector3 origin, Vector3 dir, float range, Unit me, bool allies)
     {

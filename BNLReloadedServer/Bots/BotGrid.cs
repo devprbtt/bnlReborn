@@ -50,6 +50,14 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         };
     }
 
+    // Whether the zone accepts a move to this position (GameZone.ReceivedMoveRequest): it refuses the whole move when
+    // the feet cell holds a block that is not passable.
+    public bool MoveAccepted(Vector3 p)
+    {
+        var c = (Vector3s)p;
+        return !map.ContainsBlock(c) || map[c.x, c.y, c.z].IsPassable;
+    }
+
     // Standing in a cell: open at feet and head, on a solid block below, on a ramp below whose top edge reaches the
     // cell, or on the ramp surface inside the cell itself (terrain is mostly slope blocks, often stacked).
     public bool Standable(int x, int y, int z) =>

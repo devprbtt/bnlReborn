@@ -41,7 +41,7 @@ public sealed class BotBuilder
     private float _taskStarted, _placeStarted, _bestReach = float.MaxValue, _holdUntil, _confirmUntil, _startResource, _nextGearSwitch;
     private ulong _shotId;
 
-    public int Blocks, Devices, Traps, Failures, Unreachable, Rejected;
+    public int Blocks, Devices, Traps, Failures, Unreachable, Rejected, StationTasks;
     public float Spent;
     public IReadOnlyList<Task> Tasks => _tasks;
     public bool Done => _planned && _index >= _tasks.Count;
@@ -97,18 +97,126 @@ public sealed class BotBuilder
 
     // Planning --------------------------------------------------------------------------------------------------
 
-    public void Plan(IBotZone zone, Unit me, BotGrid grid, uint playerId)
+    // The cubes a team defends and attacks: the one at the front of each team's line queue (the only one that can be
+    // damaged), else the nearest living one.
+    public static (Unit? Own, Unit? Enemy) FrontCubes(IBotZone zone, TeamType team, Vector3 from)
+    {
+        var enemyTeam = team == TeamType.Team1 ? TeamType.Team2 : TeamType.Team1;
+        var own = zone.ExposedObjectives(team).OrderBy(o => Vector3.Distance(from, o.Transform.Position)).FirstOrDefault()
+                  ?? zone.Objectives().Where(o => o.Team == team).OrderBy(o => Vector3.Distance(from, o.Transform.Position)).FirstOrDefault();
+        var at = own?.Transform.Position ?? from;
+        var enemy = zone.ExposedObjectives(enemyTeam).OrderBy(o => Vector3.Distance(at, o.Transform.Position)).FirstOrDefault()
+                    ?? zone.Objectives().Where(o => o.Team == enemyTeam).OrderBy(o => Vector3.Distance(at, o.Transform.Position)).FirstOrDefault();
+        return (own, enemy);
+    }
+
+    private static (Vector3 Origin, Vector3 Toward, Vector3 Right) Frame(Unit? own, Unit? enemy, Vector3 fallback)
+    {
+        var origin = own?.Transform.Position ?? fallback;
+        var toward = (enemy?.Transform.Position ?? origin + Vector3.UnitZ) - origin; toward.Y = 0;
+        toward = MathF.Abs(toward.X) > MathF.Abs(toward.Z) ? new Vector3(MathF.Sign(toward.X), 0, 0) : new Vector3(0, 0, toward.Z < 0 ? -1 : 1);
+        return (origin, toward, new Vector3(toward.Z, 0, -toward.X));
+    }
+
+    // Where a team keeps its paired heal and ammo stations: two sets beside its front cube, on its own side, and one in
+    // the middle of the map (on its own half of the line between the two front cubes). Order is fill order.
+    public static List<Vector3> StationSites(IBotZone zone, TeamType team, Vector3 from)
+    {
+        var (own, enemy) = FrontCubes(zone, team, from);
+        var (origin, toward, right) = Frame(own, enemy, from);
+        var size = own?.UnitCard?.Size;
+        var behind = (size == null ? 1f : Math.Max((float)size.Value.x, size.Value.z) * 0.5f) + 2.5f;
+        var sites = new List<Vector3> { origin - toward * behind + right * 3f };
+        if (enemy != null)
+        {
+            var mid = Vector3.Lerp(origin, enemy.Transform.Position, 0.45f);
+            sites.Add(mid);
+        }
+        sites.Add(origin - toward * behind - right * 3f);
+        return sites;
+    }
+
+    public const int StationSets = 3;            // the team keeps more than two heal + ammo sets standing
+    public const float SiteRadius = 6f;
+
+    public static bool IsHealStation(Unit u) => u.UnitCard?.Id?.Contains("heal_station") == true;
+    public static bool IsAmmoStation(Unit u) => u.UnitCard?.Id?.Contains("ammo_resupply") == true;
+
+    // Whether a heal station and an ammo station of the team both stand within SiteRadius of the site.
+    public static bool SiteHasSet(IEnumerable<Unit> teamDevices, Vector3 site)
+    {
+        bool heal = false, ammo = false;
+        foreach (var u in teamDevices)
+        {
+            if (Horizontal(u.Transform.Position - site) > SiteRadius) continue;
+            heal |= IsHealStation(u); ammo |= IsAmmoStation(u);
+        }
+        return heal && ammo;
+    }
+
+    private static (int Heal, int Ammo) StationSlots(Unit me)
+    {
+        int heal = 0, ammo = 0;
+        foreach (var (slot, data) in me.Devices.OrderBy(kv => kv.Key))
+        {
+            var device = Databases.Catalogue.GetCard<CardDevice>(data.DeviceKey);
+            if (device?.Id == null || Placed(me, device) is not CardUnit u) continue;
+            if (heal == 0 && u.Id?.Contains("heal_station") == true) heal = slot;
+            if (ammo == 0 && u.Id?.Contains("ammo_resupply") == true) ammo = slot;
+        }
+        return (heal, ammo);
+    }
+
+    // The sites this healer looks after: site i goes to healer i mod (healers on the team); a lone healer keeps all.
+    private static IEnumerable<int> MySites(int count, int healerIndex, int healers) =>
+        Enumerable.Range(0, count).Where(i => healers <= 1 || i % healers == healerIndex);
+
+    // Paired station tasks for every site of this healer that lacks a full set. Returns how many sets it planned.
+    private int AddStationTasks(IBotZone zone, Unit me, BotGrid grid, int healerIndex, int healers)
+    {
+        var (healSlot, ammoSlot) = StationSlots(me);
+        if (healSlot == 0 || ammoSlot == 0) return 0;
+        var (own, enemy) = FrontCubes(zone, me.Team, me.Transform.Position);
+        var (_, toward, right) = Frame(own, enemy, me.Transform.Position);
+        var sites = StationSites(zone, me.Team, me.Transform.Position);
+        var devices = zone.TeamDevices(me.Team).ToList();
+        var sets = 0;
+        foreach (var i in MySites(sites.Count, healerIndex, healers))
+        {
+            var site = sites[i];
+            if (SiteHasSet(devices, site)) continue;
+            var near = (int)MathF.Floor(site.Y + 0.1f);
+            var before = _tasks.Count;
+            AddGroundTask(grid, me, Kind.Support, healSlot, site - right * 0.75f, -toward, near, station: true);
+            AddGroundTask(grid, me, Kind.Support, ammoSlot, site + right * 0.75f, -toward, near, station: true);
+            if (_tasks.Count > before) sets++;
+        }
+        return sets;
+    }
+
+    // Mid-match: re-plan only the station sets this healer's sites are missing. True when there is work.
+    public bool PlanStations(IBotZone zone, Unit me, BotGrid grid, uint playerId, int healerIndex, int healers)
+    {
+        Reset();
+        _planned = true;
+        _startResource = me.Resource;
+        var sets = AddStationTasks(zone, me, grid, healerIndex, healers);
+        foreach (var u in zone.OwnedUnits(playerId)) _knownUnits.Add(u.Id);
+        if (sets > 0) LastEvent = $"stations: {sets} missing set(s), {_tasks.Count} tasks, resource {me.Resource}";
+        return _tasks.Count > 0;
+    }
+
+    // Where the bot waits once the plan is done: on its own side of its wall, facing the enemy cube.
+    public Vector3? ReadyAt { get; private set; }
+    public Vector3? ReadyFace { get; private set; }
+
+    public void Plan(IBotZone zone, Unit me, BotGrid grid, uint playerId, int healerIndex = -1, int healers = 0)
     {
         _planned = true;
         _startResource = me.Resource;
         var pos = me.Transform.Position;
-        var own = zone.Objectives().Where(o => o.Team == me.Team).OrderBy(o => Vector3.Distance(pos, o.Transform.Position)).FirstOrDefault();
-        var enemy = zone.Objectives().Where(o => o.Team != me.Team && o.Team != TeamType.Neutral)
-            .OrderBy(o => Vector3.Distance(pos, o.Transform.Position)).FirstOrDefault();
-        var origin = own?.Transform.Position ?? pos;
-        var toward = (enemy?.Transform.Position ?? origin + Vector3.UnitZ) - origin; toward.Y = 0;
-        toward = MathF.Abs(toward.X) > MathF.Abs(toward.Z) ? new Vector3(MathF.Sign(toward.X), 0, 0) : new Vector3(0, 0, toward.Z < 0 ? -1 : 1);
-        var right = new Vector3(toward.Z, 0, -toward.X);
+        var (own, enemy) = FrontCubes(zone, me.Team, pos);
+        var (origin, toward, right) = Frame(own, enemy, pos);
         var team = zone.LivingHeroes().Where(u => u.Team == me.Team).Select(u => u.Id).Append(me.Id).Distinct().OrderBy(id => id).ToList();
         var lane = (team.IndexOf(me.Id) - (team.Count - 1) * 0.5f) * (WallHalfWidth * 2 + 2);
         var near = (int)MathF.Floor(origin.Y + 0.1f);
@@ -134,6 +242,18 @@ public sealed class BotBuilder
             else if (placed is CardUnit) (device.Id.Contains("trap") ? unitTraps : support).Add(slot);
         }
 
+        // A healer builds paired heal + ammo stations at its team's station sites first; its other support devices,
+        // and everyone else's, go behind the cube.
+        var stationSets = 0;
+        if (healerIndex >= 0)
+        {
+            var (healSlot, ammoSlot) = StationSlots(me);
+            if (healSlot > 0 && ammoSlot > 0)
+            {
+                stationSets = AddStationTasks(zone, me, grid, healerIndex, healers);
+                support.Remove(healSlot); support.Remove(ammoSlot);
+            }
+        }
         float[] sides = [-2f, 2f, -4f, 4f];
         var s = 0;
         foreach (var slot in support)
@@ -157,9 +277,15 @@ public sealed class BotBuilder
         var ut = 0;
         foreach (var slot in unitTraps) AddGroundTask(grid, me, Kind.Trap, slot, wallCentre + toward * 2f + right * (ut++ * 2f - 1f), -toward, near);
 
+        // Waiting spot: two cells back from the wall on the bot's own side, on the ground.
+        var wait = wallCentre - toward * 3f;
+        ReadyAt = GroundAt(grid, (int)MathF.Floor(wait.X), (int)MathF.Floor(wait.Z), near, GroundSearch, out var wy)
+            ? new Vector3(MathF.Floor(wait.X) + 0.5f, wy, MathF.Floor(wait.Z) + 0.5f) : null;
+        ReadyFace = (ReadyAt ?? origin) + toward * 10f + Vector3.UnitY * BotGrid.EyeHeight;
+
         foreach (var u in zone.OwnedUnits(playerId)) _knownUnits.Add(u.Id);
-        LastEvent = $"plan {_tasks.Count} tasks (support {support.Count}, wall slot {wallSlot}, trap slot {trapSlot}, unit traps {unitTraps.Count}) " +
-                    $"origin {origin} toward {toward} lane {lane} resource {me.Resource}";
+        LastEvent = $"plan {_tasks.Count} tasks (support {support.Count}, station sets {stationSets}, wall slot {wallSlot}, trap slot {trapSlot}, unit traps {unitTraps.Count}) " +
+                    $"origin {origin} ({own?.UnitCard?.Id ?? "none"}) toward {toward} lane {lane} resource {me.Resource}";
     }
 
     private static Card? Placed(Unit me, CardDevice device)
@@ -169,8 +295,9 @@ public sealed class BotBuilder
         return key == null ? null : Databases.Catalogue.GetCard(key.Value);
     }
 
-    private void AddGroundTask(BotGrid grid, Unit me, Kind kind, int slot, Vector3 at, Vector3 standDir, int near)
+    private void AddGroundTask(BotGrid grid, Unit me, Kind kind, int slot, Vector3 at, Vector3 standDir, int near, bool station = false)
     {
+        if (station) StationTasks++;
         var device = Databases.Catalogue.GetCard<CardDevice>(me.Devices[slot].DeviceKey)!;
         var placed = Placed(me, device);
         if (placed == null) return;
@@ -187,7 +314,9 @@ public sealed class BotBuilder
     // One tick: returns where the bot should walk (null to stand) and the point to face.
     public (Vector3? Goal, Vector3? Face, float Sight) Tick(IBotZone zone, Unit me, BotGrid grid, uint playerId, float clock)
     {
-        if (_index >= _tasks.Count) return (null, null, 0f);
+        // Plan done: wait behind the wall facing the enemy instead of freezing wherever the last task left it.
+        if (_index >= _tasks.Count)
+            return ReadyAt is { } ready && Horizontal(ready - me.Transform.Position) > 1f ? (ready, ReadyFace, 0f) : (null, ReadyFace, 0f);
         var t = _tasks[_index];
         if (_taskStarted == 0f) _taskStarted = clock;
         var centre = new Vector3(t.X + 0.5f, t.Y, t.Z + 0.5f);

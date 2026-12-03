@@ -1,0 +1,271 @@
+// Server bots on a real map (Paradise winter) with the real catalogue: where bots froze in live custom matches.
+// args: <catalogue json copy> <map .bnlbin>
+using System.Collections.Concurrent;
+using System.Numerics;
+using System.Reflection;
+using System.Text.Json;
+using BNLReloadedServer.BaseTypes;
+using BNLReloadedServer.Bots;
+using BNLReloadedServer.Database;
+using BNLReloadedServer.ProtocolHelpers;
+using BNLReloadedServer.ServerTypes;
+using BNLReloadedServer.Servers;
+using BNLReloadedServer.Service;
+
+const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+int checks = 0, failures = 0;
+void Check(bool ok, string name) { checks++; if (!ok) failures++; Console.WriteLine((ok ? "PASS " : "FAIL ") + name); }
+
+// A working folder of its own with a minimal server config (block splash damage reads it), set before Databases
+// fixes its base folder.
+var work = Directory.CreateTempSubdirectory("bot-terrain-fixture-").FullName;
+Directory.CreateDirectory(Path.Combine(work, "Configs"));
+File.WriteAllText(Path.Combine(work, "Configs", "configs.json"),
+    """{ "master_host": "127.0.0.1", "master_public_host": "127.0.0.1", "region_name": "fixture", "region_icon": "" }""");
+Directory.SetCurrentDirectory(work);
+((ServerCatalogue)Databases.Catalogue).Replicate(File.ReadAllText(args[0]).Deserialize<List<Card>>()!);
+var custom = JsonSerializer.Deserialize<MapCustomData>(File.ReadAllBytes(args[1]).UnZip(), JsonHelper.DefaultSerializerSettings)!;
+var map = custom.Map!;
+map.Properties ??= new MapDataProps();
+var vander = Catalogue.Key("unit_hero_magnus");
+var mode = Catalogue.Key("game_mode_custom");
+
+// Devices as GameZone.AddBot gives a bot: the hero's default devices, every device group at level 1.
+var heroData = (UnitDataPlayer)Databases.Catalogue.GetCard<CardUnit>(vander)!.Data!;
+Dictionary<int, Key> Devices() => heroData.DefaultDevices!.Select((k, i) => (k, i)).ToDictionary(p => p.i + 1, p => p.k);
+Dictionary<Key, int> Levels() => heroData.DefaultDevices!.Select(k => Databases.Catalogue.GetCard<CardDevice>(k)!.GroupKey).Distinct().ToDictionary(k => k, _ => 1);
+var players = new ConcurrentDictionary<uint, PlayerLobbyState>();
+foreach (var (id, team, nick) in new[] { (1u, TeamType.Team1, "bot1"), (2u, TeamType.Team2, "bot2"), (3u, TeamType.Team2, "enemy"), (4u, TeamType.Team1, "enemy") })
+    players[id] = new PlayerLobbyState { PlayerId = id, Team = team, Hero = vander, Nickname = nick, Devices = Devices(), DeviceLevels = Levels(), Perks = [] };
+var dbPlayers = (ConcurrentDictionary<uint, PlayerData>)typeof(PlayerDatabase).GetField("_players", Any)!.GetValue(Databases.PlayerDatabase)!;
+foreach (var id in players.Keys) dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
+
+var zone = new GameZone(Stub<IServiceZone>(), Stub<IServiceZone>(), Stub<IBuffer>(), Stub<ISender>(), map,
+    Stub<IGameInitiator>(new() { ["GetGameMode"] = mode, ["get_GameInstanceId"] = "bot-terrain-fixture" }), players);
+object? Call(string name, params object?[] a) => typeof(GameZone).GetMethod(name, Any)!.Invoke(zone, a);
+T OnZone<T>(Func<T> body)
+{
+    var done = new TaskCompletionSource<T>();
+    zone.EnqueueAction(() => { try { done.SetResult(body()); } catch (Exception e) { done.SetException(e); } });
+    return done.Task.WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+}
+var mb = (MapBinary)typeof(GameZone).GetProperty("MapBinary", Any)!.GetValue(zone)!;
+var zoneData = typeof(GameZone).GetField("_zoneData", Any)!.GetValue(zone)!;
+((ZonePhase)zoneData.GetType().GetField("Phase")!.GetValue(zoneData)!).PhaseType = ZonePhaseType.Assault;
+var units = new Dictionary<uint, Unit>();
+foreach (var id in players.Keys) units[id] = OnZone(() => (Unit)Call("CreatePlayerUnit", id, new ServiceZone(new NullSender()))!);
+foreach (var u in units.Values) u.Resource = 15000f;   // a live custom game's starting resource (2026-12-03 log)
+void Place(Unit u, Vector3 p) { u.Transform = new ZoneTransform { Position = p, Rotation = new Vector3s(0, 0, 0) }; u.IsActive = true; }
+var botsField = (Dictionary<uint, ServerBot>)typeof(GameZone).GetField("_bots", Any)!.GetValue(zone)!;
+var botZone = (IBotZone)zone;
+
+string Around(Vector3 p)
+{
+    var sb = new System.Text.StringBuilder();
+    int bx = (int)MathF.Floor(p.X), by = (int)MathF.Floor(p.Y), bz = (int)MathF.Floor(p.Z);
+    for (var y = by + 2; y >= by - 1; y--)
+    {
+        sb.Append($"  y={y}:");
+        for (var z = bz + 1; z >= bz - 1; z--)
+        {
+            sb.Append("  ");
+            for (var x = bx - 1; x <= bx + 1; x++)
+            {
+                var b = mb[x, y, z];
+                sb.Append(b.IsAir ? " . " : $"{(b.Card.IsVisualSlope ? "S" : b.IsSolid ? "#" : "o")}{b.VData,2:x}".PadRight(4));
+            }
+            sb.Append('|');
+        }
+        sb.AppendLine();
+    }
+    return sb.ToString();
+}
+
+// Cases from the 2026-12-03 live log (instance 96884884): the bot's frozen position, and an enemy to hunt.
+var cases = new (string Name, uint Bot, uint Enemy, Vector3 At, Vector3 EnemyAt)[]
+{
+    ("team1 Vander, hunt, froze 2+ min", 1, 3, new(39.99743f, 14.523517f, 63.644016f), new(190.5f, 15f, 52.5f)),
+    ("team2 Vander, hunt, froze 1 min", 2, 4, new(144.01588f, 9.542504f, 49.5f), new(60.5f, 15f, 43.5f)),
+    ("team2 Vander, hunt, froze", 2, 4, new(220.3183f, 11.301272f, 65.34533f), new(60.5f, 15f, 43.5f)),
+};
+foreach (var c in cases)
+{
+    botsField.Clear();
+    var bot = new ServerBot(c.Bot, vander, players[c.Bot].Team, "[BOT] " + c.Name, 7);
+    typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(bot, 1e9f);   // hunting, as when they froze live (no station errand)
+    botsField[c.Bot] = bot;
+    OnZone(() =>
+    {
+        foreach (var u in units.Values) Place(u, new Vector3(128.5f, 40f, 48.5f));   // out of the way
+        Place(units[c.Bot], c.At); Place(units[c.Enemy], c.EnemyAt); return true;
+    });
+    var start = units[c.Bot].Transform.Position;
+    var maxAway = 0f;
+    for (var t = 0f; t < 6f; t += 0.05f)
+    {
+        OnZone(() => { bot.Tick(botZone, 0.05f); return true; });
+        Thread.Sleep(2);
+        maxAway = MathF.Max(maxAway, Vector3.Distance(start, units[c.Bot].Transform.Position));
+    }
+    var end = units[c.Bot].Transform.Position;
+    var path = (System.Collections.IList)typeof(ServerBot).GetField("_path", Any)!.GetValue(bot)!;
+    var wp = (int)typeof(ServerBot).GetField("_wp", Any)!.GetValue(bot)!;
+    Console.WriteLine($"{c.Name}: start {start} end {end} max {maxAway:0.00} m mode {bot.LastMode} path {path.Count} wp {wp}" +
+                      (wp < path.Count ? $" next {path[wp]}" : ""));
+    Console.Write(Around(start));
+    var fighting = bot.LastMode.StartsWith("strafe") && bot.Shots > 0;
+    Check(maxAway > 3f || fighting && maxAway > 1f, $"{c.Name}: walks off where it froze, or fights on the move ({maxAway:0.00} m in 6 s, {bot.LastMode}, climbs {bot.Climbs})");
+}
+
+// The cubes: only the front of each team's line queue can be damaged.
+var phaseObj = (ZonePhase)zoneData.GetType().GetField("Phase")!.GetValue(zoneData)!;
+var objectives = botZone.Objectives().ToList();
+foreach (var o in objectives.OrderBy(o => o.Team).ThenBy(o => o.Transform.Position.X))
+    Console.WriteLine($"objective {o.Team} {o.UnitCard?.Id} at {o.Transform.Position} labels [{string.Join(",", o.UnitCard?.Labels ?? [])}] " +
+                      $"exposed={botZone.ExposedObjectives(o.Team).Contains(o)} hp={o.HealthPercentage:0.00}");
+foreach (var team in new[] { TeamType.Team1, TeamType.Team2 })
+    Check(botZone.ExposedObjectives(team).Count() == 1 && objectives.Count(o => o.Team == team) > 1,
+        $"{team}: one of its {objectives.Count(o => o.Team == team)} cubes can be damaged now");
+
+// 1. The build plan centres on the damageable cube, not the cube nearest the bot (the live team 1 bots planned
+//    around <52, 21, 47>).
+var spawn1 = map.SpawnPoints!.First(p => p.Team == TeamType.Team1 && p.Label == SpawnPointLabel.Base).Position;
+var front1 = botZone.ExposedObjectives(TeamType.Team1).Single();
+var nearest1 = objectives.Where(o => o.Team == TeamType.Team1).OrderBy(o => Vector3.Distance(spawn1, o.Transform.Position)).First();
+phaseObj.PhaseType = ZonePhaseType.Build;
+botsField.Clear();
+var builder1 = new ServerBot(1, vander, TeamType.Team1, "[BOT] Builder", 9);
+botsField[1] = builder1;
+var buildLog = new List<string>();
+builder1.Builder.OnEvent = e => buildLog.Add(e);
+OnZone(() => { foreach (var u in units.Values) Place(u, new Vector3(128.5f, 40f, 48.5f)); Place(units[1], spawn1); return true; });
+OnZone(() => { builder1.Tick(botZone, 0.05f); return true; });
+var planLine = buildLog.FirstOrDefault(l => l.StartsWith("plan")) ?? "";
+Console.WriteLine(planLine);
+Check(planLine.Contains(front1.Transform.Position.ToString()), $"the plan centres on the damageable cube at {front1.Transform.Position}");
+Check(nearest1 != front1, $"... which is not the cube nearest the spawn ({nearest1.Transform.Position}), the old rule's pick");
+
+// 2. A lone healer plans three heal + ammo sets at the team's station sites, then builds them in the build phase.
+var sites1 = BotBuilder.StationSites(botZone, TeamType.Team1, spawn1);
+Check(sites1.Count == BotBuilder.StationSets && builder1.Builder.StationTasks == 2 * BotBuilder.StationSets,
+    $"a lone healer plans {BotBuilder.StationSets} sets ({builder1.Builder.StationTasks} station tasks at {sites1.Count} sites)");
+var firstStation = builder1.Builder.Tasks.Select((t, i) => (t, i)).First(p => p.t.Kind == BotBuilder.Kind.Support).i;
+var firstWall = builder1.Builder.Tasks.Select((t, i) => (t, i)).FirstOrDefault(p => p.t.Kind == BotBuilder.Kind.Wall).i;
+Check(firstStation < firstWall, "stations come before walls in the plan");
+for (var t = 0f; t < 180f && !builder1.Builder.Done; t += 0.05f) { OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+var teamDevices = botZone.TeamDevices(TeamType.Team1).ToList();
+var setsBuilt = sites1.Count(s => BotBuilder.SiteHasSet(teamDevices, s));
+foreach (var l in buildLog.Where(l => l.Contains("heal_station") || l.Contains("ammo_resupply"))) Console.WriteLine("  " + l);
+Console.WriteLine($"build phase: {builder1.Builder.Summary()}; sets standing {setsBuilt}/{sites1.Count}; mode {builder1.LastMode}");
+Check(setsBuilt >= 2, $"at least two heal + ammo sets stand after the build phase ({setsBuilt})");
+
+// 3. Plan done: it walks to its waiting spot behind the wall and stays there, facing the enemy cube.
+for (var t = 0f; t < 6f; t += 0.05f) { OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+var ready = builder1.Builder.ReadyAt;
+Check(builder1.Builder.Done && ready is { } r0 && Vector3.Distance(new Vector3(r0.X, 0, r0.Z), new Vector3(units[1].Transform.Position.X, 0, units[1].Transform.Position.Z)) < 1.2f,
+    $"with the plan done it waits at its spot {ready} (at {units[1].Transform.Position})");
+
+// 4. Mid-match a healer with nobody around rebuilds the sets that are missing until all three stand.
+phaseObj.PhaseType = ZonePhaseType.Assault;
+foreach (var u in botZone.TeamDevices(TeamType.Team1).Where(u => BotBuilder.IsHealStation(u) || BotBuilder.IsAmmoStation(u)).Take(2).ToList())
+    OnZone(() => { u.Killed(new ImpactData()); return true; });
+var beforeRebuild = sites1.Count(s => BotBuilder.SiteHasSet(botZone.TeamDevices(TeamType.Team1).ToList(), s));
+for (var t = 0f; t < 120f; t += 0.05f)
+{
+    OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+    if (sites1.Count(s => BotBuilder.SiteHasSet(botZone.TeamDevices(TeamType.Team1).ToList(), s)) == sites1.Count) break;
+}
+var afterRebuild = sites1.Count(s => BotBuilder.SiteHasSet(botZone.TeamDevices(TeamType.Team1).ToList(), s));
+Console.WriteLine($"mid-match: sets {beforeRebuild} -> {afterRebuild}, station plans {builder1.StationPlans}, {builder1.Builder.Summary()}, mode {builder1.LastMode}");
+Check(builder1.StationPlans >= 1 && afterRebuild == sites1.Count && afterRebuild > beforeRebuild,
+    $"the healer rebuilds the missing sets mid-match ({beforeRebuild} -> {afterRebuild} of {sites1.Count})");
+
+// 5. Objectives: with no enemy hero within 30 m it goes for the enemy cube that can be damaged and hits it; an enemy
+//    hero nearby takes priority over the cube.
+var front2 = botZone.ExposedObjectives(TeamType.Team2).Single();
+botsField.Clear();
+var attacker = new ServerBot(1, vander, TeamType.Team1, "[BOT] Attacker", 21);
+botsField[1] = attacker;
+var approach = front2.Transform.Position + Vector3.Normalize(front1.Transform.Position - front2.Transform.Position) * 25f;
+OnZone(() =>
+{
+    foreach (var u in units.Values) Place(u, new Vector3(128.5f, 40f, 48.5f));
+    units[3].IsActive = false; units[2].IsActive = false;
+    var g = new BotGrid(mb, TeamType.Team1);
+    var at = g.SurfaceAt(new Vector3(approach.X, 40f, approach.Z), 0f, 40) ?? front2.Transform.Position.Y;
+    Place(units[1], new Vector3(approach.X, at, approach.Z)); return true;
+});
+var cubeHp = front2.HealthPercentage;
+{
+    var tg = units[1].Gears[0];
+    for (byte ti = 0; ti < 2; ti++)
+        Console.WriteLine($"tool gear {tg.Card.Id} #{ti}: {tg.GetTool(ti)?.Tool?.GetType().Name} range {(tg.GetTool(ti)?.Tool as ToolMelee)?.Range} " +
+                          $"canDamage {ServerBot.CanDamage(tg.GetTool(ti)?.Tool, front2)}; cube size {front2.UnitCard?.Size?.x},{front2.UnitCard?.Size?.y},{front2.UnitCard?.Size?.z} mid {front2.GetMidpoint()}");
+}
+var modes = new HashSet<string>();
+for (var t = 0f; t < 40f && attacker.ObjectiveShots == 0; t += 0.05f)
+{
+    OnZone(() => { attacker.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+    modes.Add(attacker.LastMode);
+}
+for (var t = 0f; t < 5f; t += 0.05f) { OnZone(() => { attacker.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+Console.WriteLine($"objective run: modes [{string.Join(",", modes)}] shots {attacker.Shots} objective hits {attacker.ObjectiveShots} cube hp {cubeHp:0.000000} -> {front2.HealthPercentage:0.000000} (max {front2.UnitCard?.Health?.Health?.MaxHealth}) at {units[1].Transform.Position}");
+Check(modes.Contains("objective") && attacker.ObjectiveShots > 0 && front2.HealthPercentage < cubeHp,
+    $"with no enemy near, it attacks the damageable enemy cube (hits {attacker.ObjectiveShots}, hp {cubeHp:0.000000} -> {front2.HealthPercentage:0.000000})");
+var objHits = attacker.ObjectiveShots; var heroHits = attacker.Hits - attacker.ObjectiveShots;
+OnZone(() =>
+{
+    var me = units[1].Transform.Position;
+    var toCube = Vector3.Normalize(new Vector3(front2.Transform.Position.X - me.X, 0, front2.Transform.Position.Z - me.Z));
+    units[3].IsActive = true; Place(units[3], me + new Vector3(-toCube.Z, 0, toCube.X) * 8f); return true;
+});
+// While the enemy lives and stands within 30 m the bot fights it, never the cube (after it dies, back to the cube).
+int cubeWhileNear = 0, nearTicks = 0, fightTicks = 0;
+for (var t = 0f; t < 6f; t += 0.05f)
+{
+    OnZone(() => { attacker.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+    if (units[3].IsDead || !units[3].IsActive || Vector3.Distance(units[1].Transform.Position, units[3].Transform.Position) > ServerBot.NearbyEnemy) continue;
+    nearTicks++;
+    if (attacker.LastMode.Contains("#cube")) cubeWhileNear++;
+    if (attacker.LastMode.Contains("#attack")) fightTicks++;
+}
+Console.WriteLine($"enemy near: {nearTicks} ticks near, {fightTicks} fighting, {cubeWhileNear} on the cube; hero hits {attacker.Hits - attacker.ObjectiveShots - heroHits}; " +
+                  $"enemy dead {units[3].IsDead}; now {attacker.LastMode}");
+Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && attacker.Hits - attacker.ObjectiveShots > heroHits,
+    $"an enemy hero within 30 m takes priority over the cube ({fightTicks}/{nearTicks} ticks fighting, {cubeWhileNear} on the cube)");
+
+Console.WriteLine(failures == 0 ? $"ALL {checks} CHECKS PASSED" : $"{failures} OF {checks} CHECKS FAILED");
+Environment.Exit(failures == 0 ? 0 : 1);
+
+static T Stub<T>(Dictionary<string, object?>? returns = null) where T : class
+{
+    var value = DispatchProxy.Create<T, StubProxy>();
+    ((StubProxy)(object)value).Returns = returns ?? [];
+    return value;
+}
+
+public class StubProxy : DispatchProxy
+{
+    public Dictionary<string, object?> Returns = [];
+    protected override object? Invoke(MethodInfo? method, object?[]? args)
+    {
+        if (method == null) return null;
+        if (Returns.TryGetValue(method.Name, out var value)) return value;
+        var type = method.ReturnType;
+        if (type == typeof(void)) return null;
+        if (type == typeof(bool)) return method.Name is "UsesPhaseBarriers" or "AllowsTeamCommunication";
+        return type.IsValueType ? Activator.CreateInstance(type) : null;
+    }
+}
+
+public sealed class NullSender : ISender
+{
+    public uint? AssociatedPlayerId { get; set; }
+    public int SenderCount => 1;
+    public void Send(BinaryWriter writer) { }
+    public void Send(byte[] buffer) { }
+    public void SendExcept(BinaryWriter writer, List<Guid> excluded) { }
+    public void Subscribe(Guid id) { }
+    public void Unsubscribe(Guid id) { }
+    public void UnsubscribeAll() { }
+}

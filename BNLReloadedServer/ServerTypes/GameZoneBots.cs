@@ -137,7 +137,7 @@ public partial class GameZone : IBotZone
             if (!report) continue;
             var unit = ((IBotZone)this).PlayerUnit(bot.PlayerId);
             Log.Info(LogCat.Match, $"Server bot {bot.Name}: mode={bot.LastMode} shots={bot.Shots} hits={bot.Hits} moves={bot.Moves} " +
-                $"plans={bot.Plans} reactions={bot.Reactions} sprint={bot.Sprinting} shoved={bot.Shoved} teleports={bot.Teleports} switches={bot.GearSwitches} reloads={bot.Reloads} channels={bot.Channels} pulses={bot.Pulses} orbs={bot.Orbs} dashes={bot.Dashes}/{bot.DashTries} refused={bot.DashRefused} dashHits={bot.DashHits} allyHits={bot.AllyHits} health={(unit == null ? "none" : unit.HealthPercentage.ToString("0.00"))} " +
+                $"plans={bot.Plans} reactions={bot.Reactions} sprint={bot.Sprinting} shoved={bot.Shoved} teleports={bot.Teleports} climbs={bot.Climbs} unsticks={bot.Unsticks} objectiveHits={bot.ObjectiveShots} stationPlans={bot.StationPlans} switches={bot.GearSwitches} reloads={bot.Reloads} channels={bot.Channels} pulses={bot.Pulses} orbs={bot.Orbs} dashes={bot.Dashes}/{bot.DashTries} refused={bot.DashRefused} dashHits={bot.DashHits} allyHits={bot.AllyHits} health={(unit == null ? "none" : unit.HealthPercentage.ToString("0.00"))} " +
                 $"dead={unit?.IsDead} pos={unit?.Transform.Position}" +
                 (bot.Builder.Planned ? $" build[{bot.Builder.Summary()}] last: {bot.Builder.LastEvent}" : ""));
         }
@@ -187,6 +187,12 @@ public partial class GameZone : IBotZone
     CardMatch? IBotZone.Match => _zoneData.MatchCard;
     IEnumerable<Unit> IBotZone.Objectives() =>
         _units.Values.Where(u => !u.IsDead && u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective);
+    // The objective shield rule (DoesObjBuffApply): only the cube at the front of the team's line queue takes damage.
+    IEnumerable<Unit> IBotZone.ExposedObjectives(TeamType team) =>
+        _units.Values.Where(u => !u.IsDead && u.Team == team && u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective &&
+                                 !DoesObjBuffApply(team, u.UnitCard.Labels ?? []));
+    IEnumerable<Unit> IBotZone.TeamDevices(TeamType team) =>
+        _units.Values.Where(u => u.Team == team && u.OwnerPlayerId != null && u.PlayerId == null && !u.IsDead && u.ProjectileUnitData == null);
     IEnumerable<Unit> IBotZone.OwnedUnits(uint playerId) =>
         _units.Values.Where(u => u.OwnerPlayerId == playerId && u.PlayerId == null && !u.IsDead && u.ProjectileUnitData == null);
     bool IBotZone.UnitInCell(int x, int y, int z) =>
