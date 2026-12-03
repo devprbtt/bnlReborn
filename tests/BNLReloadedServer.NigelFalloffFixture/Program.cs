@@ -9,9 +9,10 @@ using BNLReloadedServer.ServerTypes;
 
 int checks=0;
 var closeRange = args.Length == 4 && args[3] == "close-range";
-var earlierFalloff = args.Length == 4 && args[3] == "falloff-30";
+var falloff25 = args.Length == 4 && args[3] == "falloff-25";
+var earlierFalloff = falloff25 || (args.Length == 4 && args[3] == "falloff-30");
 float fullDamage = earlierFalloff ? 34 : closeRange ? 36 : 40;
-float falloffStart = earlierFalloff ? 30 : 40;
+int falloffStart = falloff25 ? 25 : earlierFalloff ? 30 : 40;
 void Check(bool ok,string label){if(!ok)throw new Exception(label);checks++;}
 void Near(float value,float expected,string label)=>Check(MathF.Abs(value-expected)<.0002f,label);
 var before=JsonNode.Parse(File.ReadAllText(args[0]))!.AsArray().ToDictionary(c=>c!["_id"]!.GetValue<string>(),c=>c!);
@@ -38,7 +39,7 @@ foreach(var id in new[]{"gear_hunter_rifle","gear_hunter_rifle_spot_shot"})
     Near(next.CritModifier,1.625f,"headshot multiplier preserved");
     Near(At(next, falloffStart), fullDamage, "full damage at the falloff threshold");
     Check(At(next, falloffStart + 0.01f) < fullDamage, "falloff starts immediately after the threshold");
-    foreach (float distance in new[] { 30f, 40f, 50f, 60f, 70f, 80f, 90f, 100f })
+    foreach (float distance in new[] { 25f, 30f, 40f, 50f, 60f, 70f, 80f, 90f, 100f })
     {
         float decay = MathF.Max(0f, distance - falloffStart) / (100f - falloffStart);
         float expected = fullDamage * (1f - 0.45f * decay);
@@ -58,13 +59,16 @@ foreach(var id in changed)
     var normalizedDamage = Nodes(normalized["tools"]![0]).Single(n => n["type"]?.GetValue<string>() == "damage");
     if (earlierFalloff)
     {
-        normalizedDamage["damage"]!["player_damage"] = 36;
-        normalizedDamage["falloff"]!["max_damage_range"] = 40;
-        Check(normalized["reticles"]![0]!["preview_damage_range"]!.GetValue<int>() == 30,
+        int priorRange = falloff25 ? 30 : 40;
+        int priorDamage = falloff25 ? 34 : 36;
+        normalizedDamage["damage"]!["player_damage"] = priorDamage;
+        normalizedDamage["falloff"]!["max_damage_range"] = priorRange;
+        Check(normalized["reticles"]![0]!["preview_damage_range"]!.GetValue<int>() == falloffStart,
             "reticle reflects the new full-damage range");
-        normalized["reticles"]![0]!["preview_damage_range"] = 40;
+        normalized["reticles"]![0]!["preview_damage_range"] = priorRange;
         normalized["description"]!["text"] = normalized["description"]!["text"]!.GetValue<string>()
-            .Replace("Damage - 34", "Damage - 36").Replace("Max Damage Range - 30", "Max Damage Range - 40");
+            .Replace("Damage - 34", $"Damage - {priorDamage}")
+            .Replace($"Max Damage Range - {falloffStart}", $"Max Damage Range - {priorRange}");
         VerifyScopedWire(before[id], after[id], id);
     }
     else if (closeRange)
