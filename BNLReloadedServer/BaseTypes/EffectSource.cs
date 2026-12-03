@@ -18,7 +18,8 @@ public record UnitSource(Unit Unit) : EffectSource
 
     public override int GetHashCode() => Unit.GetHashCode();
 
-    public virtual bool Equals(UnitSource? other) => Unit.Equals(other?.Unit);
+    public virtual bool Equals(UnitSource? other) =>
+        other is not null && EqualityContract == other.EqualityContract && Unit.Equals(other.Unit);
 }
 
 public record BlockSource(Vector3s Position, Block Block) : EffectSource
@@ -33,6 +34,15 @@ public record BlockSource(Vector3s Position, Block Block) : EffectSource
     public override int GetHashCode() => Position.GetHashCode();
 
     public virtual bool Equals(BlockSource? other) => Position.Equals(other?.Position);
+}
+
+// A channel and an ability cast from the same hero can grant the same effect independently.
+public sealed record ChannelEffectSource(Unit Unit) : UnitSource(Unit)
+{
+    public ChannelEffectSource(Unit unit, ImpactData impact) : this(unit)
+    {
+        Impact = impact;
+    }
 }
 
 public record TriggerSource(Unit Unit) : UnitSource(Unit)

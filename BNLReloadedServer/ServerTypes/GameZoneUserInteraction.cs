@@ -516,6 +516,7 @@ public partial class GameZone
                 return;
             }
 
+            if (player.CurrentChannelData != null) ReceivedEndChannelRequest(playerId);
             MarkClassPerkCombat(player);
             player.CurrentChannelData = channelData;
             player.TicksPerChannel = GetChannelIntervalTicks(channel.Interval, SecondsPerTick);
@@ -544,7 +545,7 @@ public partial class GameZone
                 _units.TryGetValue(channelData.TargetUnit.Value, out var unit))
             {
                 var impactData = player.CreateImpactData(insidePoint: channelData.HitPos, sourceKey: player.CurrentGear.Key);
-                unit.AddEffects(channel.ConstantEffects.Select(k => new ConstEffectInfo(k)), player.Team, player.GetSelfSource(impactData));
+                unit.AddEffects(channel.ConstantEffects.Select(k => new ConstEffectInfo(k)), player.Team, new ChannelEffectSource(player, impactData));
             }
         }
         else
@@ -569,7 +570,7 @@ public partial class GameZone
                 _units.TryGetValue(channelData.TargetUnit.Value, out var unit))
             {
                 unit.RemoveEffects(channel.ConstantEffects.Select(k => new ConstEffectInfo(k, null)),
-                    player.Team, player.GetSelfSource());
+                    player.Team, new ChannelEffectSource(player));
             }
         }
 
@@ -1381,7 +1382,7 @@ public partial class GameZone
     // target has no connection, so one living opponent drives the turret for it.
     private bool CanDriveTurretAt(Unit player, Unit turret, Unit target) =>
         player.Id == target.Id ||
-        (target.IsHeroPracticeTarget && AreOpponents(target, turret) &&
+        (target.IsCombatPracticeTarget && AreOpponents(target, turret) &&
          _playerUnits.Values.Where(u => u.IsActive && !u.IsDead && AreOpponents(target, u))
              .MinBy(u => u.Id) == player);
 
@@ -1393,7 +1394,7 @@ public partial class GameZone
             (targetId != 0U && (!_units.TryGetValue(targetId, out var target) || target.IsDead ||
                                 (turret.Controlled && !CanDriveTurretAt(player, turret, target)))) ||
             (targetId == 0U && turret.Controlled && turret.TurretTargetId is { } currentId &&
-             _units.GetValueOrDefault(currentId) is { IsHeroPracticeTarget: true } current &&
+             _units.GetValueOrDefault(currentId) is { IsCombatPracticeTarget: true } current &&
              !CanDriveTurretAt(player, turret, current)))
         {
             return;

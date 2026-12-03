@@ -163,10 +163,11 @@ public partial class GameZone
         else if (killer != null && opponent && target.Team != TeamType.Neutral && IsScoreDevice(target.UnitCard) && !ExcludedDestroyScore(target.UnitCard?.Id))
             AwardAction(killer, "Device destroyed", Math.Max(1, target.UnitCard?.BaseCost ?? 0), position, target.Id);
     }
+    private Dictionary<uint, Dictionary<ScoreType, float>>? _resultStatCounters;
     private string ScoreSnapshot()
     {
         foreach (var id in _zoneData.PlayerStats.Keys) ActionScores.Ensure(id);
-        return ActionScores.Snapshot(true);
+        return ActionScores.Snapshot(true, matchStats: _resultStatCounters);
     }
     private void PublishActionScores()
     {

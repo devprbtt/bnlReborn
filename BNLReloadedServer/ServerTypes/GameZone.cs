@@ -1857,9 +1857,15 @@ public partial class GameZone : Updater
         // A repeated callback must never award rewards, append history, or add stats again.
         if (Interlocked.CompareExchange(ref _matchResultsFinalized, 1, 0) != 0) return;
 
-        _unbufferedZone.SendUpdateZone(new ZoneUpdate { ActionScoresJson = ActionScores.Snapshot(false, includeBreakdown: true) });
+        _resultStatCounters = _playerUnits.Values.Where(p => !p.AdminSpectatorEntity && p.PlayerId.HasValue && p.Stats != null)
+            .ToDictionary(p => p.PlayerId!.Value, p => new Dictionary<ScoreType, float>(p.Stats!));
+        _unbufferedZone.SendUpdateZone(new ZoneUpdate
+        {
+            ActionScoresJson = ActionScores.Snapshot(false, includeBreakdown: true, matchStats: _resultStatCounters)
+        });
         _actionScores!.Published();
         _unbufferedZone.SendEndMatch(winner);
+
         var matchStats = new List<EndMatchPlayerData>();
         var gameEnd = _ratingEndedAt ?? DateTimeOffset.Now;
         var gameLength = _attackStartTime.HasValue ? gameEnd - _attackStartTime.Value : TimeSpan.Zero;
@@ -2638,7 +2644,7 @@ public partial class GameZone : Updater
 
                     case UnitDataLandmine when !isDisabled && unit.LandmineEffect is not null:
                         var nearbyUnits = _unitOctree.GetColliding(unit.LandmineEffect.Shape);
-                        if (nearbyUnits.Any(u => !u.IsDead && (u.PlayerId != null || u.IsHeroPracticeTarget) && AreOpponents(u, unit)))
+                        if (nearbyUnits.Any(u => !u.IsDead && (u.PlayerId != null || u.IsCombatPracticeTarget) && AreOpponents(u, unit)))
                         {
                             unit.Killed(unit.CreateBlankImpactData());
                         }

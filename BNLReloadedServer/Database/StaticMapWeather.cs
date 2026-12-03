@@ -17,6 +17,14 @@ public static class StaticMapWeather
         }
     }
 
+    internal static void ApplyDecemberRotation(MapData map, GameRankingType? ranking, DateTimeOffset now)
+    {
+        if (now.UtcDateTime.Month != 12 || ranking is not (GameRankingType.Friendly or GameRankingType.Ranked))
+            return;
+        map.Properties ??= new MapDataProps();
+        map.Properties.Render = Preset + "_winter";
+    }
+
     public static MapData? Apply(MapData? map)
     {
         if(map is null)return null;

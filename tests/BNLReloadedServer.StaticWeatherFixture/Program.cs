@@ -26,4 +26,16 @@ Check(StaticMapWeather.Apply((MapData?)null)==null,"missing map remains missing"
 var empty=new MapData();StaticMapWeather.Apply(empty);Check(empty.Properties?.Render=="DaytimeCold","maps without properties get fixed preset");
 var legacy=new CardMap{Id=ParadiseWeatherRegistration.MapId,DynamicWeather=true};StaticMapWeather.Apply(legacy);
 Check(legacy.Name?.Text=="Paradise"&&!legacy.Description!.Text!.Contains("night"),"legacy map no longer advertises dynamic weather");
+var applyRotation = typeof(StaticMapWeather).GetMethod("ApplyDecemberRotation",
+    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+foreach (var ranking in Enum.GetValues<GameRankingType>())
+foreach (int month in new[] { 1, 11, 12 })
+{
+    var map = new MapData { Properties = new MapDataProps { Render = "DaytimeCold", Plane = "WaterPlane", PlanePosition = 42 } };
+    applyRotation.Invoke(null, [map, ranking, new DateTimeOffset(2026, month, 2, 0, 0, 0, TimeSpan.Zero)]);
+    string expected = month == 12 && ranking is GameRankingType.Friendly or GameRankingType.Ranked
+        ? "DaytimeCold_winter" : "DaytimeCold";
+    Check(map.Properties.Render == expected && map.Properties.Plane == "WaterPlane" && map.Properties.PlanePosition == 42,
+        "only December Casual and Ranked use the seasonal render, with map properties preserved");
+}
 Console.WriteLine($"STATIC_WEATHER_FIXTURE_OK checks={checks}");

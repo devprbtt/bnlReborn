@@ -29,13 +29,24 @@ public partial class GameZone
         foreach (var playerId in assistPlayerIds.Distinct())
         {
             if (!topDamagerIds.Contains(playerId) ||
-                GetPlayerFromPlayerId(playerId) is not { IsDead: false } assister ||
+                GetPlayerFromPlayerId(playerId) is not { } assister ||
                 assister.ActiveClassPerk != ClassPerkCatalogue.Skill2Id)
                 continue;
-            var assistImpact = assister.CreateImpactData();
-            foreach (var effect in assister.ActiveEffects.GetEffectsOfType<ConstEffectOnKill>().Select(kil => kil.Effect).OfType<InstEffect>())
-                ApplyInstEffect(assister.GetSelfSource(assistImpact), [assister], effect, assistImpact);
+            ApplyOnKillEffects(assister);
         }
+    }
+
+    private void ApplyOnKillEffects(Unit player)
+    {
+        if (player.IsDead)
+        {
+            player.ApplyPosthumousRapidReset();
+            return;
+        }
+
+        var impact = player.CreateImpactData();
+        foreach (var effect in player.ActiveEffects.GetEffectsOfType<ConstEffectOnKill>().Select(kill => kill.Effect).OfType<InstEffect>())
+            ApplyInstEffect(player.GetSelfSource(impact), [player], effect, impact);
     }
 
     /// <summary>

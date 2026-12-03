@@ -58,6 +58,21 @@ foreach(var wider in new[]{false,true})
             for(int i=0;i<3;i++)foreach(var u in units.Append(turret))u.ApplyBuffEffects(.2f);
             Check(ally.GetBuff(BuffType.BuildSpeed)==1 && tony.GetBuff(BuffType.BuildSpeed)==1,"native full build-speed bonus applied");
             Check(turret.GetBuff(BuffType.PlayerDamage)==.5f,"original turret damage bonus preserved as timed snapshot");
+            var caulk = new Key("gear_engineer_caulk_gun");
+            tony.UpdateData(new UnitUpdate { CurrentGear = caulk });
+            for (byte tool = 0; tool < 2; tool++)
+            {
+                zone.ReceivedCreateChannelRequest(42, 1, new ChannelData
+                {
+                    ToolIndex = tool, TargetUnit = turret.Id, HitPos = turret.GetMidpoint()
+                }, service);
+                Check(tony.CurrentChannelData != null, "Caulk begins channeling on the F-buffed turret");
+                turret.ApplyBuffEffects(.2f);
+                Check(turret.GetBuff(BuffType.PlayerDamage) == .5f, "Caulk and F share the existing damage bonus");
+                zone.ReceivedEndChannelRequest(1);
+                turret.ApplyBuffEffects(.2f);
+                Check(turret.GetBuff(BuffType.PlayerDamage) == .5f, "ending Caulk leaves the F damage bonus");
+            }
             Check(tony.AuraEffects.Keys.All(a=>!a.ConstantEffects!.Any(k=>k==new Key("effect_hero_engineer_bfs_build"))),"cast does not leave a build aura on Tony");
             var end=ally.ActiveEffects.Single(e=>e.Key==new Key(Unit.TonyBuildCastEffectId)).ExpirationTime!.Value;
             Place(ally,origin+new Vector3(radius+8,0,0));Place(late,origin+new Vector3(1,0,0));Place(turret,origin+new Vector3(radius+8,0,2));

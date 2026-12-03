@@ -31,6 +31,15 @@ foreach(string? json in new string?[]{null,ledger.Snapshot(false)})
  var received=ZoneUpdate.ReadRecord(new BinaryReader(stream));Check(received.ActionScoresJson==json && received.WeatherStartTime==123 && stream.Position==stream.Length,"score snapshot wire roundtrip "+(json==null?"absent":"present"));
 }
 
+using (var doc = JsonDocument.Parse(ledger.Snapshot(false, includeBreakdown: true,
+    matchStats: new Dictionary<uint, Dictionary<ScoreType, float>> { [1] = new() { [ScoreType.DamageBase] = 13.5f } })))
+{
+    var stat = doc.RootElement.GetProperty("stats")[0];
+    Check(stat.GetProperty("player").GetUInt32() == 1 &&
+        stat.GetProperty("counters")[0].GetProperty("key").GetString() == "DamageBase" &&
+        stat.GetProperty("counters")[0].GetProperty("value").GetSingle() == 13.5f,
+        "final score snapshot includes attributed raw counters with fractional precision");
+}
 ledger.Published();
 using(var doc=JsonDocument.Parse(ledger.Snapshot(false)))Check(doc.RootElement.GetProperty("awards").GetArrayLength()==0 && ledger.Total(3)==20000,"published awards clear without losing totals");
 var trackerType=typeof(GameZone).Assembly.GetType("BNLReloadedServer.ServerTypes.MatchParticipationTracker")!;
