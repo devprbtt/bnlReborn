@@ -630,6 +630,7 @@ public partial class GameInstance : IGameInstance
         var zone = new GameZone(new ServiceZone(bufferedSender), new ServiceZone(_zoneSender), bufferedSender, _zoneSender,
             MapData, GameInitiator, _zonePlayerInfo, mapKey);
         zone.AssistLeadSender = AssistLeadConnection;
+        zone.BuildPreviewSender = BroadcastBuildPreview;
         zone.SpectatorResultSender = SendSpectatorResults;
         zone.AdminBeamSender = (admin,phase,time,origin,end,charge) =>
         {

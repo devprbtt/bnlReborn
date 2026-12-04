@@ -38,7 +38,8 @@ public sealed class BotBuilder
     private int _index, _attempt;
     private bool _planned;
     private Stage _stage;
-    private float _taskStarted, _placeStarted, _bestReach = float.MaxValue, _holdUntil, _confirmUntil, _startResource, _nextGearSwitch;
+    private float _taskStarted, _placeStarted, _bestReach = float.MaxValue, _holdUntil, _fireAt, _confirmUntil, _startResource, _nextGearSwitch;
+    private bool _fired;
     private ulong _shotId;
 
     public int Blocks, Devices, Traps, Failures, Unreachable, Rejected, StationTasks;
@@ -415,14 +416,19 @@ public sealed class BotBuilder
                 info.ShowGhost = time > 0f;
                 zone.StartBuild(playerId, info);
                 if (me.CurrentBuildInfo == null) { Rejected++; Retry(zone, playerId, t, "start refused", clock); return (null, aim, 0f); }
-                _holdUntil = clock + time + (tool.Timing?.PreAttackTime ?? 0f);
+                // As ToolLogicBuild: hold for the build time (others see the ghost fill), then the tool fires (its
+                // animation, a ZoneEventToolFire) and the device is placed after the tool's pre-attack time.
+                _fireAt = clock + time;
+                _holdUntil = _fireAt + (tool.Timing?.PreAttackTime ?? 0f);
+                _fired = false;
                 _stage = Stage.Holding;
                 return (null, aim, 0f);
             }
             case Stage.Holding:
             {
-                if (clock < _holdUntil) return (null, aim, 0f);
                 if (me.CurrentBuildInfo == null) { Retry(zone, playerId, t, "build cancelled", clock); return (null, aim, 0f); }
+                if (!_fired && clock >= _fireAt) { zone.ToolFire(playerId, (byte)toolIndex); _fired = true; }
+                if (clock < _holdUntil) return (null, aim, 0f);
                 _shotId = BotShotIds.Next();
                 var face = new Vector3(t.X + 0.5f, t.Y, t.Z + 0.5f);
                 zone.Cast(playerId, new CastData { ToolIndex = (byte)toolIndex, ShotPos = eye, Shots = [new ShotData { ShotId = _shotId, TargetPos = face }] });

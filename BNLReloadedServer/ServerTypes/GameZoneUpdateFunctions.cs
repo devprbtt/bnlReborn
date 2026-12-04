@@ -2206,6 +2206,7 @@ public partial class GameZone
 
     private void OnDetached(Unit unit)
     {
+        var attachedTo = unit.AttachedTo;
         unit.AttachedTo = null;
         if (unit.UnitCard?.BlockBinding == UnitBlockBindingType.Destroy)
         {
@@ -2215,6 +2216,7 @@ public partial class GameZone
         else
         {
             MovementActive(unit);
+            StartBotDeviceFall(unit, attachedTo);   // no client simulates a bot's device falling
         }
     }
 

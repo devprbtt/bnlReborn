@@ -37,6 +37,10 @@ Dictionary<Key, int> Levels() => heroData.DefaultDevices!.Select(k => Databases.
 var players = new ConcurrentDictionary<uint, PlayerLobbyState>();
 foreach (var (id, team, nick) in new[] { (1u, TeamType.Team1, "bot1"), (2u, TeamType.Team2, "bot2"), (3u, TeamType.Team2, "enemy"), (4u, TeamType.Team1, "enemy") })
     players[id] = new PlayerLobbyState { PlayerId = id, Team = team, Hero = vander, Nickname = nick, Devices = Devices(), DeviceLevels = Levels(), Perks = [] };
+var boxer = Catalogue.Key("unit_hero_boxer");   // Sweeney, whose unit is made for section 11 only
+// Zone events broadcast to clients (the zone's channel is a stub): tool fires and device landings.
+var broadcast = new List<ZoneEvent>();
+StubProxy.Seen = (name, a) => { if (name == "SendBroadcastZoneEvent" && a is [ZoneEvent e]) lock (broadcast) broadcast.Add(e); };
 var dbPlayers = (ConcurrentDictionary<uint, PlayerData>)typeof(PlayerDatabase).GetField("_players", Any)!.GetValue(Databases.PlayerDatabase)!;
 foreach (var id in players.Keys) dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
 
@@ -152,7 +156,29 @@ Check(sites1.Count == BotBuilder.StationSets && builder1.Builder.StationTasks ==
 var firstStation = builder1.Builder.Tasks.Select((t, i) => (t, i)).First(p => p.t.Kind == BotBuilder.Kind.Support).i;
 var firstWall = builder1.Builder.Tasks.Select((t, i) => (t, i)).FirstOrDefault(p => p.t.Kind == BotBuilder.Kind.Wall).i;
 Check(firstStation < firstWall, "stations come before walls in the plan");
-for (var t = 0f; t < 180f && !builder1.Builder.Done; t += 0.05f) { OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+// Every start is broadcast with the ghost preview, as GameInstance.BuildRequest does for a client; a device appears
+// only once its build time has run since its preview, and the build tool fires (ZoneEventToolFire) for each one.
+var simT = 0f;
+var previews = new List<(float T, Key Device)>();
+var placements = new List<(float Waited, float BuildTime, string Device)>();
+zone.BuildPreviewSender = (_, _, initial, info) => { if (initial) previews.Add((simT, info.DeviceKey)); };
+var toolFiresBefore = broadcast.Count(e => e is ZoneEventToolFire);
+for (var lastDevices = builder1.Builder.Devices; simT < 180f && !builder1.Builder.Done; simT += 0.05f)
+{
+    OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+    if (builder1.Builder.Devices == lastDevices || previews.Count == 0) continue;
+    lastDevices = builder1.Builder.Devices;
+    var (startedAt, deviceKey) = previews[^1];
+    var deviceCard = Databases.Catalogue.GetCard<CardDevice>(deviceKey)!;
+    var placedCard = Databases.Catalogue.GetCard<CardUnit>(deviceCard.DeviceKeyAtLevel(1)!.Value);
+    placements.Add((simT + 0.05f - startedAt, placedCard?.BuildTime ?? 0f, placedCard?.Id ?? "?"));
+}
+var toolFires = broadcast.Count(e => e is ZoneEventToolFire) - toolFiresBefore;
+Console.WriteLine($"build previews {previews.Count}, tool fires {toolFires}, devices: " +
+                  string.Join(", ", placements.Select(p => $"{p.Device} {p.Waited:0.00}/{p.BuildTime:0.00} s")));
+Check(previews.Count >= placements.Count && placements.Count >= 2 && placements.All(p => p.Waited >= p.BuildTime - 0.01f),
+    $"others see each device's ghost from the start, and it appears only after its build time ({placements.Count} devices)");
+Check(toolFires >= placements.Count, $"the build tool fires for every device placed ({toolFires} fires, {placements.Count} devices)");
 var teamDevices = botZone.TeamDevices(TeamType.Team1).ToList();
 var setsBuilt = sites1.Count(s => BotBuilder.SiteHasSet(teamDevices, s));
 foreach (var l in buildLog.Where(l => l.Contains("heal_station") || l.Contains("ammo_resupply"))) Console.WriteLine("  " + l);
@@ -585,6 +611,113 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
         Check(climbed.Escaped && climbed.Bot.StairCrates >= 1 && climbed.Bot.Digs == 0,
             $"in the metal ring it places a crate and climbs out ({climbed.Bot.StairCrates} crates, {climbed.Bot.Digs} digs)");
     }
+
+    // 11. Gravity for a bot's devices: with the block under it dug away, a bot-owned heal station drops onto the block
+    //     below (no client simulates it), lands once (UnitCommonLand) and then stays put; a player's device is left to
+    //     its owner's client as before.
+    {
+        var stations = botZone.TeamDevices(TeamType.Team1).Where(u => BotBuilder.IsHealStation(u) || BotBuilder.IsAmmoStation(u))
+            .Where(u => u.AttachedTo is { } a && mb[a.x, a.y - 1, a.z].IsSolid && mb[a.x, a.y - 2, a.z].IsSolid).Take(2).ToList();
+        Check(stations.Count == 2, $"two built stations stand on solid ground ({stations.Count})");
+        if (stations.Count == 2)
+        {
+            var botOwned = stations[0]; var playerOwned = stations[1];
+            botOwned.OwnerPlayerId = GameZone.FirstBotPlayerId + 99;   // as a server bot built it
+            var fromY = botOwned.Transform.Position.Y; var playerY = playerOwned.Transform.Position.Y;
+            var under = botOwned.AttachedTo!.Value; var underPlayer = playerOwned.AttachedTo!.Value;
+            var landsBefore = broadcast.Count(e => e is ZoneEventUnitCommonLand l && l.UnitId == botOwned.Id);
+            OnZone(() =>
+            {
+                var wipe = new DamageData(0, 0, 0, 0, 0, 1e6f, 0, 0, false, false, true, true);
+                mb.DamageBlock(under, wipe, null, true); mb.DamageBlock(underPlayer, wipe, null, true);
+                return true;
+            });
+            var falling = OnZone(() => (int)typeof(GameZone).GetProperty("BotFallingCount", Any)!.GetValue(zone)!);
+            for (var t = 0f; t < 3f; t += 0.05f) { OnZone(() => { Call("StepBotDeviceFalls", 0.05f); return true; }); Thread.Sleep(2); }
+            var landed = botOwned.Transform.Position;
+            var restsOn = new Vector3s((int)MathF.Floor(landed.X), (int)MathF.Floor(landed.Y - 0.6f), (int)MathF.Floor(landed.Z));
+            var lands = broadcast.Count(e => e is ZoneEventUnitCommonLand l && l.UnitId == botOwned.Id) - landsBefore;
+            Console.WriteLine($"device fall: dug {under}, station {fromY:0.00} -> {landed.Y:0.00}, rests on {restsOn} " +
+                              $"({(mb.ContainsBlock(restsOn) ? mb[restsOn].Card.Id : "outside")}), lands {lands}, dead {botOwned.IsDead}; player's {playerY:0.00} -> {playerOwned.Transform.Position.Y:0.00}");
+            Check(falling == 1 && !botOwned.IsDead && MathF.Abs(fromY - 1f - landed.Y) < 0.01f && mb[restsOn].IsSolid && lands == 1,
+                $"the bot's station drops one block onto solid ground and lands once ({fromY:0.00} -> {landed.Y:0.00})");
+            Check(playerOwned.Transform.Position.Y == playerY, "a player's device still falls on its owner's client, not the server");
+        }
+    }
+
+    // 12. Sweeney (boxer) combo: the graviton pull, then graviton punches while the enemy is close (no switch to the
+    //     blitz stance); when the enemy gets away, a reload and another pull.
+    {
+        // The work tests' patch, with the metal ring cleared.
+        var boxerPatch = patchA;
+        if (boxerPatch is { } cp)
+            OnZone(() =>
+            {
+                // Metal takes no damage: remove the ring's blocks outright.
+                for (var dx = -3; dx <= 3; dx++) for (var dz = -3; dz <= 3; dz++) for (var h = 0; h < 4; h++)
+                    if (!mb[cp.X + dx, cp.Y + h, cp.Z + dz].IsAir) mb.RemoveBlock(new Vector3s(cp.X + dx, cp.Y + h, cp.Z + dz));
+                return true;
+            });
+        Check(boxerPatch is { } cleared && Enumerable.Range(-2, 5).All(d => mb[cleared.X + d, cleared.Y, cleared.Z + 2].IsAir && mb[cleared.X + 2, cleared.Y + 1, cleared.Z + d].IsAir),
+            $"the patch is clear again for the boxer ({boxerPatch})");
+        if (boxerPatch is { } bp)
+        {
+            players[5] = new PlayerLobbyState { PlayerId = 5, Team = TeamType.Team1, Hero = boxer, Nickname = "sweeney", Devices = Devices(), DeviceLevels = Levels(), Perks = [] };
+            dbPlayers[5] = new PlayerData { PlayerId = 5, Role = PlayerRole.User };
+            var sweeney = OnZone(() => (Unit)Call("CreatePlayerUnit", 5u, new ServiceZone(new NullSender()))!);
+            var target = units[3];
+            botsField.Clear();
+            var sb = new ServerBot(5, boxer, TeamType.Team1, "[BOT] Sweeney", 71);
+            typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(sb, 1e9f);
+            botsField[5] = sb;
+            var at = new Vector3(bp.X + 0.5f, bp.Y, bp.Z + 0.5f);
+            OnZone(() =>
+            {
+                foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
+                Place(sweeney, at); Revive(sweeney); Place(target, at + new Vector3(0f, 0f, 5f)); Revive(target); return true;
+            });
+            var currentField = typeof(ServerBot).GetField("_current", Any)!;
+            string Label() => currentField.GetValue(sb) is { } c ? (string)c.GetType().GetField("Label")!.GetValue(c)! : "";
+            var shots = new List<string>(); var gears = new HashSet<string>();
+            void Box(float seconds, Func<bool>? until = null)
+            {
+                for (var t = 0f; t < seconds; t += 0.05f)
+                {
+                    var before = sb.Shots;
+                    OnZone(() => { Revive(target); sb.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                    if (sb.Shots > before) shots.Add(Label());
+                    gears.Add(sweeney.CurrentGear?.Card.Id ?? "");
+                    if (until?.Invoke() == true) return;
+                }
+            }
+            const string Pull = "gear_boxer_graviton_stance#alt#attack", Punch = "gear_boxer_graviton_stance#primary#attack";
+            Box(4f, () => shots.Contains(Pull));
+            Console.WriteLine($"sweeney: at {sweeney.Transform.Position}, enemy {target.Transform.Position}, mode {sb.LastMode}, gear {sweeney.CurrentGear?.Card.Id}, " +
+                              $"shots {sb.Shots}");
+            Check(shots.Count > 0 && shots[0] == Pull, $"5 m away it opens with the graviton pull ({string.Join(" > ", shots)})");
+            // The pull lands the enemy next to him (the victim's client moves it; this one stands still): punches follow.
+            var punchesFrom = shots.Count;
+            OnZone(() => { Place(target, sweeney.Transform.Position + new Vector3(0f, 0f, 1.8f)); return true; });
+            gears.Clear();
+            Box(3f);
+            var close = shots.Skip(punchesFrom).ToList();
+            Check(close.Count >= 3 && close.All(s => s == Punch) && gears.All(g => g.StartsWith("gear_boxer_graviton_stance")),
+                $"with the enemy close it keeps punching with the graviton stance ({close.Count} hits: {string.Join(", ", close.Distinct())}; gears {string.Join(", ", gears)})");
+            // The enemy gets away to 5 m: reload, then pull again.
+            var reloads = sb.Reloads; var pullsBefore = shots.Count(s => s == Pull);
+            OnZone(() => { Place(sweeney, at); Place(target, at + new Vector3(0f, 0f, 5f)); return true; });   // within the flat patch
+            var trace = new List<string>();
+            Box(5f, () =>
+            {
+                var alt = sweeney.CurrentGear?.GetTool(1)?.GetAmmoData();
+                trace.Add($"{Vector3.Distance(sweeney.Transform.Position, target.Transform.Position):0.0}:{Label().Split('#').Skip(1).FirstOrDefault()}:{alt?.Mag}/{alt?.Pool}:{sweeney.Gears[2].IsPossibleToReload()}:{sb.LastMode.Split(' ')[0]}");
+                return shots.Count(s => s == Pull) > pullsBefore;
+            });
+            Console.WriteLine("escape trace: " + string.Join(" ", trace.Where((_, i) => i % 4 == 0)));
+            Check(sb.Reloads > reloads && shots.Count(s => s == Pull) > pullsBefore,
+                $"when the enemy gets away it reloads and pulls again ({sb.Reloads - reloads} reloads, then {shots[^1]})");
+        }
+    }
 }
 
 Console.WriteLine(failures == 0 ? $"ALL {checks} CHECKS PASSED" : $"{failures} OF {checks} CHECKS FAILED");
@@ -600,9 +733,11 @@ static T Stub<T>(Dictionary<string, object?>? returns = null) where T : class
 public class StubProxy : DispatchProxy
 {
     public Dictionary<string, object?> Returns = [];
+    public static Action<string, object?[]>? Seen;
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         if (method == null) return null;
+        Seen?.Invoke(method.Name, args ?? []);
         if (Returns.TryGetValue(method.Name, out var value)) return value;
         var type = method.ReturnType;
         if (type == typeof(void)) return null;

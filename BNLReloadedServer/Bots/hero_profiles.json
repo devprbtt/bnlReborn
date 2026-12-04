@@ -22,9 +22,9 @@
     { "hero": "unit_hero_astro", "gear": "gear_astro_saucer_launcher", "fire": "alt", "intent": "skip", "note": "detonate needs tracking of live saucers" },
 
     { "hero": "unit_hero_boxer", "gear": "gear_boxer_blitz_stance", "fire": "primary", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 1.2 },
-    { "hero": "unit_hero_boxer", "gear": "gear_boxer_blitz_stance", "fire": "alt", "intent": "attack", "min": 4, "best": 10, "max": 10, "weight": 1.0, "note": "dash attack closes the gap" },
-    { "hero": "unit_hero_boxer", "gear": "gear_boxer_graviton_stance", "fire": "primary", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 1.3 },
-    { "hero": "unit_hero_boxer", "gear": "gear_boxer_graviton_stance", "fire": "alt", "intent": "attack", "min": 3, "best": 8, "max": 8, "weight": 1.1, "note": "pulls the enemy in for primary" },
+    { "hero": "unit_hero_boxer", "gear": "gear_boxer_blitz_stance", "fire": "alt", "intent": "attack", "min": 7, "best": 10, "max": 10, "weight": 1.0, "note": "dash attack closes the gap to pull range" },
+    { "hero": "unit_hero_boxer", "gear": "gear_boxer_graviton_stance", "fire": "primary", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 1.3, "followUp": "gear_boxer_graviton_stance", "followUpBelow": 9, "note": "(owner) keep punching while the pulled enemy is close" },
+    { "hero": "unit_hero_boxer", "gear": "gear_boxer_graviton_stance", "fire": "alt", "intent": "attack", "min": 3, "best": 8, "max": 8, "weight": 1.4, "followUp": "gear_boxer_graviton_stance", "followUpBelow": 9, "note": "(owner) pull, then punch with the same stance; reload and pull again when they escape" },
 
     { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_gatling_gun", "fire": "primary", "intent": "attack", "min": 20, "best": 35, "max": 50, "weight": 1.0, "note": "stable fire" },
     { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_gatling_gun", "fire": "alt", "intent": "attack", "min": 0, "best": 20, "max": 20, "weight": 1.0, "note": "spray" },

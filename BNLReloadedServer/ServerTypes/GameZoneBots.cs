@@ -97,6 +97,7 @@ public partial class GameZone : IBotZone
     // Called on the zone queue after each game tick.
     private void TickBots()
     {
+        if (!HasEnded && !_zoneData.MatchEnded) TickBotDeviceFalls();   // also after the bots that built them left
         if (_bots.Count == 0) { _lastBotTick = 0; return; }
         var now = Stopwatch.GetTimestamp();
         var dt = _lastBotTick == 0 ? TickRate / 1000f : (float)Stopwatch.GetElapsedTime(_lastBotTick, now).TotalSeconds;
@@ -198,8 +199,23 @@ public partial class GameZone : IBotZone
     bool IBotZone.UnitInCell(int x, int y, int z) =>
         _unitOctree.GetColliding(new BoundingBoxEx(new System.Numerics.Vector3(x + 0.5f, y + 0.5f, z + 0.5f),
             System.Numerics.Vector3.One - UnitSizeHelper.ImprecisionVector)).Any(u => !u.IsDead);
-    void IBotZone.StartBuild(uint playerId, BuildInfo info) => ReceivedBuildRequest(0, playerId, info, BotServiceZone.Create());
+    // Sends a build preview (the ghost other players see at the cell being built) to the connected clients.
+    public Action<uint, uint, bool, BuildInfo>? BuildPreviewSender { get; set; }
+
+    // As GameInstance.BuildRequest does for a client: the start is broadcast with the ghost preview, so others see
+    // the bot's device under construction for its build time instead of popping in at the hit.
+    void IBotZone.StartBuild(uint playerId, BuildInfo info)
+    {
+        ReceivedBuildRequest(0, playerId, info, BotServiceZone.Create());
+        if (TryBeginBuildPreview(playerId, info, out var unitId, out var generation))
+            BuildPreviewSender?.Invoke(unitId, generation, true, info);
+    }
     void IBotZone.CancelBuild(uint playerId) => ReceivedCancelBuildRequest(playerId);
+    void IBotZone.ToolFire(uint playerId, byte toolIndex)
+    {
+        if (_playerIdToUnitId.TryGetValue(playerId, out var unitId))
+            ReceivedEventBroadcast(playerId, new ZoneEventToolFire { UnitId = unitId, ToolIndex = toolIndex });
+    }
     void IBotZone.DashChargeStart(uint playerId, byte toolIndex) => ReceivedDashChargeStartRequest(playerId, toolIndex);
     bool? IBotZone.DashChargeEnd(uint playerId, byte toolIndex)
     {

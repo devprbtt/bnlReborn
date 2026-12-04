@@ -39,6 +39,7 @@ public interface IBotZone
     bool UnitInCell(int x, int y, int z);
     void StartBuild(uint playerId, BuildInfo info);
     void CancelBuild(uint playerId);
+    void ToolFire(uint playerId, byte toolIndex);         // the tool's fire animation on other clients (ZoneEventToolFire)
     // Dashes.
     void DashChargeStart(uint playerId, byte toolIndex);
     bool? DashChargeEnd(uint playerId, byte toolIndex);   // null: refused; else whether it was a maximum charge
@@ -424,7 +425,7 @@ public sealed class ServerBot
                     if (c == null) continue;
                     c.Gear = g; c.Tool = t; c.Label = key + "#" + rule.Fire + "#" + rule.Intent;
                     if (g == CurrentGearIndex(me)) c.Score *= 1.05f;
-                    if (FollowingUp(me) && c.Target == _followTarget) c.Score *= key == _followGear ? 3f : 0.3f;
+                    if (FollowingUp(me) && c.Target == _followTarget) c.Score *= IsGear(key, _followGear) ? 3f : 0.3f;
                     else if (BackToOpener(me) && key == _openerGear && c.Target != null &&
                              Vector3.Distance(me.Transform.Position, c.Target.Transform.Position) >= _openerBelow) c.Score *= 3f;
                     if (best == null || c.Score > best.Score) best = c;
@@ -439,7 +440,7 @@ public sealed class ServerBot
         if (_current != null && _current.Label == best.Label && _current.Target == best.Target) { _current.Score = best.Score; _current.AimAt = best.AimAt; return; }
         var currentValid = _current != null && _current.Target is { IsDead: false } &&
             RangeFit(_current.Rule, Vector3.Distance(me.Transform.Position, _current.Target.Transform.Position)) > 0f;
-        var followSwitch = (FollowingUp(me) && me.Gears[best.Gear].Card.Id == _followGear) ||
+        var followSwitch = (FollowingUp(me) && IsGear(me.Gears[best.Gear].Card.Id ?? "", _followGear)) ||
                            (BackToOpener(me) && me.Gears[best.Gear].Card.Id == _openerGear);
         if (_openerGear.Length > 0 && me.CurrentGear?.Card.Id == _openerGear && !FollowingUp(me)) _openerGear = "";
         var gearLocked = !followSwitch && _current != null && best.Gear != _current.Gear && _clock - _gearChosenAt < GearHold && currentValid;
@@ -788,6 +789,10 @@ public sealed class ServerBot
 
     // After a follow-up, back to the opener (the sniper) once the fight is at its range again.
     private bool BackToOpener(Unit me) => _openerGear.Length > 0 && !FollowingUp(me) && me.CurrentGear?.Card.Id != _openerGear;
+
+    // A follow-up names a base gear; perk variants are <base gear>_<perk> (as BotProfiles.For matches rules).
+    private static bool IsGear(string key, string gear) =>
+        gear.Length > 0 && (key == gear || key.StartsWith(gear + "_", StringComparison.Ordinal));
 
     private bool FollowingUp(Unit me) =>
         _clock < _followUntil && _followTarget is { IsDead: false, IsActive: true } t &&
