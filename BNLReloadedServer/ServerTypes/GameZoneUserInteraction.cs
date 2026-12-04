@@ -1407,7 +1407,7 @@ public partial class GameZone
 
     public void ReceivedTurretAttack(uint playerId, uint turretId, Vector3 shotPos, List<ShotData> shots)
     {
-        if (!_units.TryGetValue(turretId, out var turret) || turret.IsDead || turret.TurretUnitData is not { } turretData ||
+        if (!_units.TryGetValue(turretId, out var turret) || turret.TurretUnitData is not { } turretData ||
             !_playerIdToUnitId.TryGetValue(playerId, out var playerUnitId) ||
             !_playerUnits.TryGetValue(playerUnitId, out var player))
         {
@@ -1425,7 +1425,7 @@ public partial class GameZone
             // A covered muzzle cannot spawn its projectile or reach the usual self-damage on impact.
             // Verify the muzzle is still covered before spending the one-shot device.
             const float muzzleRadius = 1.5f;
-            if (target is null || !AreOpponents(turret, target) ||
+            if (turret.IsDead || target is null || !AreOpponents(turret, target) ||
                 (turret.OwnerPlayerId != playerId && !CanDriveTurretAt(player, turret, target)) ||
                 !(Vector3.DistanceSquared(shotPos, turret.Transform.Position) <= muzzleRadius * muzzleRadius))
                 return;
