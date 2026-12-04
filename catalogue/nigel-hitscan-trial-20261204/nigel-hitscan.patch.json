@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "source_sha256": "285c792f446dc660857feed4c8b8a886add642c69c02021fef4010fa7fc95010",
+  "cards": [
+    {
+      "id": "gear_hunter_rifle",
+      "expected_revision": "20-b1f226f3da02ccefb33229587f44f5e2",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "bullet"
+          ],
+          "before_exists": true,
+          "before": {
+            "type": "projectile",
+            "projectile_key": "projectile_hunter_rifle_bullet",
+            "min_speed": 500,
+            "max_speed": null,
+            "hold_interval": null
+          },
+          "after": {
+            "type": "hitscan"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gear_hunter_rifle_spot_shot",
+      "expected_revision": "14-21e4951d20e504c13fc05b2dc98e1786",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "bullet"
+          ],
+          "before_exists": true,
+          "before": {
+            "type": "projectile",
+            "projectile_key": "projectile_hunter_rifle_bullet",
+            "min_speed": 500,
+            "max_speed": null,
+            "hold_interval": null
+          },
+          "after": {
+            "type": "hitscan"
+          }
+        }
+      ]
+    }
+  ]
+}
