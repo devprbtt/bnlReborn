@@ -1190,15 +1190,17 @@ public partial class GameZone
                 return true;
 
             case InstEffectSlip instEffectSlip:
-                var maneuver = new ManeuverSlip
-                {
-                    DirectionAngle = instEffectSlip.DirectionAngleRandom,
-                    Distance = MathF.Abs(instEffectSlip.DistanceTo - instEffectSlip.DistanceFrom),
-                    Time = instEffectSlip.Time,
-                    RotationTime = instEffectSlip.RotationTime
-                };
+                var minSlipDistance = MathF.Min(instEffectSlip.DistanceFrom, instEffectSlip.DistanceTo);
+                var maxSlipDistance = MathF.Max(instEffectSlip.DistanceFrom, instEffectSlip.DistanceTo);
                 foreach (var unit in actualUnitList)
                 {
+                    var maneuver = new ManeuverSlip
+                    {
+                        DirectionAngle = (Random.Shared.NextSingle() - 0.5f) * instEffectSlip.DirectionAngleRandom,
+                        Distance = minSlipDistance + Random.Shared.NextSingle() * (maxSlipDistance - minSlipDistance),
+                        Time = instEffectSlip.Time,
+                        RotationTime = instEffectSlip.RotationTime
+                    };
                     if (unit.IsTestDummy)
                     {
                         if (_testDummyMotion.TryGetValue(unit, out var motion))
