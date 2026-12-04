@@ -216,6 +216,11 @@ public partial class GameZone : IBotZone
         if (_playerIdToUnitId.TryGetValue(playerId, out var unitId))
             ReceivedEventBroadcast(playerId, new ZoneEventToolFire { UnitId = unitId, ToolIndex = toolIndex });
     }
+    void IBotZone.ToolFireLoop(uint playerId, byte toolIndex, bool active)
+    {
+        if (_playerIdToUnitId.TryGetValue(playerId, out var unitId))
+            ReceivedEventBroadcast(playerId, new ZoneEventToolFireLoop { UnitId = unitId, ToolIndex = toolIndex, Active = active });
+    }
     void IBotZone.DashChargeStart(uint playerId, byte toolIndex) => ReceivedDashChargeStartRequest(playerId, toolIndex);
     bool? IBotZone.DashChargeEnd(uint playerId, byte toolIndex)
     {

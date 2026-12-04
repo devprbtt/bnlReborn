@@ -40,6 +40,7 @@ public interface IBotZone
     void StartBuild(uint playerId, BuildInfo info);
     void CancelBuild(uint playerId);
     void ToolFire(uint playerId, byte toolIndex);         // the tool's fire animation on other clients (ZoneEventToolFire)
+    void ToolFireLoop(uint playerId, byte toolIndex, bool active);   // a burst's firing loop and spin (ZoneEventToolFireLoop)
     // Dashes.
     void DashChargeStart(uint playerId, byte toolIndex);
     bool? DashChargeEnd(uint playerId, byte toolIndex);   // null: refused; else whether it was a maximum charge
@@ -142,6 +143,32 @@ public sealed class ServerBot
     private Unit? _followTarget;
     private float _followUntil, _lastBusy;
     private const float FollowSeconds = 4f, HomeGearAfter = 1.5f;
+    // The fire loop other clients play a gun's firing (and a gatling's spin) from: on at the start of a burst, off
+    // when it ends (ToolLogicShot / ToolLogicSpinup.DoUse). A spin-up tool only shoots once spun up.
+    private const float LoopIdle = 0.5f;
+    private (int Gear, byte Tool)? _loop;
+    private float _spinReady, _loopShot;
+    public int FireLoops, ToolFires;
+
+    private void LoopOn(IBotZone zone, int gear, byte tool, Tool spec)
+    {
+        if (_loop is { } lp && lp.Gear == gear && lp.Tool == tool) return;
+        LoopOff(zone);
+        zone.ToolFireLoop(PlayerId, tool, true);
+        _loop = (gear, tool); FireLoops++;
+        _loopShot = _clock;
+        _spinReady = _clock + (spec is ToolSpinup s ? s.SpinupTime : 0f);
+    }
+
+    private void LoopOff(IBotZone zone)
+    {
+        if (_loop is not { } lp) return;
+        zone.ToolFireLoop(PlayerId, lp.Tool, false);
+        _loop = null;
+    }
+
+    // Each shot's cast sound and animation on other clients (ToolFire), sent before the cast as the client does.
+    private void ToolFire(IBotZone zone, byte tool) { zone.ToolFire(PlayerId, tool); ToolFires++; }
     public int FollowUps, Scoped;
     private static ulong _shotSeed = (ulong)Random.Shared.NextInt64() | 1UL << 62;
 
@@ -160,6 +187,10 @@ public sealed class ServerBot
         TickFlights(zone, dt);
         TickOrbs(zone, dt);
         var me = zone.PlayerUnit(PlayerId);
+        if (me == null || me.IsDead || !me.IsActive) _loop = null;   // the client ends a dead hero's fire loop itself
+        else if (_loop is { } lp && (_current == null || _current.Gear != lp.Gear || _current.Tool != lp.Tool || _reloading ||
+                                     CurrentGearIndex(me) != lp.Gear || _clock > MathF.Max(_spinReady, _loopShot) + LoopIdle))
+            LoopOff(zone);
         if (me == null || me.IsDead || !me.IsActive)
         {
             _current = null; _path.Clear(); _reloading = false; _aim.Clear(); _dash = null; _threat = null; Sprinting = false; _lastPosition = null; LastMode = "dead";
@@ -441,7 +472,8 @@ public sealed class ServerBot
         var currentValid = _current != null && _current.Target is { IsDead: false } &&
             RangeFit(_current.Rule, Vector3.Distance(me.Transform.Position, _current.Target.Transform.Position)) > 0f;
         var followSwitch = (FollowingUp(me) && IsGear(me.Gears[best.Gear].Card.Id ?? "", _followGear)) ||
-                           (BackToOpener(me) && me.Gears[best.Gear].Card.Id == _openerGear);
+                           (BackToOpener(me) && me.Gears[best.Gear].Card.Id == _openerGear && best.Target != null &&
+                            Vector3.Distance(me.Transform.Position, best.Target.Transform.Position) >= _openerBelow);
         if (_openerGear.Length > 0 && me.CurrentGear?.Card.Id == _openerGear && !FollowingUp(me)) _openerGear = "";
         var gearLocked = !followSwitch && _current != null && best.Gear != _current.Gear && _clock - _gearChosenAt < GearHold && currentValid;
         if (currentValid && !followSwitch && (best.Score <= _current!.Score * SwitchMargin || gearLocked)) return;
@@ -796,7 +828,7 @@ public sealed class ServerBot
 
     private bool FollowingUp(Unit me) =>
         _clock < _followUntil && _followTarget is { IsDead: false, IsActive: true } t &&
-        Vector3.Distance(me.Transform.Position, t.Transform.Position) < 25f;
+        Vector3.Distance(me.Transform.Position, t.Transform.Position) < MathF.Max(25f, _openerBelow);
 
     private static float FloorBelow(BotGrid grid, Vector3 at)
     {
@@ -848,6 +880,7 @@ public sealed class ServerBot
             // there and the hit effect applies around the hero.
             var pulseId = NewShotId();
             var forward = Vector3.Transform(Vector3.UnitZ, Quaternion.CreateFromYawPitchRoll(_yaw, 0f, 0f));
+            ToolFire(zone, c.Tool);
             zone.Cast(PlayerId, new CastData { ToolIndex = c.Tool, ShotPos = eye, Shots = [new ShotData { ShotId = pulseId, TargetPos = eye }] });
             Shots++; Pulses++;
             SendHit(zone, pulseId, eye, forward, null);
@@ -857,6 +890,11 @@ public sealed class ServerBot
         var (speed, gravity, projectileKey, timeout, hitOnTimeout, radius) = Ballistics(tool);
         var range = tool switch { ToolShot s => s.Range, ToolSpinup s => s.Range, ToolMelee m => m.Range, _ => 40f };
         if (range > 0 && Vector3.Distance(eye, aimPoint) > range + 1.5f && tool is not ToolThrow) return;
+        if (tool is ToolShot or ToolSpinup)
+        {
+            LoopOn(zone, c.Gear, c.Tool, tool);
+            if (_clock < _spinReady) return;   // spinning up
+        }
 
         // The target as a player would see it, partly led over the flight time; then the crosshair error and the
         // gun's spread (BotAim.Fire).
@@ -877,6 +915,7 @@ public sealed class ServerBot
         if (tool is ToolShot { Bullet: ToolBulletUnitProjectile unitBullet } orbShot)
         {
             // The server creates the projectile unit from the cast; the bot then flies it (TickOrbs).
+            ToolFire(zone, c.Tool); _loopShot = _clock;
             zone.Cast(PlayerId, new CastData
             {
                 ToolIndex = c.Tool, ShotPos = eye, UnitProjectileSpeed = unitBullet.MinSpeed,
@@ -884,6 +923,7 @@ public sealed class ServerBot
             });
             _orbLaunches.Enqueue((dirs[0], unitBullet.MinSpeed, _clock));
             Shots++;
+            if (!orbShot.AutoFire) LoopOff(zone);
             _nextShot = _clock + Math.Max(0.3f, (orbShot.Timing?.PreAttackTime ?? 0f) + (orbShot.Timing?.AttackTime ?? 0.5f));
             return;
         }
@@ -895,8 +935,10 @@ public sealed class ServerBot
             ids.Add((id, dir));
             cast.Shots.Add(new ShotData { ShotId = id, TargetPos = eye + dir * Math.Max(range, 10f) });
         }
+        ToolFire(zone, c.Tool); _loopShot = _clock;
         zone.Cast(PlayerId, cast);
         Shots++;
+        if (tool is ToolShot { AutoFire: false }) LoopOff(zone);   // a single shot is a burst of one
         if (c.Rule.FollowUp.Length > 0 && Vector3.Distance(eye, c.Target.GetMidpoint()) < c.Rule.FollowUpBelow)
         {
             _followGear = c.Rule.FollowUp; _followTarget = c.Target; _followUntil = _clock + FollowSeconds; FollowUps++;

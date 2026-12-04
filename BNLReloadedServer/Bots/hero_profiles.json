@@ -26,9 +26,9 @@
     { "hero": "unit_hero_boxer", "gear": "gear_boxer_graviton_stance", "fire": "primary", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 1.3, "followUp": "gear_boxer_graviton_stance", "followUpBelow": 9, "note": "(owner) keep punching while the pulled enemy is close" },
     { "hero": "unit_hero_boxer", "gear": "gear_boxer_graviton_stance", "fire": "alt", "intent": "attack", "min": 3, "best": 8, "max": 8, "weight": 1.4, "followUp": "gear_boxer_graviton_stance", "followUpBelow": 9, "note": "(owner) pull, then punch with the same stance; reload and pull again when they escape" },
 
-    { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_gatling_gun", "fire": "primary", "intent": "attack", "min": 20, "best": 35, "max": 50, "weight": 1.0, "note": "stable fire" },
-    { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_gatling_gun", "fire": "alt", "intent": "attack", "min": 0, "best": 20, "max": 20, "weight": 1.0, "note": "spray" },
-    { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_cannon_arm", "fire": "primary", "intent": "attack", "min": 5, "best": 30, "max": 35, "weight": 0.9 },
+    { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_gatling_gun", "fire": "primary", "intent": "attack", "min": 18, "best": 35, "max": 50, "weight": 1.0, "note": "(owner) long range: stable fire" },
+    { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_gatling_gun", "fire": "alt", "intent": "attack", "min": 0, "best": 18, "max": 18, "weight": 1.0, "note": "(owner) shorter range: the 3-bullet spray" },
+    { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_cannon_arm", "fire": "primary", "intent": "attack", "min": 5, "best": 30, "max": 35, "weight": 1.1, "followUp": "gear_cogwheel_gatling_gun", "followUpBelow": 36, "note": "(owner) engages with a cannon shot, then the gatling" },
     { "hero": "unit_hero_cogwheel", "gear": "gear_cogwheel_cannon_arm", "fire": "alt", "intent": "attack", "min": 0, "best": 2.5, "max": 2.5, "weight": 1.4, "note": "point-blank explosion (card range 1.5 from the surface; 2.5 centre to centre)" },
 
     { "hero": "unit_hero_djinn", "gear": "gear_djinn_spikes", "fire": "primary", "intent": "attack", "min": 0, "best": 10, "max": 20, "weight": 1.0 },

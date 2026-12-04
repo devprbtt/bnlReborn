@@ -39,17 +39,30 @@ CardUnit Hero(string id) => new CardUnit
     Health = new UnitHealth { Health = new Health { MaxHealth = 300, HealthType = HealthType.Player } }
 };
 var sargeHero = Hero("fixture_sarge_hero"); var hunterHero = Hero("fixture_hunter_hero");
-((ServerCatalogue)Databases.Catalogue).Replicate([gear, hero, mode, air, stone, pad, slope, m60, rifle, revolver, sargeHero, hunterHero, new CardGameMode { Id = "game_mode_custom" },
+// Cogwheel: the cannon arm (shot, then a point-blank blast) and the gatling (two spin-up modes), real gear ids.
+var cannon = new CardGear { Id = "gear_cogwheel_cannon_arm", Tools = [
+    new ToolShot { Range = 35, Bullet = new ToolBulletHitscan(), Timing = new ToolTiming { AttackTime = 1f } },
+    new ToolShot { Range = 1.5f, Bullet = new ToolBulletHitscan(), Timing = new ToolTiming { AttackTime = 1f } }] };
+var gatling = new CardGear { Id = "gear_cogwheel_gatling_gun", Tools = [
+    new ToolSpinup { Range = 50, SpinupTime = 0.6f, Bullet = new ToolBulletHitscan(), Timing = new ToolTiming { AttackTime = 0.15f } },
+    new ToolSpinup { Range = 40, SpinupTime = 0.6f, Bullet = new ToolBulletHitscan(), Timing = new ToolTiming { AttackTime = 0.2f } }] };
+var cogHero = Hero("fixture_cogwheel_hero");
+((ServerCatalogue)Databases.Catalogue).Replicate([gear, hero, mode, air, stone, pad, slope, m60, rifle, revolver, sargeHero, hunterHero, cannon, gatling, cogHero, new CardGameMode { Id = "game_mode_custom" },
     new CardMatch { Id = "fixture_match", Data = new MatchDataShieldCapture() }, new CardGlobalLogic { Id = "global_logic" }]);
 ((UnitDataPlayer)hero.Data!).Gears = [gear.Key];
 ((UnitDataPlayer)sargeHero.Data!).Gears = [gear.Key, m60.Key];
 ((UnitDataPlayer)hunterHero.Data!).Gears = [gear.Key, rifle.Key, revolver.Key];
+((UnitDataPlayer)cogHero.Data!).Gears = [gear.Key, gatling.Key, cannon.Key];
 
 var players = new ConcurrentDictionary<uint, PlayerLobbyState>();
 foreach (var id in new[] { 1u, 3u })
     players[id] = new PlayerLobbyState { PlayerId = id, Team = id == 1 ? TeamType.Team1 : TeamType.Team2, Hero = hero.Key, Nickname = "fixture" };
 players[5] = new PlayerLobbyState { PlayerId = 5, Team = TeamType.Team1, Hero = sargeHero.Key, Nickname = "fixture" };
 players[6] = new PlayerLobbyState { PlayerId = 6, Team = TeamType.Team1, Hero = hunterHero.Key, Nickname = "fixture" };
+players[7] = new PlayerLobbyState { PlayerId = 7, Team = TeamType.Team1, Hero = cogHero.Key, Nickname = "fixture" };
+// Zone events broadcast to clients (the zone channel is a stub): fire loops and tool fires.
+var events = new List<ZoneEvent>();
+StubProxy.Seen = (name, a) => { if (name == "SendBroadcastZoneEvent" && a is [ZoneEvent e]) lock (events) events.Add(e); };
 var dbPlayers = (ConcurrentDictionary<uint, PlayerData>)typeof(PlayerDatabase).GetField("_players", Any)!.GetValue(Databases.PlayerDatabase)!;
 foreach (var id in players.Keys) dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
 
@@ -287,6 +300,55 @@ var apex = 0f;
 for (var i = 0; i < 100; i++) { Run(0.05f); apex = MathF.Max(apex, botUnit.Transform.Position.Y); }
 Check(apex > 6f && botUnit.Transform.Position.Y < 1.2f, $"after a {apex - 1:0.0} m bounce it lands (y {botUnit.Transform.Position.Y:0.00}, {bot.LastMode})");
 
+// 11. Cogwheel: he engages with a cannon shot, then the gatling - primary (stable fire) at long range, the alt spray up
+// close. Other clients hear the gatling from its fire loop: on at the start of a burst, the first round only after the
+// 0.6 s spin-up, a tool fire for every round, and the loop off when the burst ends.
+{
+    var cogUnit = OnZone(() => (Unit)Call("CreatePlayerUnit", 7u, new ServiceZone(new NullSender()))!);
+    var cog = new ServerBot(7, cogHero.Key, TeamType.Team1, "[BOT] Cogwheel", 17);
+    var current = typeof(ServerBot).GetField("_current", Any)!;
+    string Label() => current.GetValue(cog) is { } c ? (string)c.GetType().GetField("Label")!.GetValue(c)! : "";
+    var shots = new List<(string Label, int Tick)>();
+    var tick = 0;
+    void Cog(int ticks) { for (var i = 0; i < ticks; i++, tick++) { var s = cog.Shots; OnZone(() => { cog.Tick(botZone, 0.05f); return true; }); Thread.Sleep(3); if (cog.Shots > s) shots.Add((Label(), tick)); } }
+    OnZone(() =>
+    {
+        foreach (var u in new[] { botUnit, sargeUnit, hunterUnit }) Place(u, new Vector3(2.5f, 1f, 46.5f));
+        Place(cogUnit, new Vector3(24.5f, 1f, 34.5f)); Place(enemy, new Vector3(24.5f, 1f, 4.5f)); return true;
+    });
+    lock (events) events.Clear();
+    Cog(100);
+    var far = shots.Select(s => s.Label).ToList();
+    Console.WriteLine("cogwheel at 30 m: " + string.Join(" ", shots.Select(s => $"{s.Tick}:{s.Label.Replace("gear_cogwheel_", "").Replace("#attack", "")}")));
+    Check(far.Count > 3 && far[0] == "gear_cogwheel_cannon_arm#primary#attack" && cog.FollowUps >= 1,
+        $"at 30 m he engages with the cannon ({(far.Count > 0 ? far[0] : "no shot")})");
+    var gatShots = far.Skip(1).ToList();
+    Check(gatShots.Count > 3 && gatShots.All(l => l == "gear_cogwheel_gatling_gun#primary#attack"),
+        $"then the gatling's primary at long range ({gatShots.Count} rounds: {string.Join(", ", gatShots.Distinct())})");
+    List<ZoneEvent> seen; lock (events) seen = events.ToList();
+    var loopOn = seen.FindIndex(e => e is ZoneEventToolFireLoop { Active: true } l && l.ToolIndex == 0);
+    Check(loopOn >= 0 && seen.Count(e => e is ZoneEventToolFire) >= far.Count,
+        $"other clients get the fire loop and a tool fire per round ({seen.Count(e => e is ZoneEventToolFireLoop)} loop events, {seen.Count(e => e is ZoneEventToolFire)} fires, {far.Count} rounds)");
+    var firstGat = shots.FirstOrDefault(s => s.Label.StartsWith("gear_cogwheel_gatling_gun"));
+    var switchTick = shots.First().Tick;
+    Check(firstGat.Label != null && (firstGat.Tick - switchTick) * 0.05f >= 0.6f,
+        $"the gatling's first round comes after its spin-up ({(firstGat.Tick - switchTick) * 0.05f:0.00} s after the cannon shot)");
+
+    shots.Clear();
+    OnZone(() => { Place(cogUnit, new Vector3(24.5f, 1f, 14.5f)); return true; });
+    Cog(60);
+    var near = shots.Select(s => s.Label).Where(l => l.StartsWith("gear_cogwheel_gatling_gun")).ToList();
+    Check(near.Count > 3 && near.TakeLast(5).All(l => l == "gear_cogwheel_gatling_gun#alt#attack"),
+        $"at 10 m the gatling's alt spray ({string.Join(", ", near.Distinct())})");
+
+    lock (events) events.Clear();
+    OnZone(() => { enemy.IsActive = false; return true; });
+    Cog(20);
+    lock (events) seen = events.ToList();
+    Check(seen.Any(e => e is ZoneEventToolFireLoop { Active: false }), "with nothing to shoot the loop ends (the gatling stops spinning)");
+    OnZone(() => { enemy.IsActive = true; Place(cogUnit, new Vector3(2.5f, 1f, 44.5f)); return true; });
+}
+
 Console.WriteLine($"ALL {checks} CHECKS PASSED");
 Environment.Exit(0);
 
@@ -300,9 +362,11 @@ static T Stub<T>(Dictionary<string, object?>? returns = null) where T : class
 public class StubProxy : DispatchProxy
 {
     public Dictionary<string, object?> Returns = [];
+    public static Action<string, object?[]>? Seen;
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         if (method == null) return null;
+        Seen?.Invoke(method.Name, args ?? []);
         if (Returns.TryGetValue(method.Name, out var value)) return value;
         var type = method.ReturnType;
         if (type == typeof(void)) return null;
