@@ -162,7 +162,11 @@ var bounce = new CardBlock { Id = "dummy_test_bounce", BlockId = 2, Passable = B
     Special = new BlockSpecialBounce { BounceForce = 6 } };
 var stun = new CardEffect { Id = "dummy_test_stun", Duration = 3,
     Effect = new ConstEffectBuff { Buffs = new() { { BuffType.Root, 1 }, { BuffType.Disarm, 1 } } } };
-((ServerCatalogue)Databases.Catalogue).Replicate(cards.Concat(new Card[] { air, slow, match, terrain, bounce, stun }).ToList());
+var box = new CardUnit { Id = "dummy_test_kreepy_box",
+    Data = new UnitDataTurret { RequiresTarget = true, ProjectileKey = new Key("projectile_kreepy_box") } };
+var shotPassable = new CardBlock { Id = "dummy_test_shot_passable", BlockId = 3,
+    Visual = new BlockVisual { CanBePassedByShot = true } };
+((ServerCatalogue)Databases.Catalogue).Replicate(cards.Concat(new Card[] { air, slow, match, terrain, bounce, stun, box, shotPassable }).ToList());
 var map = data.BlocksData;
 void SetBlock(Vector3s cell, CardBlock card)
 {
@@ -239,11 +243,43 @@ Check(!damageDummy.Transform.IsJump && Math.Abs(damageDummy.Transform.Position.Y
     "gravity returns the dummy to the floor after a bounce");
 rest = damageDummy.Transform.Position;
 applyEffect.Invoke(zone, [player.GetSelfSource(), new[] { damageDummy },
-    new InstEffectSlip { DirectionAngleRandom = 180, DistanceTo = 1.5f, Time = 0.5f, RotationTime = 0.25f },
+    new InstEffectSlip { DistanceFrom = 1.5f, DistanceTo = 1.5f, Time = 0.5f, RotationTime = 0.25f },
     new ImpactData(), null, null, null, true]);
 Tick(30);
-Check(!damageDummy.Transform.IsJump && damageDummy.Transform.Position.Z < rest.Z - 1 &&
-    Math.Abs(damageDummy.Transform.Rotation.y) == 1800, "a ground slip moves and turns the dummy");
+Check(!damageDummy.Transform.IsJump && damageDummy.Transform.Position.Z > rest.Z + 1,
+    "a fixed-distance ground slip moves the dummy along its current heading when the angle is zero");
+
+Set("_bots", Activator.CreateInstance(typeof(GameZone).GetField("_bots", flags)!.FieldType)!);
+var zoneProxy = (DummyZoneProxy)(object)service;
+var banana = new InstEffectSlip { DistanceFrom = 5, DistanceTo = 8, DirectionAngleRandom = 240,
+    Time = 0.5f, RotationTime = 0.25f };
+for (int i = 0; i < 32; i++)
+    applyEffect.Invoke(zone, [player.GetSelfSource(), new[] { other }, banana, new ImpactData(), null, null, null, true]);
+Check(zoneProxy.Slips.Count == 32 && zoneProxy.Slips.All(s => s.Distance is >= 5 and <= 8 &&
+    s.DirectionAngle is >= -120 and <= 120 && s.Time == 0.5f && s.RotationTime == 0.25f) &&
+    zoneProxy.Slips.Select(s => s.Distance).Distinct().Count() > 1 &&
+    zoneProxy.Slips.Select(s => s.DirectionAngle).Distinct().Count() > 1,
+    "banana sends different distances from 5 to 8 and headings across the configured 240 degree sweep");
+
+var trap = new Unit(1234, new UnitInit { Key = box.Key, OwnerId = 1, Team = TeamType.Team1,
+    Transform = new ZoneTransform { Position = new Vector3(7.5f, 2, 4.5f) } }, updater);
+trap.SetTurretTarget(other.Id);
+Set("_units", new Dictionary<uint, Unit> { [trap.Id] = trap, [other.Id] = other, [damageDummy.Id] = damageDummy });
+Set("_playerIdToUnitId", new Dictionary<uint, uint> { [1] = player.Id, [2] = other.Id, [3] = teammate.Id });
+var muzzle = trap.Transform.Position + new Vector3(0, 0.86f, 0);
+var muzzleCell = (Vector3s)muzzle;
+zone.ReceivedTurretAttack(1, trap.Id, muzzle, []);
+Check(!trap.IsDead, "a blocked-shot report in air does not consume the box");
+SetBlock(muzzleCell, shotPassable);
+zone.ReceivedTurretAttack(1, trap.Id, muzzle, []);
+Check(!trap.IsDead, "a shot-passable block does not consume the box");
+SetBlock(muzzleCell, terrain);
+zone.ReceivedTurretAttack(3, trap.Id, muzzle, []);
+zone.ReceivedTurretAttack(1, trap.Id, new Vector3(5, 2, 4), []);
+Check(!trap.IsDead, "an unrelated sender or distant blocked cell cannot consume the box");
+zone.ReceivedTurretAttack(1, trap.Id, muzzle, []);
+Check(trap.IsDead, "a valid blocked muzzle report consumes the triggered box");
+SetBlock(muzzleCell, air);
 
 rest = damageDummy.Transform.Position;
 var onPull = typeof(GameZone).GetMethod("OnPull", flags)!;
@@ -282,10 +318,12 @@ if (args is ["--export-client-fixture", var output])
 public class DummyZoneProxy : DispatchProxy
 {
     public List<ZoneEventJumpPadUsed> Bounces { get; } = [];
+    public List<ManeuverSlip> Slips { get; } = [];
 
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
         if (args is [ZoneEventJumpPadUsed bounce]) Bounces.Add(bounce);
+        if (args is [uint, ManeuverSlip slip]) Slips.Add(slip);
         return null;
     }
 }

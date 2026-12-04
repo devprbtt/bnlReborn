@@ -239,47 +239,65 @@ public static class CatalogueFactory
         }
         newUnit.ActiveEffects = ConstEffectInfo.Convert(startingEffects);
 
-        var devices = playerInfo.Devices?.ConvertDevices(perks);
-        // Slot 7 exists only with Brains III; a stale or forged loadout cannot spawn it.
         var deviceSlots = ClassPerkCatalogue.DeviceSlots(playerInfo.Hero, playerInfo.Perks);
-        devices = devices?.Where(d => d.Key >= 1 && d.Key <= deviceSlots).ToDictionary(d => d.Key, d => d.Value);
-
         var updatedDevices = new Dictionary<int, DeviceData>();
-
+        var equippedGroups = new HashSet<Key>();
         newUnit.DeviceLevels = playerInfo.DeviceLevels ?? new Dictionary<Key, int>();
 
-        if (devices != null)
+        bool EquipDevice(int slot, Key key, bool fillingGap = false)
         {
-            foreach (var device in devices)
-            {
-                var deviceCard = Databases.Catalogue.GetCard<CardDevice>(device.Value);
-                var itemKey = deviceCard?.DeviceKeyAtLevel((byte)newUnit.DeviceLevels.GetValueOrDefault(deviceCard.GroupKey, 1));
-                if (!itemKey.HasValue) continue;
-                var itemCard = Databases.Catalogue.GetCard(itemKey.Value);
-                var deviceData = itemCard switch
-                {
-                    CardBlock cBlock => new DeviceData
-                    {
-                        DeviceKey = device.Value,
-                        TotalCost = newUnit.BuildCost(cBlock.BaseCost ?? 1),
-                        CostInc = 0
-                    },
-                    CardUnit cUnit => new DeviceData
-                    {
-                        DeviceKey = device.Value,
-                        TotalCost = newUnit.BuildCost(cUnit.BaseCost ?? 1),
-                        CostInc = 0
-                    },
-                    _ => null
-                };
+            if (key.GetCard<CardDevice>() is not { } deviceCard) return false;
+            var group = deviceCard.GroupKey != Key.None ? deviceCard.GroupKey : key;
+            if (fillingGap && equippedGroups.Contains(group)) return false;
 
-                if (deviceData == null) continue;
-                if (matchCard.DevicesLogic?.DeviceCostModifiers is { Count: > 0 } costModifiers &&
-                    costModifiers.TryGetValue(deviceData.DeviceKey, out var modifier))
-                {
-                    deviceData.TotalCost *= modifier;
-                }
-                updatedDevices[device.Key] = deviceData;
+            var level = (byte)newUnit.DeviceLevels.GetValueOrDefault(deviceCard.GroupKey, 1);
+            if (deviceCard.DeviceKeyAtLevel(level) is not { } itemKey) return false;
+            var baseCost = itemKey.GetCard<Card>() switch
+            {
+                CardBlock block => block.BaseCost ?? 1,
+                CardUnit unit => unit.BaseCost ?? 1,
+                _ => (float?)null
+            };
+            if (!baseCost.HasValue) return false;
+
+            var cost = newUnit.BuildCost(baseCost.Value);
+            if (matchCard.DevicesLogic?.DeviceCostModifiers?.TryGetValue(key, out var modifier) is true)
+                cost *= modifier;
+            updatedDevices[slot] = new DeviceData { DeviceKey = key, TotalCost = cost, CostInc = 0 };
+            equippedGroups.Add(group);
+            return true;
+        }
+
+        var selectedDevices = playerInfo.Devices?.ConvertDevices(perks);
+        foreach (var (slot, key) in selectedDevices ?? [])
+            if (slot >= 1 && slot <= deviceSlots)
+                EquipDevice(slot, key);
+
+        if (updatedDevices.Count < deviceSlots && !gameInitiator.IsMapEditor() &&
+            !gameInitiator.IsPlayerSpectator(playerId) &&
+            matchCard.Data?.Type is not (BaseTypes.MatchType.Tutorial or BaseTypes.MatchType.TimeTrial))
+        {
+            bool FillGap(int slot, Key candidate)
+            {
+                if (candidate == Key.None ||
+                    !LoadoutRules.CanUseDeviceInSlot(playerInfo.Hero, candidate, slot, playerId)) return false;
+                var converted = new Dictionary<int, Key> { [slot] = candidate }.ConvertDevices(perks);
+                return converted.TryGetValue(slot, out var key) && EquipDevice(slot, key, fillingGap: true);
+            }
+
+            // Reserve each slot's authored default before picking alternatives for the remaining gaps.
+            var defaults = CatalogueHelper.GetDefaultDevices(playerInfo.Hero) ?? [];
+            foreach (var (slot, candidate) in defaults)
+                if (!updatedDevices.ContainsKey(slot))
+                    FillGap(slot, candidate);
+
+            var classDevices = playerData.Class.GetCard<CardHeroClass>()?.AvailableDevices ?? [];
+            for (var slot = 1; slot <= deviceSlots; slot++)
+            {
+                if (updatedDevices.ContainsKey(slot)) continue;
+                var candidates = slot == 1 ? playerData.SpecialDevices ?? [] : classDevices;
+                foreach (var candidate in candidates)
+                    if (FillGap(slot, candidate)) break;
             }
         }
 
@@ -321,7 +339,7 @@ public static class CatalogueFactory
             // the authoritative cap. Conquest supplies its CDB map override here.
             Resource = Math.Min(initialResourceOverride ?? gameInitiator.GetResourceAmount(), updater.GetResourceCap()),
             Effects = newUnit.ActiveEffects.ToInfoDictionary(),
-            Devices = devices != null ? updatedDevices : null
+            Devices = selectedDevices != null || updatedDevices.Count > 0 ? updatedDevices : null
         };
 
         newUnit.UpdateData(initUpdate);
