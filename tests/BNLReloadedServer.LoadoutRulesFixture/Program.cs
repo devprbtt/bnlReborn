@@ -8,6 +8,7 @@ using BNLReloadedServer.BaseTypes;
 using BNLReloadedServer.Database;
 using BNLReloadedServer.ProtocolHelpers;
 using BNLReloadedServer.Servers;
+using BNLReloadedServer.ServerTypes;
 using BNLReloadedServer.Service;
 
 int checks = 0, failures = 0;
@@ -60,6 +61,42 @@ foreach (var hero in CatalogueHelper.GetHeroes())
 Check(heroes >= 15 && intact == heroes, $"defaults, own hero perks, own class perks and class devices pass for all {heroes} heroes");
 Check(LoadoutRules.Sanitize(genie, CatalogueHelper.GetDefaultDevices(genie), [geniePerk, CatalogueHelper.GlobalLogic.Perks.Heroes[genie][1]]).Count == 1,
     "only one hero perk per loadout");
+
+// Verify the match factory, which must leave the saved selection untouched.
+var updater = new UnitUpdater((_, _) => { }, (_, _, _) => { }, (_, _, _, _) => { },
+    (_, _) => { }, (_, _) => { }, (_, _, _, _, _, _, _, _) => false, _ => [],
+    (_, _) => true, (_, _, _, _, _, _, _, _) => { }, () => 7500,
+    (_, _, _, _) => { }, (_, _, _) => { }, (_, _, _) => { },
+    (_, _) => { }, (_, _) => { }, (_, _, _) => { }, _ => { }, u => u.Id, _ => null, _ => false);
+var arena = new DummyGameInitiator(CatalogueHelper.ModeCustom,
+    new MapData { Match = BNLReloadedServer.BaseTypes.MatchType.ShieldRush2 }, TeamType.Team1, false);
+
+Unit Spawn(Key hero, Dictionary<int, Key>? selected, List<Key>? selectedPerks = null, CardMatch? match = null) =>
+    CatalogueFactory.CreatePlayerUnit(101, 7, new ZoneTransform(),
+        new PlayerLobbyState { PlayerId = 7, Hero = hero, Team = TeamType.Team1, Devices = selected, Perks = selectedPerks },
+        arena, match ?? arena.MatchCard, updater)!;
+
+var partial = CatalogueHelper.GetDefaultDevices(genie)!;
+var missingDevice = partial[3];
+partial[3] = partial[4];
+partial.Remove(4);
+var completed = Spawn(genie, partial).Devices;
+Check(completed.Count == 6 && completed[3].DeviceKey == partial[3] && !partial.ContainsKey(4),
+    "match fills the gap when the slot's default is already equipped, preserving picks and source data");
+Check(completed.Values.Select(d => d.DeviceKey.GetCard<CardDevice>()!.GroupKey).Distinct().Count() == 6,
+    "filled slots do not add duplicate device groups");
+var expected = CatalogueHelper.GetDefaultDevices(genie)!;
+var repaired = Spawn(genie, new Dictionary<int, Key> { [2] = expected[2], [3] = K("missing_card") }).Devices;
+Check(repaired[1].DeviceKey == expected[1] && repaired[3].DeviceKey == missingDevice && repaired.Count == 6,
+    "match restores a missing hero device and replaces an unavailable item with the authored default");
+Check(CatalogueHelper.GetHeroes().All(hero => Spawn(hero, null).Devices.Count == 6),
+    "every playable hero can start a match from an empty loadout");
+var brains3 = K(ClassPerkCatalogue.Brains3Id);
+Check(Spawn(genie, partial, [brains3]).Devices.ContainsKey(7) && !completed.ContainsKey(7),
+    "slot seven is filled only when granted by Brains III");
+var timeTrial = new CardMatch { Data = new MatchDataTimeTrial() };
+Check(Spawn(genie, partial, match: timeTrial).Devices.Count == partial.Count,
+    "authored Time Assault loadout keeps intentional gaps");
 
 // The SetLoadout RPC (the hero menu outside the lobby) stores only the checked loadout.
 var saved = new List<LobbyLoadout>();

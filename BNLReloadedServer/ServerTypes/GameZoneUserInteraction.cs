@@ -1403,15 +1403,38 @@ public partial class GameZone
         turret.SetTurretTarget(targetId);
     }
 
+    private static readonly Key KreepyBoxProjectile = new("projectile_kreepy_box");
+
     public void ReceivedTurretAttack(uint playerId, uint turretId, Vector3 shotPos, List<ShotData> shots)
     {
-        if (!_units.TryGetValue(turretId, out var turret) || turret.TurretUnitData is null ||
+        if (!_units.TryGetValue(turretId, out var turret) || turret.IsDead || turret.TurretUnitData is not { } turretData ||
             !_playerIdToUnitId.TryGetValue(playerId, out var playerUnitId) ||
-            !_playerUnits.TryGetValue(playerUnitId, out var player) ||
-            (turret.TurretUnitData.RequiresTarget &&
-             (turret.TurretTargetId is not { } targetId || !_units.TryGetValue(targetId, out var target) ||
-              target.IsDead || (turret.Controlled && !CanDriveTurretAt(player, turret, target)))))
+            !_playerUnits.TryGetValue(playerUnitId, out var player))
         {
+            return;
+        }
+
+        var target = turretData.RequiresTarget && turret.TurretTargetId is { } targetId
+            ? _units.GetValueOrDefault(targetId) : null;
+        if (turretData.RequiresTarget && (target is null || target.IsDead ||
+            (turret.Controlled && !CanDriveTurretAt(player, turret, target))))
+            return;
+
+        if (shots is { Count: 0 } && turretData.ProjectileKey == KreepyBoxProjectile)
+        {
+            // A covered muzzle cannot spawn its projectile or reach the usual self-damage on impact.
+            // Verify the muzzle is still covered before spending the one-shot device.
+            const float muzzleRadius = 1.5f;
+            if (target is null || !AreOpponents(turret, target) ||
+                (turret.OwnerPlayerId != playerId && !CanDriveTurretAt(player, turret, target)) ||
+                !(Vector3.DistanceSquared(shotPos, turret.Transform.Position) <= muzzleRadius * muzzleRadius))
+                return;
+
+            var cell = (Vector3s)shotPos;
+            if (!MapBinary.ContainsBlock(cell)) return;
+            var muzzleBlock = MapBinary[cell];
+            if (!muzzleBlock.IsAir && !muzzleBlock.Card.Replaceable && muzzleBlock.Card.Visual?.CanBePassedByShot != true)
+                turret.Killed(turret.CreateBlankImpactData());
             return;
         }
 
