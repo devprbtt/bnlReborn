@@ -28,6 +28,9 @@ public sealed class BotProfileRule
     // (e.g. a sniper's opener, then the revolver for damage per second).
     [JsonPropertyName("followUp")] public string FollowUp { get; set; } = "";
     [JsonPropertyName("followUpBelow")] public float FollowUpBelow { get; set; }
+    // Now and then: after this rule fires, it rests about this many seconds (±25%) before it can be chosen again
+    // (e.g. Eliza's chem grenade between bubble gun volleys). 0: no rest.
+    [JsonPropertyName("every")] public float Every { get; set; }
 
     [JsonIgnore] public byte Tool => Fire == "alt" ? (byte)1 : (byte)0;
     [JsonIgnore] public float BestRange => Best >= 0f ? Best : Max;

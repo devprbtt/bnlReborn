@@ -54,6 +54,8 @@ public interface IBotZone
     void ResetMotion(uint playerId);
     // The Blockbuster: living supply crates (objective health, so only a hero tool's melee breaks them), the pickups
     // lying in the world, and taking one (a client sends Pickup when its hero touches it).
+    // The hero's active ability (F): true when the zone accepted the cast.
+    bool CastAbility(uint playerId, AbilityCastData cast) => false;
     IEnumerable<Unit> Blockbusters() => [];
     IEnumerable<Unit> Pickups() => [];
     void Pickup(uint playerId, uint pickupId) { }
@@ -184,6 +186,66 @@ public sealed class ServerBot
         _loop = null; _loopDig = false;
     }
 
+    // The active ability (F), from profile rules keyed by the ability card id. "heal_area" (Eliza's Miracle Cure: a
+    // self cast that heals friendlies within its range and regenerates her): cast when the bot itself is below
+    // selfBelow and in danger (being shot, or an enemy hero within NearbyDanger), or when an ally below allyBelow is
+    // within the rule's max range. A low ally out of range, with the ability ready, is walked to (AbilityGoal).
+    public const float NearbyDanger = 20f, AbilityWalkTo = 30f;
+    public int AbilityCasts, AbilityRefused;
+    private Unit? _abilityGoal;
+    private float _abilityRange, _nextAbilityTry;
+
+    private void UseAbility(IBotZone zone, Unit me)
+    {
+        _abilityGoal = null;
+        if (me.AbilityCharges <= 0 || me.AbilityKey is not { } key || me.IsBuff(BuffType.Disabled) || _clock < _nextAbilityTry) return;
+        var id = me.AbilityCard?.Id ?? "";
+        foreach (var r in BotProfiles.For(id, 0))
+        {
+            if (r.Intent != "heal_area") continue;
+            var range = MathF.Max(1f, r.Max - 0.5f);
+            var selfBelow = r.SelfBelow >= 0f ? r.SelfBelow : BotProfiles.File.Defaults.SelfBelow;
+            var allyBelow = r.AllyBelow >= 0f ? r.AllyBelow : BotProfiles.File.Defaults.AllyBelow;
+            var pos = me.Transform.Position;
+            var danger = Threat != null || _threat != null ||
+                         Foes(zone).Any(e => e.PlayerId != null && Vector3.Distance(pos, e.Transform.Position) <= NearbyDanger);
+            var hurt = zone.LivingHeroes().Where(u => IsAlly(u) && u.Id != me.Id && Fraction(u) < allyBelow)
+                .OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).ToList();
+            var inRange = hurt.FirstOrDefault(u => Vector3.Distance(pos, u.Transform.Position) <= range);
+            string? why = Fraction(me) < selfBelow && danger ? $"self at {Fraction(me):0.00}"
+                : inRange != null ? $"ally {inRange.PlayerId} at {Fraction(inRange):0.00}, {Vector3.Distance(pos, inRange.Transform.Position):0.0} m" : null;
+            if (why == null)
+            {
+                // Saving an ally needs them inside the ability's range: walk to the nearest low one that is close enough.
+                _abilityGoal = hurt.FirstOrDefault(u => Vector3.Distance(pos, u.Transform.Position) <= AbilityWalkTo);
+                _abilityRange = range;
+                return;
+            }
+            var shotId = NewShotId();
+            var cast = new AbilityCastData
+            {
+                AbilityKey = key, ShotPos = Eye(me), Shots = [new ShotData { ShotId = shotId, TargetPos = pos }]
+            };
+            if (!zone.CastAbility(PlayerId, cast)) { AbilityRefused++; _nextAbilityTry = _clock + 1f; return; }
+            // PlayerActAbilityUse.ApplictionSelf: after the accept, a hit at the hero's feet (its own unit only when
+            // the application includes it).
+            var includeSelf = me.AbilityCard?.Behavior is AbilityBehaviorCast { Application: AbilityApplicationSelf { IncludeSelfUnit: true } };
+            zone.Hit(NowMs(), shotId, new HitData
+            {
+                InsidePoint = pos + Vector3.UnitY * 0.05f - Vector3.UnitY, OutsideShift = BlockShift.None,
+                Normal = new Vector3s(0, 1, 0), TargetId = includeSelf ? me.Id : null, Crit = false
+            });
+            AbilityCasts++;
+            OnEvent?.Invoke($"ability {id}: {why}");
+            return;
+        }
+    }
+
+    // Occasional modes (a rule's "every"): when each may be chosen again.
+    private readonly Dictionary<BotProfileRule, float> _rest = new();
+    public int RestedUses;
+    private bool Resting(BotProfileRule r) => r.Every > 0f && _rest.TryGetValue(r, out var until) && _clock < until;
+
     // A dig burst (route work, tree cuts) has no combat choice behind it: it ends on the idle timeout or a gear change.
     private bool _loopDig;
 
@@ -262,6 +324,7 @@ public sealed class ServerBot
         if (!_retreating && !FreeForAll && MaintainStations(zone, me, grid, dt)) return;
 
         NoteThreat(me);
+        UseAbility(zone, me);
         if (_clock >= _nextDecision)
         {
             _nextDecision = _clock + DecideEvery;
@@ -486,8 +549,8 @@ public sealed class ServerBot
                 if (!hasAmmo) continue;
                 foreach (var rule in BotProfiles.For(key, t))
                 {
-                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat, attackTargets, logic.Tool);
-                    if (c == null) continue;
+                    if (Resting(rule)) continue;
+                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat, attackTargets, logic.Tool);                    if (c == null) continue;
                     c.Gear = g; c.Tool = t; c.Label = key + "#" + rule.Fire + "#" + rule.Intent;
                     if (g == CurrentGearIndex(me)) c.Score *= 1.05f;
                     if (FollowingUp(me) && c.Target == _followTarget) c.Score *= IsGear(key, _followGear) ? 3f : 0.3f;
@@ -503,7 +566,7 @@ public sealed class ServerBot
         (_healGoal, _healRule) = best == null ? HurtAllyToReach(me, allies, defaults) : (null, null);
         if (best == null) { _current = null; return; }
         if (_current != null && _current.Label == best.Label && _current.Target == best.Target) { _current.Score = best.Score; _current.AimAt = best.AimAt; return; }
-        var currentValid = _current != null && _current.Target is { IsDead: false } &&
+        var currentValid = _current != null && _current.Target is { IsDead: false } && !Resting(_current.Rule) &&
             RangeFit(_current.Rule, Vector3.Distance(me.Transform.Position, _current.Target.Transform.Position)) > 0f;
         var followSwitch = (FollowingUp(me) && IsGear(me.Gears[best.Gear].Card.Id ?? "", _followGear)) ||
                            (BackToOpener(me) && me.Gears[best.Gear].Card.Id == _openerGear && best.Target != null &&
@@ -630,6 +693,11 @@ public sealed class ServerBot
         {
             // Into the station's heal aura and wait there; it still shoots anything far off it can see.
             goal = Floor(station); goalRadius = StationStand; mode = "retreat";
+        }
+        else if (_abilityGoal is { IsDead: false } saving)
+        {
+            // Into ability range of a low ally (it keeps firing on the way); the cast follows once they are inside it.
+            goal = Floor(saving); goalRadius = _abilityRange * 0.6f; mode = "to-ability";
         }
         else if (target != null && _current != null && IsObjective(target))
         {
@@ -882,6 +950,7 @@ public sealed class ServerBot
     private void Fire(IBotZone zone, Unit me, BotGrid grid)
     {
         var c = _current!;
+        if (Resting(c.Rule)) return;   // an occasional mode just used: the next decision moves on
         var gear = me.Gears[c.Gear];
         if (CurrentGearIndex(me) != c.Gear)
         {
@@ -975,6 +1044,12 @@ public sealed class ServerBot
         ToolFire(zone, c.Tool); _loopShot = _clock;
         zone.Cast(PlayerId, cast);
         Shots++;
+        if (c.Rule.Every > 0f)
+        {
+            // An occasional mode (a grenade): rest it, and choose again at once (back to the main weapon).
+            _rest[c.Rule] = _clock + c.Rule.Every * (0.75f + 0.5f * (float)_random.NextDouble());
+            RestedUses++; _nextDecision = _clock;
+        }
         if (tool is ToolShot { AutoFire: false }) LoopOff(zone);   // a single shot is a burst of one
         if (c.Rule.FollowUp.Length > 0 && Vector3.Distance(eye, c.Target.GetMidpoint()) < c.Rule.FollowUpBelow)
         {
@@ -1134,6 +1209,11 @@ public sealed class ServerBot
         static float Splash(InstEffect e) => e switch
         {
             InstEffectSplashDamage s => s.Radius,
+            // A spawned area that hurts opponents (Eliza's chem grenade cloud): its aura's reach counts as splash.
+            InstEffectUnitSpawn u => Databases.Catalogue.GetCard<CardUnit>(u.UnitKey)?.InitEffects?
+                .Select(k => Databases.Catalogue.GetCard<CardEffect>(k)?.Effect)
+                .OfType<ConstEffectAura>().Where(a => a.Targeting?.AffectedTeam == RelativeTeamType.Opponent)
+                .Select(a => a.OuterRadius).DefaultIfEmpty(0f).Max() ?? 0f,
             InstEffectBunch b => b.Instant?.Select(Splash).DefaultIfEmpty(0f).Max() ?? 0f,
             InstEffectAllUnitsBunch b => b.Instant?.Select(Splash).DefaultIfEmpty(0f).Max() ?? 0f,
             _ => 0f

@@ -787,6 +787,93 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
         Check(bbBot.PickupsTaken > taken && pickup is { CanPickUp: false } && buffed,
             $"it walks onto the pickup and takes the Blockbuster (buff on the bot: {buffed})");
     }
+
+    // 14. Doc Eliza: the bubble gun is her weapon, and now and then (the rule's "every") a chem grenade goes in
+    //     between volleys; its cloud spawns where it lands.
+    if (patchA is { } ep)
+    {
+        var eliza = Catalogue.Key("unit_hero_doc_eliza");
+        players[6] = new PlayerLobbyState { PlayerId = 6, Team = TeamType.Team1, Hero = eliza, Nickname = "eliza", Devices = [], DeviceLevels = [], Perks = [] };
+        dbPlayers[6] = new PlayerData { PlayerId = 6, Role = PlayerRole.User };
+        var elizaUnit = OnZone(() => (Unit)Call("CreatePlayerUnit", 6u, new ServiceZone(new NullSender()))!);
+        botsField.Clear();
+        var eb = new ServerBot(6, eliza, TeamType.Team1, "[BOT] Eliza", 91);
+        typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(eb, 1e9f);
+        botsField[6] = eb;
+        var foeE = units[3];
+        var at = new Vector3(ep.X + 0.5f, ep.Y, ep.Z + 0.5f);
+        OnZone(() =>
+        {
+            foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
+            Place(elizaUnit, at); Revive(elizaUnit); Place(foeE, at + new Vector3(0f, 0f, 14f)); Revive(foeE); return true;
+        });
+
+        var current = typeof(ServerBot).GetField("_current", Any)!;
+        string LabelE() => current.GetValue(eb) is { } c ? (string)c.GetType().GetField("Label")!.GetValue(c)! : "";
+        var throws = new List<(string Label, float T)>(); var clouds = new HashSet<uint>();
+        for (var t = 0f; t < 25f; t += 0.05f)
+        {
+            var before = eb.Shots;
+            OnZone(() =>
+            {
+                Revive(foeE); Place(foeE, at + new Vector3(0f, 0f, 14f)); eb.Tick(botZone, 0.05f);
+                foreach (var u in botZone.OwnedUnits(6)) if (u.UnitCard?.Id?.Contains("acid_cloud") == true) clouds.Add(u.Id);
+                return true;
+            });
+            Thread.Sleep(2);
+            if (eb.Shots > before) throws.Add((LabelE(), t));
+
+        }
+        var grenades = throws.Where(s => s.Label.StartsWith("gear_doc_eliza_chem_grenade")).ToList();
+        var bubbles = throws.Count(s => s.Label.StartsWith("gear_doc_eliza_bubble_gun"));
+        var gaps = grenades.Zip(grenades.Skip(1), (x, y) => y.T - x.T).ToList();
+        Console.WriteLine($"eliza at 14 m: {throws.Count} shots, {bubbles} bubble gun, grenades at [{string.Join(", ", grenades.Select(g => g.T.ToString("0.0")))}] s, clouds {clouds.Count}, mode {eb.LastMode}");
+        Check(grenades.Count >= 2 && gaps.All(g => g >= 5.5f) && bubbles > grenades.Count,
+            $"Eliza throws a chem grenade now and then between bubble gun volleys ({grenades.Count} grenades, gaps {string.Join("/", gaps.Select(g => g.ToString("0.0")))} s, {bubbles} bubble shots)");
+        Check(clouds.Count >= 1, $"the grenade's gas cloud spawns ({clouds.Count} clouds)");
+
+        // Miracle Cure (F). a) About to die with an enemy near: she casts it on herself and regenerates.
+        float MaxHp(Unit u) => u.UnitMaxHealth(u.UnitCard!.Health!.Health!.MaxHealth);
+        bool Has(Unit u, string effect) => u.ActiveEffects.Any(e => e.Key == Catalogue.Key(effect));
+        Check(elizaUnit.AbilityCharges > 0 && elizaUnit.AbilityCard?.Id?.StartsWith("ability_eliza_miracle_cure") == true,
+            $"Eliza has Miracle Cure ready ({elizaUnit.AbilityCard?.Id}, {elizaUnit.AbilityCharges} charge)");
+        var castsBefore = eb.AbilityCasts;
+        OnZone(() => { healthField2.SetValue(elizaUnit, MaxHp(elizaUnit) * 0.2f); return true; });
+        for (var t = 0f; t < 1f && eb.AbilityCasts == castsBefore; t += 0.05f)
+        {
+            OnZone(() => { Revive(foeE); Place(foeE, at + new Vector3(0f, 0f, 14f)); eb.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+        }
+        var selfRegen = Has(elizaUnit, "effect_status_regen_health_doc_eliza_self");
+        Check(eb.AbilityCasts == castsBefore + 1 && eb.AbilityRefused == 0 && elizaUnit.AbilityCharges == 0 && selfRegen,
+            $"at 20% health with an enemy near she casts Miracle Cure on herself (casts {eb.AbilityCasts - castsBefore}, charges left {elizaUnit.AbilityCharges}, self regen {selfRegen})");
+
+        // b) A low ally 13 m away, beyond the 7.5 m range: no cast from there; she walks over and casts once in range.
+        var ally = units[4];   // team 1
+        OnZone(() =>
+        {
+            foeE.IsActive = false; Place(foeE, new Vector3(128.5f, 40f, 48.5f));
+            Revive(elizaUnit); Place(elizaUnit, at); elizaUnit.AbilityCharges = 1;
+            // Re-indexed too: area effects search the zone's unit octree, which Place alone leaves at the old spot.
+            Revive(ally); Place(ally, at + new Vector3(0f, 0f, 13f));
+            Call("RemoveUnitFromOctree", ally.Id); Call("AddUnitToOctree", ally, ally.Transform);
+            healthField2.SetValue(ally, MaxHp(ally) * 0.2f);
+            return true;
+        });
+        castsBefore = eb.AbilityCasts;
+        var allyHp = ally.HealthPercentage; float castAt = -1f; var walkModes = new HashSet<string>(); var castDistance = 0f;
+        for (var t = 0f; t < 12f && eb.AbilityCasts == castsBefore; t += 0.05f)
+        {
+            var d = Vector3.Distance(elizaUnit.Transform.Position, ally.Transform.Position);
+            OnZone(() => { eb.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+            walkModes.Add(eb.LastMode.Split(' ')[0]);
+            if (eb.AbilityCasts > castsBefore) { castAt = t; castDistance = d; }
+        }
+        var allyRegen = Has(ally, "effect_status_regen_health_doc_eliza_others");
+        Console.WriteLine($"miracle cure for an ally: modes [{string.Join(",", walkModes)}], cast at {castAt:0.0} s from {castDistance:0.0} m, ally hp {allyHp:0.00} -> {ally.HealthPercentage:0.00}, regen {allyRegen}");
+        Check(castAt > 0f && castDistance <= 7.5f && walkModes.Contains("to-ability"),
+            $"for a low ally 13 m away she walks into range first, then casts ({castDistance:0.0} m)");
+        Check(ally.HealthPercentage > allyHp && allyRegen, $"the ally is healed and regenerates ({allyHp:0.00} -> {ally.HealthPercentage:0.00})");
+    }
 }
 
 Console.WriteLine(failures == 0 ? $"ALL {checks} CHECKS PASSED" : $"{failures} OF {checks} CHECKS FAILED");

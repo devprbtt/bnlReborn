@@ -228,6 +228,18 @@ public partial class GameZone : IBotZone
                                  u.UnitCard.Labels?.Contains(UnitLabel.SupplyBlockbuster) == true);
     IEnumerable<Unit> IBotZone.Pickups() => _units.Values.Where(u => !u.IsDead && u.IsActive && u.PickupUnitData != null && u.CanPickUp);
     void IBotZone.Pickup(uint playerId, uint pickupId) => ReceivedPickup(playerId, pickupId);
+    bool IBotZone.CastAbility(uint playerId, AbilityCastData cast)
+    {
+        // The reply goes to the client's rpc (SendCastAbility); the bot reads it from a recording channel instead.
+        var accepted = false;
+        var service = DispatchProxy.Create<IServiceZone, BotRecordingServiceZone>();
+        ((BotRecordingServiceZone)(object)service).OnCall = (name, args) =>
+        {
+            if (name == nameof(IServiceZone.SendCastAbility) && args is [_, bool ok, ..]) accepted = ok;
+        };
+        ReceivedAbilityCastRequest(0, playerId, cast, service);
+        return accepted;
+    }
     void IBotZone.ToolFire(uint playerId, byte toolIndex)
     {
         if (_playerIdToUnitId.TryGetValue(playerId, out var unitId))

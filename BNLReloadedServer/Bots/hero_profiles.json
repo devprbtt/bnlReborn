@@ -39,8 +39,10 @@
     { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_bubble_gun", "fire": "primary", "intent": "attack", "min": 15, "best": 40, "max": 60, "weight": 1.0 },
     { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_bubble_gun", "fire": "primary", "intent": "heal_ally", "min": 4, "max": 40, "weight": 1.3, "note": "globes heal allies where they burst" },
     { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_bubble_gun", "fire": "alt", "intent": "attack", "min": 0, "best": 15, "max": 15, "weight": 1.0, "note": "close lob" },
-    { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_chem_grenade", "fire": "primary", "intent": "attack", "min": 8, "best": 20, "max": 25, "weight": 0.8, "note": "area denial" },
-    { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_chem_grenade", "fire": "alt", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 0.9, "aim": "feet", "note": "drop at my feet" },
+    { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_chem_grenade", "fire": "primary", "intent": "attack", "min": 3, "best": 16, "max": 25, "weight": 1.6, "every": 8, "note": "area denial: a gas grenade now and then (about every 8 s) between bubble gun volleys; the gas only hurts opponents, so close throws are safe" },
+    { "hero": "unit_hero_doc_eliza", "gear": "gear_doc_eliza_chem_grenade", "fire": "alt", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 1.3, "every": 12, "aim": "feet", "note": "drop at my feet when an enemy is on top of her (about every 12 s)" },
+    { "hero": "unit_hero_doc_eliza", "gear": "ability_eliza_miracle_cure", "fire": "primary", "intent": "heal_area", "max": 7.5, "selfBelow": 0.3, "allyBelow": 0.35, "note": "F, Miracle Cure: heals friendlies within 7.5 m and regenerates her; cast when she is about to die or a low ally is in range" },
+    { "hero": "unit_hero_doc_eliza", "gear": "ability_eliza_miracle_cure_alive", "fire": "primary", "intent": "heal_area", "max": 7.5, "selfBelow": 0.3, "allyBelow": 0.35, "note": "Miracle Cure, perk variant" },
 
     { "hero": "unit_hero_engineer", "gear": "gear_engineer_rivet_gun", "fire": "primary", "intent": "attack", "min": 0, "best": 8, "max": 30, "weight": 1.0 },
     { "hero": "unit_hero_engineer", "gear": "gear_engineer_rivet_gun", "fire": "alt", "intent": "aim", "min": 8, "note": "(owner) aim only" },
