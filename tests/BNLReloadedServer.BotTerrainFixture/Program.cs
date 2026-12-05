@@ -229,6 +229,7 @@ var cubeHp = front2.HealthPercentage;
                           $"canDamage {ServerBot.CanDamage(tg.GetTool(ti)?.Tool, front2)}; cube size {front2.UnitCard?.Size?.x},{front2.UnitCard?.Size?.y},{front2.UnitCard?.Size?.z} mid {front2.GetMidpoint()}");
 }
 var modes = new HashSet<string>();
+lock (broadcast) broadcast.Clear();
 for (var t = 0f; t < 40f && attacker.ObjectiveShots == 0; t += 0.05f)
 {
     OnZone(() => { attacker.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
@@ -238,6 +239,13 @@ for (var t = 0f; t < 5f; t += 0.05f) { OnZone(() => { attacker.Tick(botZone, 0.0
 Console.WriteLine($"objective run: modes [{string.Join(",", modes)}] shots {attacker.Shots} objective hits {attacker.ObjectiveShots} cube hp {cubeHp:0.000000} -> {front2.HealthPercentage:0.000000} (max {front2.UnitCard?.Health?.Health?.MaxHealth}) at {units[1].Transform.Position}");
 Check(modes.Contains("objective") && attacker.ObjectiveShots > 0 && front2.HealthPercentage < cubeHp,
     $"with no enemy near, it attacks the damageable enemy cube (hits {attacker.ObjectiveShots}, hp {cubeHp:0.000000} -> {front2.HealthPercentage:0.000000})");
+{
+    List<ZoneEvent> cubeEvents; lock (broadcast) cubeEvents = broadcast.ToList();
+    var loopsOn = cubeEvents.Count(e => e is ZoneEventToolFireLoop { Active: true, ToolIndex: 0 } l && l.UnitId == units[1].Id);
+    var fires = cubeEvents.Count(e => e is ZoneEventToolFire { ToolIndex: 0 } f && f.UnitId == units[1].Id);
+    Check(loopsOn >= 1 && fires >= attacker.ObjectiveShots,
+        $"other clients see the tool on the cube: its fire loop and a tool fire per hit ({loopsOn} loops on, {fires} fires, {attacker.ObjectiveShots} hits)");
+}
 var objHits = attacker.ObjectiveShots; var heroHits = attacker.Hits - attacker.ObjectiveShots;
 OnZone(() =>
 {
@@ -590,9 +598,17 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
         var walled = new BotGrid(mb, TeamType.Team1);
         walled.FindPath(new Vector3(pa.X + 0.5f, pa.Y, pa.Z + 0.5f), new Vector3(pa.X + 0.5f, pa.Y, pa.Z + 5.5f), 1.5f);
         Check(!walled.LastPathReached, "walled in by the wooden ring there is no walking route out");
+        lock (broadcast) broadcast.Clear();
         var dug = Escape(pa, "Digger", 25f);
         Show("dig out", dug);
         Check(dug.Escaped && dug.Bot.Digs > 0 && dug.Bot.WorkPlans > 0, $"it digs through the wooden ring with its dig tool and gets out ({dug.Bot.Digs} dig hits)");
+        // Other clients animate the shovel from the events a player's client sends for its auto-fire tool: the fire
+        // loop on for the burst and a tool fire before every hit (the bot used to send neither while digging).
+        List<ZoneEvent> digEvents; lock (broadcast) digEvents = broadcast.Where(e => e is ZoneEventToolFireLoop or ZoneEventToolFire).ToList();
+        var digLoopsOn = digEvents.Count(e => e is ZoneEventToolFireLoop { Active: true, ToolIndex: 0 } l && l.UnitId == bot1.Id);
+        var digFires = digEvents.Count(e => e is ZoneEventToolFire { ToolIndex: 0 } f && f.UnitId == bot1.Id);
+        Check(digLoopsOn >= 1 && digFires >= dug.Bot.Digs,
+            $"other clients see the dig: the tool's fire loop and a tool fire per hit ({digLoopsOn} loops on, {digFires} fires, {dug.Bot.Digs} digs)");
 
         // B. Metal ring, 2 high, after clearing what is left of the wooden one: no digging through metal, so a crate step and a climb.
         OnZone(() =>

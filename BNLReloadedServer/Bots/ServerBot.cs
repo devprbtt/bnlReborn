@@ -167,12 +167,12 @@ public sealed class ServerBot
     private float _spinReady, _loopShot;
     public int FireLoops, ToolFires;
 
-    private void LoopOn(IBotZone zone, int gear, byte tool, Tool spec)
+    private void LoopOn(IBotZone zone, int gear, byte tool, Tool spec, bool dig = false)
     {
-        if (_loop is { } lp && lp.Gear == gear && lp.Tool == tool) return;
+        if (_loop is { } lp && lp.Gear == gear && lp.Tool == tool) { _loopDig = dig; return; }
         LoopOff(zone);
         zone.ToolFireLoop(PlayerId, tool, true);
-        _loop = (gear, tool); FireLoops++;
+        _loop = (gear, tool); FireLoops++; _loopDig = dig;
         _loopShot = _clock;
         _spinReady = _clock + (spec is ToolSpinup s ? s.SpinupTime : 0f);
     }
@@ -181,7 +181,22 @@ public sealed class ServerBot
     {
         if (_loop is not { } lp) return;
         zone.ToolFireLoop(PlayerId, lp.Tool, false);
-        _loop = null;
+        _loop = null; _loopDig = false;
+    }
+
+    // A dig burst (route work, tree cuts) has no combat choice behind it: it ends on the idle timeout or a gear change.
+    private bool _loopDig;
+
+    // A gear switch as other clients play it (PlayerAnimation.DoSwitchGear): the old gear's drop, then the new one's
+    // pickup. Tool events that arrive during the drop are dropped by their animation (isSwitching), so a burst's loop
+    // sent too early never plays: like a player's client, the bot fires only after both.
+    private void SwitchTo(IBotZone zone, Unit me, int gear)
+    {
+        if (_clock < _nextShot) return;
+        var drop = Math.Max(0f, me.CurrentGear?.Card.DropTime ?? 0f);
+        LoopOff(zone);
+        zone.SwitchGear(PlayerId, me.Gears[gear].Key); GearSwitches++;
+        _nextShot = _clock + drop + Math.Max(0.2f, me.Gears[gear].Card.PickupTime) + 0.1f;
     }
 
     // Each shot's cast sound and animation on other clients (ToolFire), sent before the cast as the client does.
@@ -205,8 +220,8 @@ public sealed class ServerBot
         TickOrbs(zone, dt);
         var me = zone.PlayerUnit(PlayerId);
         if (me == null || me.IsDead || !me.IsActive) _loop = null;   // the client ends a dead hero's fire loop itself
-        else if (_loop is { } lp && (_current == null || _current.Gear != lp.Gear || _current.Tool != lp.Tool || _reloading ||
-                                     CurrentGearIndex(me) != lp.Gear || _clock > MathF.Max(_spinReady, _loopShot) + LoopIdle))
+        else if (_loop is { } lp && (CurrentGearIndex(me) != lp.Gear || _clock > MathF.Max(_spinReady, _loopShot) + LoopIdle ||
+                                     !_loopDig && (_current == null || _current.Gear != lp.Gear || _current.Tool != lp.Tool || _reloading)))
             LoopOff(zone);
         if (me == null || me.IsDead || !me.IsActive)
         {
@@ -261,7 +276,7 @@ public sealed class ServerBot
         else if (_clock - _lastBusy > HomeGearAfter && !_reloading && me.Gears.Count > 1 && CurrentGearIndex(me) > 1 &&
                  (me.Gears[1].GetTool(0)?.IsEnoughAmmoToUse() == true || me.Gears[1].IsPossibleToReload()))
         {
-            zone.SwitchGear(PlayerId, me.Gears[1].Key); GearSwitches++; _lastBusy = _clock;
+            SwitchTo(zone, me, 1); _lastBusy = _clock;
         }
         // Knockback, a pull, a slip or a bounce pad moves the hero; it keeps aiming and firing meanwhile.
         if (zone.ForcedMotion(PlayerId, dt, FaceRotation(me, target)))
@@ -870,7 +885,7 @@ public sealed class ServerBot
         var gear = me.Gears[c.Gear];
         if (CurrentGearIndex(me) != c.Gear)
         {
-            if (_clock >= _nextShot) { zone.SwitchGear(PlayerId, gear.Key); GearSwitches++; _nextShot = _clock + Math.Max(0.2f, gear.Card.PickupTime) + 0.1f; }
+            SwitchTo(zone, me, c.Gear);
             return;
         }
         if (_reloading)
@@ -1230,10 +1245,18 @@ public sealed class ServerBot
         if (reach <= 0f || Vector3.Distance(eye, centre) > reach + 0.2f || grid.ShotLandsIn(eye, cell) is not { } hitAt) return false;
         if (CurrentGearIndex(me) != 0)
         {
-            if (_clock >= _nextShot) { zone.SwitchGear(PlayerId, me.Gears[0].Key); GearSwitches++; _nextShot = _clock + Math.Max(0.2f, me.Gears[0].Card.PickupTime) + 0.1f; }
+            SwitchTo(zone, me, 0);
             return false;
         }
         if (_clock < _nextBlockHit || _clock < _nextShot) return false;
+        // Other clients animate the dig from the same events a player's client sends for its auto-fire tool
+        // (ToolLogicShot): the fire loop on for the burst, and a tool fire before every hit.
+        if (me.Gears[0].GetTool(toolIndex)?.Tool is { } spec && spec is ToolShot or ToolSpinup)
+        {
+            LoopOn(zone, 0, toolIndex, spec, dig: true);
+            if (_clock < _spinReady) return false;
+        }
+        ToolFire(zone, toolIndex); _loopShot = _clock;
         var dir = Vector3.Normalize(centre - eye);
         var id = NewShotId();
         zone.Cast(PlayerId, new CastData { ToolIndex = toolIndex, ShotPos = eye, Shots = [new ShotData { ShotId = id, TargetPos = centre }] });
