@@ -31,6 +31,10 @@ public sealed class BotProfileRule
     // Now and then: after this rule fires, it rests about this many seconds (±25%) before it can be chosen again
     // (e.g. Eliza's chem grenade between bubble gun volleys). 0: no rest.
     [JsonPropertyName("every")] public float Every { get; set; }
+    // Active abilities: what the ability is used on ("heroes", "devices" or "both") and how many of them must be in
+    // range before an area ability is cast.
+    [JsonPropertyName("targets")] public string Targets { get; set; } = "heroes";
+    [JsonPropertyName("count")] public int Count { get; set; } = 1;
 
     [JsonIgnore] public byte Tool => Fire == "alt" ? (byte)1 : (byte)0;
     [JsonIgnore] public float BestRange => Best >= 0f ? Best : Max;

@@ -54,6 +54,15 @@ public partial class GameZone : IBotZone
                 devices[i + 1] = data.DefaultDevices[i];
                 if (Databases.Catalogue.GetCard<CardDevice>(data.DefaultDevices[i]) is { } deviceCard) deviceLevels[deviceCard.GroupKey] = 1;
             }
+        // An ability that needs a device of the hero's own (Cogwheel's volley fires his mortars, Juan's vanish returns
+        // to his nest) gets the hero's first special device in the next free slot, so the builder places one.
+        if (Databases.Catalogue.GetCard<CardAbility>(data.ActiveAbilityKey)?.Validate is { Type: AbilityValidateType.Devices } &&
+            data.SpecialDevices is { Count: > 0 } specials && devices.Count < 8 &&
+            Databases.Catalogue.GetCard<CardDevice>(specials[0]) is { } special)
+        {
+            devices[devices.Count + 1] = specials[0];
+            deviceLevels[special.GroupKey] = 1;
+        }
         var lobby = new PlayerLobbyState
         {
             PlayerId = playerId, SteamId = null, Nickname = name, SquadId = null, Role = PlayerRoleType.None, PlayerLevel = 1,
@@ -240,6 +249,8 @@ public partial class GameZone : IBotZone
         ReceivedAbilityCastRequest(0, playerId, cast, service);
         return accepted;
     }
+    bool IBotZone.AbilityReady(uint playerId) =>
+        _playerIdToUnitId.TryGetValue(playerId, out var unitId) && _playerUnits.TryGetValue(unitId, out var unit) && ValidateAbility(unit);
     void IBotZone.ToolFire(uint playerId, byte toolIndex)
     {
         if (_playerIdToUnitId.TryGetValue(playerId, out var unitId))

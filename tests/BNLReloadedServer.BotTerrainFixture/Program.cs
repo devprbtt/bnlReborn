@@ -874,6 +874,236 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
             $"for a low ally 13 m away she walks into range first, then casts ({castDistance:0.0} m)");
         Check(ally.HealthPercentage > allyHp && allyRegen, $"the ally is healed and regenerates ({allyHp:0.00} -> {ally.HealthPercentage:0.00})");
     }
+    // 15. Active abilities (F), live catalogue: each hero's rule casts it when its intent says so, the zone accepts
+    //     the cast (no refusals), and its effect lands.
+    if (patchA is { } ap)
+    {
+        var at = new Vector3(ap.X + 0.5f, ap.Y, ap.Z + 0.5f);
+        var far = new Vector3(128.5f, 40f, 48.5f);
+        uint nextId = 20;
+        var rival = units[3]; var friend = units[4];   // team 2, team 1
+        float MaxHp(Unit u) => u.UnitMaxHealth(u.UnitCard!.Health!.Health!.MaxHealth);
+        bool Has(Unit u, string effect) => u.ActiveEffects.Any(e => e.Key == Catalogue.Key(effect));
+        (ServerBot Bot, Unit Unit) Hero(string heroId)
+        {
+            var id = nextId++; var key = Catalogue.Key(heroId);
+            players[id] = new PlayerLobbyState { PlayerId = id, Team = TeamType.Team1, Hero = key, Nickname = heroId, Devices = [], DeviceLevels = [], Perks = [] };
+            dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
+            var u = OnZone(() => (Unit)Call("CreatePlayerUnit", id, new ServiceZone(new NullSender()))!);
+            botsField.Clear();
+            var b = new ServerBot(id, key, TeamType.Team1, "[BOT] " + heroId, 100 + (int)id);
+            typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(b, 1e9f);
+            botsField[id] = b;
+            return (b, u);
+        }
+        // Everything else out of the way; the given units placed, revived and re-indexed (area effects search the octree).
+        void Stage(params (Unit U, Vector3 P)[] placed) => OnZone(() =>
+        {
+            foreach (var h in botZone.LivingHeroes().ToList()) { Place(h, far); h.IsActive = false; }
+            foreach (var (u, p) in placed)
+            {
+                Place(u, p); if (u.PlayerId != null) Revive(u);
+                Call("RemoveUnitFromOctree", u.Id); Call("AddUnitToOctree", u, u.Transform);
+            }
+            return true;
+        });
+        Unit Device(string unitId, Unit owner, Vector3 p) => OnZone(() =>
+        {
+            var d = (Unit)Call("CreateUnit", Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key(unitId))!,
+                new ZoneTransform { Position = p, Rotation = new Vector3s(0, 0, 0) }, owner, null, false, false)!;
+            return d;
+        });
+        // Ticks until the bot casts (or the time is up); the distance to `to` at the cast.
+        (float At, float Distance) RunUntilCast(ServerBot b, Unit me, float seconds, Unit? to = null, Action? each = null)
+        {
+            var before = b.AbilityCasts;
+            for (var t = 0f; t < seconds; t += 0.05f)
+            {
+                var d = to != null ? Vector3.Distance(me.Transform.Position, to.Transform.Position) : 0f;
+                OnZone(() => { each?.Invoke(); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                if (b.AbilityCasts > before) return (t, d);
+            }
+            return (-1f, 0f);
+        }
+        void Hold(Unit u, Vector3 p) { Revive(u); Place(u, p); }
+
+        // Sarge: frag grenades at the enemy he fights, a few seconds apart (3 charges).
+        {
+            var (b, me) = Hero("unit_hero_sarge_stone");
+            var p = at + new Vector3(0f, 0f, 7f);
+            Stage((me, at), (rival, p));
+            var casts = new List<float>(); var hpBefore = rival.HealthPercentage; var minHp = 1f;
+            for (var t = 0f; t < 12f; t += 0.05f)
+            {
+                var n = b.AbilityCasts;
+                OnZone(() => { Hold(rival, p); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                if (b.AbilityCasts > n) casts.Add(t);
+            }
+            var gaps = casts.Zip(casts.Skip(1), (x, y) => y - x).ToList();
+            Console.WriteLine($"sarge: casts at [{string.Join(", ", casts.Select(c => c.ToString("0.0")))}] s, refused {b.AbilityRefused}, charges {me.AbilityCharges}, hits {b.Hits}");
+            Check(casts.Count >= 2 && gaps.All(g => g >= 2.9f) && b.AbilityRefused == 0,
+                $"Sarge throws frag grenades at the enemy a few seconds apart ({casts.Count} in 12 s, gaps {string.Join("/", gaps.Select(g => g.ToString("0.0")))} s)");
+        }
+
+        // Yeti: the avalanche marker at the enemy within ~9 m; the slowing area spawns where it lands.
+        {
+            var (b, me) = Hero("unit_hero_abe");
+            var p = at + new Vector3(0f, 0f, 7f);
+            Stage((me, at), (rival, p));
+            var areas = new HashSet<uint>();
+            var (castAt, _) = RunUntilCast(b, me, 4f, null, () => Hold(rival, p));
+            for (var t = 0f; t < 3f; t += 0.05f)
+            {
+                OnZone(() =>
+                {
+                    Hold(rival, p); b.Tick(botZone, 0.05f);
+                    foreach (var u in botZone.OwnedUnits(me.PlayerId!.Value)) if (u.UnitCard?.Id == "unit_abe_avalanche_area") areas.Add(u.Id);
+                    return true;
+                });
+                Thread.Sleep(2);
+            }
+            Console.WriteLine($"yeti: cast at {castAt:0.0} s, areas {areas.Count}, refused {b.AbilityRefused}");
+            Check(castAt >= 0f && areas.Count == 1 && b.AbilityRefused == 0, $"the Yeti throws his avalanche at the enemy and the slowing area spawns ({areas.Count})");
+        }
+
+        // Sweet Science: Power Surge on an enemy device in range (it is disabled), and on himself when he is low and in danger.
+        {
+            var (b, me) = Hero("unit_hero_boxer");
+            Stage((me, at));
+            var turret = Device("unit_device_engineer_turret", rival, at + new Vector3(0f, 0f, 6f));
+            var (castAt, _) = RunUntilCast(b, me, 3f);
+            Console.WriteLine($"power surge: turret team {turret.Team} owner {turret.OwnerPlayerId}, cast at {castAt:0.0} s, turret disabled {turret.IsBuff(BuffType.Disabled)}");
+            Check(castAt >= 0f && turret.IsBuff(BuffType.Disabled), $"Sweet Science casts Power Surge at an enemy turret 6 m away and disables it");
+            OnZone(() => { turret.IsDead = true; Call("RemoveUnitFromOctree", turret.Id); return true; });
+            Stage((me, at), (rival, at + new Vector3(0f, 0f, 15f)));
+            OnZone(() => { me.AbilityCharges = 1; healthField2.SetValue(me, MaxHp(me) * 0.3f); return true; });
+            (castAt, _) = RunUntilCast(b, me, 2f, null, () => Hold(rival, at + new Vector3(0f, 0f, 15f)));
+            var regen = Has(me, "effect_status_regen_health_4s");
+            Check(castAt >= 0f && regen, $"at 30% health with an enemy near he casts it for the regen (regen {regen})");
+        }
+
+        // Buffing allies: in combat, with an ally in range. Astarella's boost lands on the ally.
+        foreach (var (heroId, range, effect) in new[]
+                 {
+                     ("unit_hero_astro", 5f, "effect_status_boost_10"), ("unit_hero_engineer", 5f, ""),
+                     ("unit_hero_kira", 10f, ""), ("unit_hero_trondson", 10f, "")
+                 })
+        {
+            var (b, me) = Hero(heroId);
+            var enemyAt = at + new Vector3(0f, 0f, 15f);
+            // An ally beyond range: no cast.
+            Stage((me, at), (rival, enemyAt), (friend, at + new Vector3(0f, 0f, -(range + 6f))));
+            var (early, _) = RunUntilCast(b, me, 1f, null, () => { Hold(rival, enemyAt); Hold(friend, at + new Vector3(0f, 0f, -(range + 6f))); });
+            // The ally beside him: cast.
+            var near = me.Transform.Position + new Vector3(1.5f, 0f, 0f);
+            Stage((me, me.Transform.Position), (rival, enemyAt), (friend, near));
+            var effectsBefore = friend.ActiveEffects.Count();
+            var (castAt, _) = RunUntilCast(b, me, 2f, null, () => { Hold(rival, enemyAt); Place(friend, near); });
+            var gotIt = effect == "" ? friend.ActiveEffects.Count() > effectsBefore : Has(friend, effect);
+            Console.WriteLine($"{heroId}: early {early:0.0}, cast at {castAt:0.0} s, ally effects {effectsBefore} -> {friend.ActiveEffects.Count()} [{string.Join(",", friend.ActiveEffects.Select(e => Databases.Catalogue.GetCard<CardEffect>(e.Key)?.Id))}]");
+            Check(early < 0f && castAt >= 0f && gotIt && b.AbilityRefused == 0,
+                $"{heroId} boosts allies in combat: none with the ally {range + 6f:0} m away, cast with the ally beside him ({(effect == "" ? "new effects" : effect)}: {gotIt})");
+        }
+
+        // Area attacks on enemy heroes: Vander's cage and Kreepy's klown, cast once the enemy is in range.
+        foreach (var (heroId, range, check) in new[]
+                 {
+                     ("unit_hero_magnus", 5.5f, "unit_dummy_magnus_lightning_cage"), ("unit_hero_kreepy", 7f, "effect_hero_kreepy_killer_klown_debuff")
+                 })
+        {
+            var (b, me) = Hero(heroId);
+            var p = at + new Vector3(0f, 0f, 12f);
+            Stage((me, at), (rival, p));
+            var (castAt, distance) = RunUntilCast(b, me, 8f, rival, () => { Revive(rival); Place(rival, p); Call("RemoveUnitFromOctree", rival.Id); Call("AddUnitToOctree", rival, rival.Transform); });
+            var landed = check.StartsWith("unit_")
+                ? OnZone(() => botZone.OwnedUnits(me.PlayerId!.Value).Any(u => u.UnitCard?.Id == check) || botZone.TeamDevices(TeamType.Team1).Any(u => u.UnitCard?.Id == check))
+                : Has(rival, check);
+            Console.WriteLine($"{heroId}: cast at {castAt:0.0} s from {distance:0.0} m, landed {landed}");
+            Check(castAt >= 0f && distance <= range + 0.5f && landed && b.AbilityRefused == 0,
+                $"{heroId} closes in and casts with the enemy {distance:0.0} m away ({check}: {landed})");
+        }
+
+        // Nigel: Spot Prey (hitscan) on the enemy he fights.
+        {
+            var (b, me) = Hero("unit_hero_hunter");
+            var p = at + new Vector3(0f, 0f, 14f);
+            Stage((me, at), (rival, p));
+            var (castAt, _) = RunUntilCast(b, me, 3f, null, () => Hold(rival, p));
+            var spotted = Has(rival, "effect_hero_hunter_spot_prey");
+            Console.WriteLine($"nigel: cast at {castAt:0.0} s, spotted {spotted}, rival effects [{string.Join(",", rival.ActiveEffects.Select(e => Databases.Catalogue.GetCard<CardEffect>(e.Key)?.Id))}]");
+            Check(castAt >= 0f && spotted && b.AbilityRefused == 0, $"Nigel marks the enemy with Spot Prey ({spotted})");
+        }
+
+        // Genie: Jinx at an enemy device when no enemy hero is around; the eye flies and stays.
+        {
+            var (b, me) = Hero("unit_hero_djinn");
+            Stage((me, at));
+            var turret = Device("unit_device_engineer_turret", rival, at + new Vector3(0f, 0f, 6f));
+            var (castAt, _) = RunUntilCast(b, me, 3f);
+            Unit? eye = null;
+            for (var t = 0f; t < 2f; t += 0.05f)
+            {
+                OnZone(() => { b.Tick(botZone, 0.05f); eye ??= botZone.OwnedUnitProjectiles(me.PlayerId!.Value).FirstOrDefault(); return true; }); Thread.Sleep(2);
+            }
+            var moved = eye != null ? Vector3.Distance(eye.Transform.Position, at) : 0f;
+            Console.WriteLine($"genie: cast at {castAt:0.0} s, eye {eye?.UnitCard?.Id} at {eye?.Transform.Position} ({moved:0.0} m out), turret at {turret.Transform.Position}");
+            Check(castAt >= 0f && eye?.UnitCard?.Id == "unit_projectile_djinn_jinx" && moved > 2f && b.Orbs > 0,
+                $"the Genie jinxes an enemy turret: the eye flies {moved:0.0} m toward it");
+            OnZone(() => { turret.IsDead = true; Call("RemoveUnitFromOctree", turret.Id); return true; });
+        }
+
+        // Cogwheel: no mortar, no volley (and no refused cast); with a mortar of his, the volley goes at the enemy.
+        {
+            var (b, me) = Hero("unit_hero_cogwheel");
+            var p = at + new Vector3(0f, 0f, 8f);
+            Stage((me, at), (rival, p));
+            var (noMortar, _) = RunUntilCast(b, me, 2f, null, () => Hold(rival, p));
+            Check(noMortar < 0f && b.AbilityNotReady > 0 && b.AbilityRefused == 0,
+                $"without a mortar Cogwheel holds his volley (not ready {b.AbilityNotReady}, refused {b.AbilityRefused})");
+            var mortar = Device("unit_device_cogwheel_mortar", me, at + new Vector3(-2f, 0f, -2f));
+            var (castAt, _) = RunUntilCast(b, me, 4f, null, () => Hold(rival, p));
+            Console.WriteLine($"cogwheel: mortar {mortar.UnitCard?.Id} owner {mortar.OwnerPlayerId}, cast at {castAt:0.0} s, refused {b.AbilityRefused}");
+            Check(castAt >= 0f && b.AbilityRefused == 0, $"with his mortar built he fires the volley at the enemy");
+            OnZone(() => { mortar.IsDead = true; Call("RemoveUnitFromOctree", mortar.Id); return true; });
+            var heroData2 = (UnitDataPlayer)Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key("unit_hero_cogwheel"))!.Data!;
+            Check(Databases.Catalogue.GetCard<CardAbility>(heroData2.ActiveAbilityKey)?.Validate is { Type: AbilityValidateType.Devices } &&
+                  heroData2.SpecialDevices?.FirstOrDefault() == Catalogue.Key("device_cogwheel_mortar"),
+                "Cogwheel's volley needs a device, so AddBot gives him his mortar (device_cogwheel_mortar)");
+        }
+
+        // Roly: Emplacement Mode on with an enemy in sight, off again once the enemy is gone.
+        {
+            var (b, me) = Hero("unit_hero_roly");
+            var p = at + new Vector3(0f, 0f, 12f);
+            Stage((me, at), (rival, p));
+            var (castAt, _) = RunUntilCast(b, me, 3f, null, () => Hold(rival, p));
+            var on = me.AbilityTriggered;
+            OnZone(() => { rival.IsActive = false; Place(rival, far); return true; });
+            var offAt = -1f;
+            for (var t = 0f; t < 5f && offAt < 0f; t += 0.05f)
+            {
+                OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                if (!me.AbilityTriggered) offAt = t;
+            }
+            Console.WriteLine($"roly: on at {castAt:0.0} s ({on}), off {offAt:0.0} s after the enemy left");
+            Check(castAt >= 0f && on && offAt >= 2f, $"Roly turns Emplacement Mode on in a fight and off {offAt:0.0} s after the enemy is gone");
+        }
+
+        // Juan: Vanish back to his nest when he is about to die.
+        {
+            var (b, me) = Hero("unit_hero_ninja");
+            var p = at + new Vector3(0f, 0f, 10f);
+            Stage((me, at), (rival, p));
+            var nest = Device("unit_device_ninja_nest", me, at + new Vector3(0f, 0f, -12f));
+            OnZone(() => { healthField2.SetValue(me, MaxHp(me) * 0.2f); return true; });
+            var from = me.Transform.Position;
+            var (castAt, _) = RunUntilCast(b, me, 2f, null, () => Hold(rival, p));
+            var toNest = Vector3.Distance(me.Transform.Position, nest.Transform.Position);
+            Console.WriteLine($"juan: cast at {castAt:0.0} s, {Vector3.Distance(from, nest.Transform.Position):0.0} -> {toNest:0.0} m from the nest, hp {me.HealthPercentage:0.00}");
+            Check(castAt >= 0f && b.AbilityRefused == 0 && me.HealthPercentage > 0.2f,
+                $"at 20% health Juan vanishes to his nest (hp {me.HealthPercentage:0.00}, {toNest:0.0} m from the nest)");
+        }
+    }
 }
 
 Console.WriteLine(failures == 0 ? $"ALL {checks} CHECKS PASSED" : $"{failures} OF {checks} CHECKS FAILED");

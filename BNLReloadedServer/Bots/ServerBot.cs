@@ -56,6 +56,9 @@ public interface IBotZone
     // lying in the world, and taking one (a client sends Pickup when its hero touches it).
     // The hero's active ability (F): true when the zone accepted the cast.
     bool CastAbility(uint playerId, AbilityCastData cast) => false;
+    // The zone's own precondition (ValidateAbility: e.g. Cogwheel's volley needs a mortar of his), checked first so a
+    // cast the zone would refuse is never sent.
+    bool AbilityReady(uint playerId) => true;
     IEnumerable<Unit> Blockbusters() => [];
     IEnumerable<Unit> Pickups() => [];
     void Pickup(uint playerId, uint pickupId) { }
@@ -186,58 +189,205 @@ public sealed class ServerBot
         _loop = null; _loopDig = false;
     }
 
-    // The active ability (F), from profile rules keyed by the ability card id. "heal_area" (Eliza's Miracle Cure: a
-    // self cast that heals friendlies within its range and regenerates her): cast when the bot itself is below
-    // selfBelow and in danger (being shot, or an enemy hero within NearbyDanger), or when an ally below allyBelow is
-    // within the rule's max range. A low ally out of range, with the ability ready, is walked to (AbilityGoal).
-    public const float NearbyDanger = 20f, AbilityWalkTo = 30f;
-    public int AbilityCasts, AbilityRefused;
+    // The active ability (F), from profile rules keyed by the ability card id. The rule's intent says when to cast;
+    // the card's application says how (as PlayerActAbilityUse does on a client):
+    //   heal_area   (Eliza's Miracle Cure) the bot below selfBelow and in danger, or an ally below allyBelow within
+    //               range; a low ally out of range is walked to first (AbilityGoal).
+    //   buff_allies (Astarella, Tony, Kira, Trondson) in combat with at least `count` allies within range.
+    //   area_attack (Vander, Kreepy, Sweet Science) at least `count` enemy heroes and/or devices (`targets`) within
+    //               range; with selfBelow, also when the bot is that low and in danger (Sweet Science's regen).
+    //   throw       (Sarge, Yeti, Cogwheel, Nigel, Genie) at the current enemy hero, or the nearest visible one in
+    //               combat, else an enemy device when `targets` allows, between min and max.
+    //   trigger     (Roly's emplacement) on with an enemy hero in range and sight; off after a quiet spell.
+    //   escape      (Juan's vanish) below selfBelow and in danger.
+    // In danger: being shot, or an enemy hero within NearbyDanger.
+    public const float NearbyDanger = 20f, AbilityWalkTo = 30f, TriggerQuiet = 2.5f;
+    public int AbilityCasts, AbilityRefused, AbilityNotReady;
     private Unit? _abilityGoal;
-    private float _abilityRange, _nextAbilityTry;
+    private float _abilityRange, _nextAbilityTry, _triggerQuietSince = -1f;
 
-    private void UseAbility(IBotZone zone, Unit me)
+    private sealed record AbilityPlan(Vector3 Point, Unit? Target, string Why);
+
+    private IEnumerable<Unit> EnemyDevices(IBotZone zone) => FreeForAll ? [] : zone.TeamDevices(EnemyTeam);
+    private bool IsFoe(Unit u) => !IsAlly(u) && (u.PlayerId != null || u.IsHeroPracticeTarget);
+
+    private bool InDanger(IBotZone zone, Unit me) =>
+        Threat != null || _threat != null ||
+        Foes(zone).Any(e => e.PlayerId != null && Vector3.Distance(me.Transform.Position, e.Transform.Position) <= NearbyDanger);
+
+    private bool InCombat(IBotZone zone, Unit me) =>
+        InDanger(zone, me) || _current?.Target is { IsDead: false } t && IsFoe(t);
+
+    private void UseAbility(IBotZone zone, Unit me, BotGrid grid)
     {
         _abilityGoal = null;
-        if (me.AbilityCharges <= 0 || me.AbilityKey is not { } key || me.IsBuff(BuffType.Disabled) || _clock < _nextAbilityTry) return;
-        var id = me.AbilityCard?.Id ?? "";
-        foreach (var r in BotProfiles.For(id, 0))
+        if (me.AbilityKey is not { } key || me.AbilityCard is not { Behavior: { } behavior } card) return;
+        var id = card.Id ?? "";
+        var rules = BotProfiles.For(id, 0);
+        if (me.AbilityTriggered)
         {
-            if (r.Intent != "heal_area") continue;
-            var range = MathF.Max(1f, r.Max - 0.5f);
-            var selfBelow = r.SelfBelow >= 0f ? r.SelfBelow : BotProfiles.File.Defaults.SelfBelow;
-            var allyBelow = r.AllyBelow >= 0f ? r.AllyBelow : BotProfiles.File.Defaults.AllyBelow;
-            var pos = me.Transform.Position;
-            var danger = Threat != null || _threat != null ||
-                         Foes(zone).Any(e => e.PlayerId != null && Vector3.Distance(pos, e.Transform.Position) <= NearbyDanger);
-            var hurt = zone.LivingHeroes().Where(u => IsAlly(u) && u.Id != me.Id && Fraction(u) < allyBelow)
-                .OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).ToList();
-            var inRange = hurt.FirstOrDefault(u => Vector3.Distance(pos, u.Transform.Position) <= range);
-            string? why = Fraction(me) < selfBelow && danger ? $"self at {Fraction(me):0.00}"
-                : inRange != null ? $"ally {inRange.PlayerId} at {Fraction(inRange):0.00}, {Vector3.Distance(pos, inRange.Transform.Position):0.0} m" : null;
-            if (why == null)
-            {
-                // Saving an ally needs them inside the ability's range: walk to the nearest low one that is close enough.
-                _abilityGoal = hurt.FirstOrDefault(u => Vector3.Distance(pos, u.Transform.Position) <= AbilityWalkTo);
-                _abilityRange = range;
-                return;
-            }
-            var shotId = NewShotId();
-            var cast = new AbilityCastData
-            {
-                AbilityKey = key, ShotPos = Eye(me), Shots = [new ShotData { ShotId = shotId, TargetPos = pos }]
-            };
-            if (!zone.CastAbility(PlayerId, cast)) { AbilityRefused++; _nextAbilityTry = _clock + 1f; return; }
-            // PlayerActAbilityUse.ApplictionSelf: after the accept, a hit at the hero's feet (its own unit only when
-            // the application includes it).
-            var includeSelf = me.AbilityCard?.Behavior is AbilityBehaviorCast { Application: AbilityApplicationSelf { IncludeSelfUnit: true } };
-            zone.Hit(NowMs(), shotId, new HitData
-            {
-                InsidePoint = pos + Vector3.UnitY * 0.05f - Vector3.UnitY, OutsideShift = BlockShift.None,
-                Normal = new Vector3s(0, 1, 0), TargetId = includeSelf ? me.Id : null, Crit = false
-            });
-            AbilityCasts++;
-            OnEvent?.Invoke($"ability {id}: {why}");
+            // A trigger ability stays on while there is something to use it on; a second cast turns it off.
+            var rule = rules.FirstOrDefault(r => r.Intent == "trigger");
+            if (rule == null || TriggerPlan(zone, me, grid, rule, true) != null) { _triggerQuietSince = -1f; return; }
+            if (_triggerQuietSince < 0f) _triggerQuietSince = _clock;
+            if (_clock - _triggerQuietSince < TriggerQuiet || _clock < _nextAbilityTry) return;
+            _nextAbilityTry = _clock + 1f;
+            if (zone.CastAbility(PlayerId, CastData(key, Eye(me), NewShotId(), me.Transform.Position)))
+                OnEvent?.Invoke($"ability {id}: off");
             return;
+        }
+        _triggerQuietSince = -1f;
+        if (me.AbilityCharges <= 0 || me.IsBuff(BuffType.Disabled) || _clock < _nextAbilityTry) return;
+        foreach (var r in rules)
+        {
+            if (Resting(r)) continue;
+            var plan = r.Intent switch
+            {
+                "heal_area" => HealAreaPlan(zone, me, r),
+                "buff_allies" => BuffAlliesPlan(zone, me, r),
+                "area_attack" => AreaAttackPlan(zone, me, r),
+                "throw" => ThrowPlan(zone, me, grid, r),
+                "trigger" => TriggerPlan(zone, me, grid, r, false),
+                "escape" => Fraction(me) < SelfBelow(r) && InDanger(zone, me)
+                    ? new AbilityPlan(me.Transform.Position, null, $"self at {Fraction(me):0.00}") : null,
+                _ => null
+            };
+            if (plan == null) continue;
+            // The zone's own precondition (a mortar, a nest): wait for it rather than send a cast it refuses.
+            if (!zone.AbilityReady(PlayerId)) { AbilityNotReady++; _nextAbilityTry = _clock + 2f; return; }
+            if (!CastAbilityAt(zone, me, key, behavior, plan)) { AbilityRefused++; _nextAbilityTry = _clock + 1f; return; }
+            AbilityCasts++;
+            _nextAbilityTry = _clock + 0.5f;
+            if (r.Every > 0f) _rest[r] = _clock + r.Every * (0.75f + 0.5f * (float)_random.NextDouble());
+            OnEvent?.Invoke($"ability {id}: {plan.Why}");
+            return;
+        }
+    }
+
+    private static float SelfBelow(BotProfileRule r) => r.SelfBelow >= 0f ? r.SelfBelow : BotProfiles.File.Defaults.SelfBelow;
+    private static float AbilityReach(BotProfileRule r) => MathF.Max(1f, r.Max - 0.5f);
+
+    private AbilityPlan? HealAreaPlan(IBotZone zone, Unit me, BotProfileRule r)
+    {
+        var range = AbilityReach(r);
+        var allyBelow = r.AllyBelow >= 0f ? r.AllyBelow : BotProfiles.File.Defaults.AllyBelow;
+        var pos = me.Transform.Position;
+        var hurt = zone.LivingHeroes().Where(u => IsAlly(u) && u.Id != me.Id && Fraction(u) < allyBelow)
+            .OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).ToList();
+        var inRange = hurt.FirstOrDefault(u => Vector3.Distance(pos, u.Transform.Position) <= range);
+        if (Fraction(me) < SelfBelow(r) && InDanger(zone, me)) return new AbilityPlan(pos, null, $"self at {Fraction(me):0.00}");
+        if (inRange != null)
+            return new AbilityPlan(pos, inRange, $"ally {inRange.PlayerId} at {Fraction(inRange):0.00}, {Vector3.Distance(pos, inRange.Transform.Position):0.0} m");
+        // Saving an ally needs them inside the ability's range: walk to the nearest low one that is close enough.
+        _abilityGoal ??= hurt.FirstOrDefault(u => Vector3.Distance(pos, u.Transform.Position) <= AbilityWalkTo);
+        _abilityRange = range;
+        return null;
+    }
+
+    private AbilityPlan? BuffAlliesPlan(IBotZone zone, Unit me, BotProfileRule r)
+    {
+        if (!InCombat(zone, me)) return null;
+        var range = AbilityReach(r);
+        var pos = me.Transform.Position;
+        var allies = zone.LivingHeroes().Count(u => IsAlly(u) && u.Id != me.Id && Vector3.Distance(pos, u.Transform.Position) <= range);
+        return allies >= Math.Max(1, r.Count) ? new AbilityPlan(pos, null, $"{allies} allies within {range:0.0} m") : null;
+    }
+
+    private AbilityPlan? AreaAttackPlan(IBotZone zone, Unit me, BotProfileRule r)
+    {
+        var range = AbilityReach(r);
+        var pos = me.Transform.Position;
+        bool Near(Unit u) => Vector3.Distance(pos, u.Transform.Position) <= range;
+        var heroes = r.Targets is "heroes" or "both" ? Foes(zone).Count(Near) : 0;
+        var devices = r.Targets is "devices" or "both" ? EnemyDevices(zone).Count(u => !u.IsBuff(BuffType.Disabled) && Near(u)) : 0;
+        if (heroes + devices >= Math.Max(1, r.Count)) return new AbilityPlan(pos, null, $"{heroes} enemies, {devices} devices within {range:0.0} m");
+        if (r.SelfBelow > 0f && Fraction(me) < r.SelfBelow && InDanger(zone, me)) return new AbilityPlan(pos, null, $"self at {Fraction(me):0.00}");
+        return null;
+    }
+
+    private AbilityPlan? ThrowPlan(IBotZone zone, Unit me, BotGrid grid, BotProfileRule r)
+    {
+        var eye = Eye(me);
+        Vector3 Point(Unit u) => r.Aim == "feet" ? u.Transform.Position + Vector3.UnitY * 0.1f : u.GetMidpoint();
+        bool Ok(Unit u)
+        {
+            var d = Vector3.Distance(eye, Point(u));
+            return d >= r.Min && d <= r.Max && grid.Visible(eye, u.GetMidpoint());
+        }
+        Unit? pick = null;
+        if (r.Targets != "devices")
+        {
+            if (_current?.Target is { IsDead: false } t && IsFoe(t) && Ok(t)) pick = t;
+            else if (InCombat(zone, me)) pick = Foes(zone).Where(Ok).OrderBy(u => Vector3.Distance(eye, u.Transform.Position)).FirstOrDefault();
+        }
+        if (pick == null && r.Targets != "heroes")
+            pick = EnemyDevices(zone).Where(u => !u.IsBuff(BuffType.Disabled) && Ok(u)).OrderBy(u => Vector3.Distance(eye, u.Transform.Position)).FirstOrDefault();
+        return pick == null ? null
+            : new AbilityPlan(Point(pick), pick, $"{(pick.PlayerId != null ? "hero " + pick.PlayerId : "device " + pick.Key)} at {Vector3.Distance(eye, Point(pick)):0.0} m");
+    }
+
+    private AbilityPlan? TriggerPlan(IBotZone zone, Unit me, BotGrid grid, BotProfileRule r, bool holding)
+    {
+        var eye = Eye(me);
+        var foe = Foes(zone).Where(u => Vector3.Distance(eye, u.GetMidpoint()) <= r.Max && grid.Visible(eye, u.GetMidpoint()))
+            .OrderBy(u => Vector3.Distance(eye, u.Transform.Position)).FirstOrDefault();
+        if (foe == null || !holding && !InCombat(zone, me)) return null;
+        return new AbilityPlan(me.Transform.Position, foe, $"enemy {foe.PlayerId} at {Vector3.Distance(eye, foe.GetMidpoint()):0.0} m");
+    }
+
+    private static AbilityCastData CastData(Key key, Vector3 eye, ulong shotId, Vector3 targetPos) =>
+        new() { AbilityKey = key, ShotPos = eye, Shots = [new ShotData { ShotId = shotId, TargetPos = targetPos }] };
+
+    // The cast as the hero's client sends it, then what that client does once the zone accepts it.
+    private bool CastAbilityAt(IBotZone zone, Unit me, Key key, AbilityBehavior behavior, AbilityPlan plan)
+    {
+        var eye = Eye(me);
+        var pos = me.Transform.Position;
+        var shotId = NewShotId();
+        var toward = plan.Point - eye;
+        var straight = toward.LengthSquared() > 1e-4f ? Vector3.Normalize(toward) : Vector3.UnitZ;
+        switch (behavior)
+        {
+            case AbilityBehaviorCast { Application: AbilityApplicationProjectile app }:
+            {
+                // ApplicationProjectile: the shot aims 100 m along the throw; ProjectileSpawner then creates the
+                // projectile, which the bot flies to its hit like a weapon's.
+                var (gravity, timeout, hitOnTimeout, radius) = ProjectileFlight(app.ProjectileKey);
+                var speed = MathF.Max(1f, app.Speed);
+                var dir = AimDirection(eye, plan.Point, speed, gravity);
+                if (!zone.CastAbility(PlayerId, CastData(key, eye, shotId, eye + dir * 100f))) return false;
+                zone.CreateProjectile(shotId, new ProjectileInfo
+                {
+                    ProjectileKey = app.ProjectileKey,
+                    Transform = new ZoneTransform { Position = eye, Rotation = LookEuler(dir) },
+                    Speed = speed, OwnerUnitId = me.Id, OwnerTeam = me.Team
+                });
+                _flights.Add(new Flight { ShotId = shotId, Position = eye, Velocity = dir * speed, Gravity = gravity, Timeout = timeout,
+                    HitOnTimeout = hitOnTimeout, Radius = radius, Allies = false });
+                return true;
+            }
+            case AbilityBehaviorCast { Application: AbilityApplicationUnitProjectile app }:
+                // The zone creates the projectile unit; the bot flies it (TickOrbs) as the caster's client would.
+                if (!zone.CastAbility(PlayerId, CastData(key, eye, shotId, eye + straight * 100f))) return false;
+                _orbLaunches.Enqueue((straight, app.Speed, _clock));
+                return true;
+            case AbilityBehaviorCast { Application: AbilityApplicationHitscan app }:
+                if (!zone.CastAbility(PlayerId, CastData(key, eye, shotId, plan.Point))) return false;
+                SendHit(zone, shotId, plan.Point, straight, app.IncludeTargetUnit ? plan.Target : null);
+                return true;
+            case AbilityBehaviorCast { Application: AbilityApplicationSelf self }:
+                if (!zone.CastAbility(PlayerId, CastData(key, eye, shotId, pos))) return false;
+                // ApplictionSelf: after the accept, a hit at the hero's feet (its own unit only when the application
+                // includes it).
+                zone.Hit(NowMs(), shotId, new HitData
+                {
+                    InsidePoint = pos + Vector3.UnitY * 0.05f - Vector3.UnitY, OutsideShift = BlockShift.None,
+                    Normal = new Vector3s(0, 1, 0), TargetId = self.IncludeSelfUnit ? me.Id : null, Crit = false
+                });
+                return true;
+            default:
+                // TriggerAbility: the cast alone.
+                return zone.CastAbility(PlayerId, CastData(key, eye, shotId, pos));
         }
     }
 
@@ -324,7 +474,7 @@ public sealed class ServerBot
         if (!_retreating && !FreeForAll && MaintainStations(zone, me, grid, dt)) return;
 
         NoteThreat(me);
-        UseAbility(zone, me);
+        UseAbility(zone, me, grid);
         if (_clock >= _nextDecision)
         {
             _nextDecision = _clock + DecideEvery;
@@ -1088,7 +1238,14 @@ public sealed class ServerBot
     {
         var bullet = tool switch { ToolShot s => s.Bullet, ToolSpinup s => s.Bullet, ToolThrow t => t.Bullet, _ => null };
         if (bullet is not ToolBulletProjectile p) return (0f, 0f, null, 0f, false, 0f);
-        var card = Databases.Catalogue.GetCard<CardProjectile>(p.ProjectileKey);
+        var (gravity, timeout, hitOnTimeout, radius) = ProjectileFlight(p.ProjectileKey);
+        return (Math.Max(1f, p.MinSpeed), gravity, p.ProjectileKey, timeout, hitOnTimeout, radius);
+    }
+
+    // A projectile card's flight: gravity (a grenade's is the world's), timeout and trigger radius.
+    private static (float Gravity, float Timeout, bool HitOnTimeout, float Radius) ProjectileFlight(Key projectileKey)
+    {
+        var card = Databases.Catalogue.GetCard<CardProjectile>(projectileKey);
         var gravity = card?.Behaviour switch
         {
             ProjectileBehaviourGrenade => Gravity,
@@ -1096,7 +1253,7 @@ public sealed class ServerBot
             _ => 0f
         };
         var radius = card?.Behaviour switch { ProjectileBehaviourGrenade g => g.TriggerRadius, ProjectileBehaviourRocket r => r.TriggerRadius, _ => 0.1f };
-        return (Math.Max(1f, p.MinSpeed), gravity, p.ProjectileKey, card?.Behaviour?.Timeout ?? 5f, card?.Behaviour?.HitOnTimeout ?? false, radius);
+        return (gravity, card?.Behaviour?.Timeout ?? 5f, card?.Behaviour?.HitOnTimeout ?? false, radius);
     }
 
     // Straight at the point, or the low ballistic arc for projectiles with gravity.
@@ -1749,8 +1906,9 @@ public sealed class ServerBot
             var candidates = data.CollideWith switch
             {
                 RelativeTeamType.Friendly => zone.LivingHeroes().Where(IsAlly),
-                RelativeTeamType.Opponent => Foes(zone),
-                _ => zone.LivingHeroes().Concat(Foes(zone)).Distinct()
+                // Opponent orbs (Genie's jinx) also stop on enemy devices, as on the client's unit colliders.
+                RelativeTeamType.Opponent => Foes(zone).Concat(EnemyDevices(zone)),
+                _ => zone.LivingHeroes().Concat(Foes(zone)).Concat(EnemyDevices(zone)).Distinct()
             };
             foreach (var h in candidates)
             {
