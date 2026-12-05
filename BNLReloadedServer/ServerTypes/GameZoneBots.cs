@@ -222,6 +222,12 @@ public partial class GameZone : IBotZone
             BuildPreviewSender?.Invoke(unitId, generation, true, info);
     }
     void IBotZone.CancelBuild(uint playerId) => ReceivedCancelBuildRequest(playerId);
+    IEnumerable<Unit> IBotZone.Blockbusters() =>
+        _units.Values.Where(u => !u.IsDead && u.IsActive && u.PickupUnitData == null &&
+                                 u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective &&
+                                 u.UnitCard.Labels?.Contains(UnitLabel.SupplyBlockbuster) == true);
+    IEnumerable<Unit> IBotZone.Pickups() => _units.Values.Where(u => !u.IsDead && u.IsActive && u.PickupUnitData != null && u.CanPickUp);
+    void IBotZone.Pickup(uint playerId, uint pickupId) => ReceivedPickup(playerId, pickupId);
     void IBotZone.ToolFire(uint playerId, byte toolIndex)
     {
         if (_playerIdToUnitId.TryGetValue(playerId, out var unitId))

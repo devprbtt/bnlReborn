@@ -52,6 +52,11 @@ public interface IBotZone
     bool ForcedMotion(uint playerId, float dt, Vector3s rotation);   // true: the zone moved the hero this tick
     void TouchPads(uint playerId, Vector3 velocity);
     void ResetMotion(uint playerId);
+    // The Blockbuster: living supply crates (objective health, so only a hero tool's melee breaks them), the pickups
+    // lying in the world, and taking one (a client sends Pickup when its hero touches it).
+    IEnumerable<Unit> Blockbusters() => [];
+    IEnumerable<Unit> Pickups() => [];
+    void Pickup(uint playerId, uint pickupId) { }
 }
 
 // A hero played by the server. Weapon modes are chosen with the hero profile rules (the same scoring as the
@@ -76,7 +81,8 @@ public sealed class ServerBot
 
     private IEnumerable<Unit> Foes(IBotZone zone) => FreeForAll ? zone.FreeForAllTargets(PlayerId) : zone.LivingTargets(Team);
     private bool IsAlly(Unit u) => FreeForAll ? u.PlayerId == PlayerId || u.OwnerPlayerId == PlayerId : u.Team == Team;
-    private IEnumerable<Unit> EnemyCubes(IBotZone zone) => FreeForAll ? [] : zone.EnemyObjectives(Team);
+    // Enemy cubes, and Blockbuster crates (Neutral): shots strike and stop at both.
+    private IEnumerable<Unit> EnemyCubes(IBotZone zone) => FreeForAll ? [] : zone.EnemyObjectives(Team).Concat(zone.Blockbusters());
     private IEnumerable<Unit> ExposedEnemyCubes(IBotZone zone) => FreeForAll ? [] : zone.ExposedObjectives(EnemyTeam);
     private IEnumerable<Unit> MyDevices(IBotZone zone) => FreeForAll ? zone.OwnedUnits(PlayerId) : zone.TeamDevices(Team);
 
@@ -212,6 +218,7 @@ public sealed class ServerBot
         var grid = new BotGrid(zone.Map, Team).WithCubes(zone.Objectives());
         foreach (var c in _forbidden) grid.Forbid(c);
         if (DigTool(me).WorldDamage is > 0f and var dig) grid.DigDamage = dig;
+        TakePickups(zone, me);
 
         // A dash owns the hero's movement until it ends.
         if (_dash != null) { TickDash(zone, me, grid, dt); return; }
@@ -344,7 +351,8 @@ public sealed class ServerBot
 
     private bool MaintainStations(IBotZone zone, Unit me, BotGrid grid, float dt)
     {
-        var quiet = Threat == null && _threat == null && !EnemyNearby(me, Foes(zone));
+        // A Blockbuster down is not quiet: the station errand waits (or ends) while there is one to fight for.
+        var quiet = Threat == null && _threat == null && !EnemyNearby(me, Foes(zone)) && BlockbusterGoal(zone, me.Transform.Position) == null;
         if (_maintaining && (!quiet || Builder.Done))
         {
             if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
@@ -614,10 +622,10 @@ public sealed class ServerBot
         }
         else if (target != null && _current != null && target.PlayerId != null && _current.Rule.Intent == "attack" &&
                  Vector3.Distance(pos, target.Transform.Position) > NearbyEnemy &&
-                 ExposedEnemyCubes(zone).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() is { } goCube)
+                 (BlockbusterGoal(zone, pos) ?? ExposedEnemyCubes(zone).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()) is { } goCube)
         {
-            // A far enemy in sight: shoot while still heading for the cube.
-            goal = CubeGoal(goCube); goalRadius = CubeReach(goCube); mode = "objective";
+            // A far enemy in sight: shoot while still heading for the Blockbuster, else the cube.
+            (goal, goalRadius) = ObjectiveGoal(goCube); mode = IsBlockbuster(goCube) ? "blockbuster" : "objective";
         }
         else if (target != null && _current != null)
         {
@@ -657,15 +665,18 @@ public sealed class ServerBot
                 else { goal = patient.Transform.Position; sight = Math.Max(_healRule.Min + 0.5f, _healRule.Max * 0.6f); }
                 mode = "to-heal";
             }
-            // Hunting: an enemy hero nearby, else the enemy cube that can be damaged now (into weapon reach of it),
-            // else the nearest enemy hero anywhere, else any enemy objective.
+            // Hunting: an enemy hero nearby, else the Blockbuster (its pickup, else the crate to break), else the enemy
+            // cube that can be damaged now (into weapon reach of it), else the nearest enemy hero anywhere, else any
+            // enemy objective.
             if (!goal.HasValue)
             {
                 var heroes = Foes(zone).ToList();
                 var nearHero = heroes.Where(u => Vector3.Distance(pos, u.Transform.Position) <= NearbyEnemy)
                     .OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault();
-                var cube = nearHero == null ? ExposedEnemyCubes(zone).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() : null;
+                var bb = nearHero == null ? BlockbusterGoal(zone, pos) : null;
+                var cube = nearHero == null && bb == null ? ExposedEnemyCubes(zone).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() : null;
                 if (nearHero != null) { goal = nearHero.GetMidpoint(); sight = 20f; mode = "hunt"; }   // the body, as the weapon check sees it
+                else if (bb != null) { (goal, goalRadius) = ObjectiveGoal(bb); mode = "blockbuster"; }
                 else if (cube != null) { goal = CubeGoal(cube); goalRadius = CubeReach(cube); mode = "objective"; }
                 else if ((heroes.OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.GetMidpoint()
                           ?? EnemyCubes(zone).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position) is { } far)
@@ -1090,6 +1101,9 @@ public sealed class ServerBot
 
     // Where the bot walks for a cube: the middle of its footprint at its floor (a cube's position is its corner), to
     // just outside the footprint, within tool reach.
+    // A pickup is walked onto; a crate or cube is stood beside.
+    private static (Vector3, float) ObjectiveGoal(Unit u) =>
+        u.PickupUnitData != null ? (Floor(u), 0.4f) : (CubeGoal(u), CubeReach(u));
     private static Vector3 CubeGoal(Unit cube) => new(cube.GetMidpoint().X, cube.Transform.Position.Y, cube.GetMidpoint().Z);
     private static float CubeReach(Unit cube) =>
         (cube.UnitCard?.Size is { } s ? Math.Max((float)s.x, s.z) * 0.5f : 0.5f) + 1.2f;
@@ -1337,6 +1351,34 @@ public sealed class ServerBot
     }
 
     public static bool IsObjective(Unit u) => u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective;
+    public static bool IsBlockbuster(Unit u) => u.UnitCard?.Labels?.Contains(UnitLabel.SupplyBlockbuster) == true;
+
+    // The Blockbuster to go for: a pickup lying in the world (the crate already broke), else the nearest crate.
+    private Unit? BlockbusterGoal(IBotZone zone, Vector3 pos)
+    {
+        if (FreeForAll) return null;
+        return zone.Pickups().Where(p => IsBlockbuster(p) && CanTake(p)).OrderBy(p => Vector3.Distance(pos, p.Transform.Position)).FirstOrDefault()
+               ?? zone.Blockbusters().OrderBy(c => Vector3.Distance(pos, c.Transform.Position)).FirstOrDefault();
+    }
+
+    // A pickup this bot may take: one for anyone (Neutral) or for its own team.
+    private bool CanTake(Unit pickup) => pickup.CanPickUp && (pickup.Team == TeamType.Neutral || pickup.Team == Team);
+
+    // As a player's client does, a pickup the hero touches is taken.
+    public int PickupsTaken;
+    private void TakePickups(IBotZone zone, Unit me)
+    {
+        var mid = me.GetMidpoint();
+        foreach (var p in zone.Pickups().ToList())
+        {
+            if (!CanTake(p)) continue;
+            var d = p.GetMidpoint() - mid;
+            if (d.X * d.X + d.Z * d.Z > PickupReach * PickupReach || MathF.Abs(d.Y) > 1.6f) continue;
+            zone.Pickup(PlayerId, p.Id); PickupsTaken++;
+            OnEvent?.Invoke($"took {p.UnitCard?.Id} at {p.Transform.Position}");
+        }
+    }
+    public const float PickupReach = 1.1f;
 
     // The point of a unit's box nearest to `from` (a cube is hit on its surface, not at its centre).
     private static Vector3 Nearest(Unit u, Vector3 from)
@@ -1347,11 +1389,13 @@ public sealed class ServerBot
     }
 
     // With no enemy hero nearby and the enemy's damageable cube within reach of its tool's melee, the bot hits the cube.
+    // A Blockbuster crate comes before any cube: while one is down, the bot breaks it instead.
     private Choice? CubeChoice(IBotZone zone, Unit me, List<Unit> enemies)
     {
         if (EnemyNearby(me, enemies) || me.Gears.Count == 0) return null;
         var eye = Eye(me);
-        var cube = ExposedEnemyCubes(zone).OrderBy(u => Vector3.Distance(eye, Nearest(u, eye))).FirstOrDefault();
+        var crates = FreeForAll ? [] : zone.Blockbusters().ToList();
+        var cube = (crates.Count > 0 ? crates : ExposedEnemyCubes(zone)).OrderBy(u => Vector3.Distance(eye, Nearest(u, eye))).FirstOrDefault();
         if (cube == null) return null;
         for (byte t = 0; t < 2; t++)
         {
@@ -1362,7 +1406,7 @@ public sealed class ServerBot
             if (Vector3.Distance(eye, Nearest(cube, eye)) > range + 0.5f) return null;
             return new Choice
             {
-                Gear = 0, Tool = t, Target = cube, Score = 10f, Label = (me.Gears[0].Card.Id ?? "tool") + "#cube",
+                Gear = 0, Tool = t, Target = cube, Score = 10f, Label = (me.Gears[0].Card.Id ?? "tool") + (IsBlockbuster(cube) ? "#blockbuster" : "#cube"),
                 Rule = new BotProfileRule { Intent = "attack", Min = 0f, Max = 999f, Best = 999f, Weight = 10f }
             };
         }

@@ -718,6 +718,59 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
                 $"when the enemy gets away it reloads and pulls again ({sb.Reloads - reloads} reloads, then {shots[^1]})");
         }
     }
+
+    // 13. The Blockbuster: with a crate down and an enemy hero near, the bot fights the enemy and leaves the crate;
+    //     with the enemy gone it goes to the crate and breaks it with its tool (objective health: only the tool's
+    //     melee counts), then walks onto the Blockbuster pickup and takes it, as a client does on touch.
+    if (patchA is { } bbp)
+    {
+        var at = new Vector3(bbp.X + 0.5f, bbp.Y, bbp.Z + 0.5f);
+        var crateCard = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key("unit_supply_blockbuster_classic"))!;
+        botsField.Clear();
+        var bbBot = new ServerBot(1, vander, TeamType.Team1, "[BOT] Blockbuster", 81);
+        typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(bbBot, 1e9f);
+        botsField[1] = bbBot;
+        var enemyBb = units[3];
+        var crate = OnZone(() =>
+        {
+            foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
+            Place(units[1], at); Revive(units[1]);
+            Place(enemyBb, at + new Vector3(0f, 0f, -6f)); Revive(enemyBb);
+            return (Unit)Call("CreateUnit", crateCard, new ZoneTransform { Position = at + new Vector3(2f, 0f, 2f), Rotation = new Vector3s(0, 0, 0) },
+                null, null, false, false)!;
+        });
+        Check(crate.Team == TeamType.Neutral && botZone.Blockbusters().Contains(crate), $"a Blockbuster crate is down (team {crate.Team}, {crate.UnitCard?.Health?.Health?.HealthType})");
+        var crateHp = crate.HealthPercentage;
+        var heroHitsBefore = bbBot.Hits - bbBot.ObjectiveShots; int onCrateWhileEnemy = 0, fightingTicks = 0;
+        for (var t = 0f; t < 4f; t += 0.05f)
+        {
+            OnZone(() => { Revive(enemyBb); bbBot.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+            if (bbBot.LastMode.Contains("#blockbuster")) onCrateWhileEnemy++;
+            if (bbBot.LastMode.Contains("#attack")) fightingTicks++;
+        }
+        Check(onCrateWhileEnemy == 0 && fightingTicks > 20 && bbBot.Hits - bbBot.ObjectiveShots > heroHitsBefore && crate.HealthPercentage == crateHp,
+            $"with an enemy 6 m away it fights the enemy first and leaves the crate ({fightingTicks} fighting ticks, {bbBot.Hits - bbBot.ObjectiveShots - heroHitsBefore} hero hits, crate {crate.HealthPercentage:0.00})");
+
+        // The enemy is dead: break the crate, then take what it drops.
+        OnZone(() => { enemyBb.IsActive = false; Place(enemyBb, new Vector3(128.5f, 40f, 48.5f)); return true; });
+        var bbModes = new HashSet<string>(); var crateHits = bbBot.ObjectiveShots; Unit? pickup = null;
+        for (var t = 0f; t < 30f && !crate.IsDead; t += 0.05f)
+        {
+            OnZone(() => { bbBot.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+            bbModes.Add(bbBot.LastMode.Split(' ')[0] + (bbBot.LastMode.Contains("#blockbuster") ? "#bb" : ""));
+        }
+        Console.WriteLine($"blockbuster: modes [{string.Join(",", bbModes)}] crate hits {bbBot.ObjectiveShots - crateHits} hp {crateHp:0.00} -> {crate.HealthPercentage:0.00} dead {crate.IsDead}");
+        Check(crate.IsDead && bbBot.ObjectiveShots > crateHits && bbModes.Contains("cube#bb"),
+            $"with the enemy gone it breaks the crate with its tool ({bbBot.ObjectiveShots - crateHits} hits)");
+        pickup = OnZone(() => botZone.Pickups().FirstOrDefault(p => ServerBot.IsBlockbuster(p)));
+        Check(pickup != null, $"the crate drops the Blockbuster pickup ({pickup?.UnitCard?.Id} at {pickup?.Transform.Position})");
+        var taken = bbBot.PickupsTaken;
+        for (var t = 0f; t < 10f && bbBot.PickupsTaken == taken; t += 0.05f) { OnZone(() => { bbBot.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2); }
+        var buffed = units[1].ActiveEffects.Any(e => e.Key == Catalogue.Key("effect_blockbuster_classic_buff"));
+        Console.WriteLine($"pickup: taken {bbBot.PickupsTaken - taken}, pickup can be taken {pickup?.CanPickUp}, dead {pickup?.IsDead}, bot buffed {buffed}, at {units[1].Transform.Position}, mode {bbBot.LastMode}");
+        Check(bbBot.PickupsTaken > taken && pickup is { CanPickUp: false } && buffed,
+            $"it walks onto the pickup and takes the Blockbuster (buff on the bot: {buffed})");
+    }
 }
 
 Console.WriteLine(failures == 0 ? $"ALL {checks} CHECKS PASSED" : $"{failures} OF {checks} CHECKS FAILED");
