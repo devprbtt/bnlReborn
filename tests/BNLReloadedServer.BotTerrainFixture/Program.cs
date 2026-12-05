@@ -719,19 +719,44 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
             var close = shots.Skip(punchesFrom).ToList();
             Check(close.Count >= 3 && close.All(s => s == Punch) && gears.All(g => g.StartsWith("gear_boxer_graviton_stance")),
                 $"with the enemy close it keeps punching with the graviton stance ({close.Count} hits: {string.Join(", ", close.Distinct())}; gears {string.Join(", ", gears)})");
-            // The enemy gets away to 5 m: reload, then pull again.
-            var reloads = sb.Reloads; var pullsBefore = shots.Count(s => s == Pull);
+            // The enemy gets away to 5 m with the pull spent: the reload runs while he walks back in, and he punches
+            // (no circling at pull range).
+            var reloads = sb.Reloads; var punchesBefore = shots.Count(s => s == Punch);
             OnZone(() => { Place(sweeney, at); Place(target, at + new Vector3(0f, 0f, 5f)); return true; });   // within the flat patch
-            var trace = new List<string>();
+            var trace = new List<string>(); var escapeModes = new HashSet<string>(); var nearest = float.MaxValue; var pullStrafe = 0;
             Box(5f, () =>
             {
                 var alt = sweeney.CurrentGear?.GetTool(1)?.GetAmmoData();
-                trace.Add($"{Vector3.Distance(sweeney.Transform.Position, target.Transform.Position):0.0}:{Label().Split('#').Skip(1).FirstOrDefault()}:{alt?.Mag}/{alt?.Pool}:{sweeney.Gears[2].IsPossibleToReload()}:{sb.LastMode.Split(' ')[0]}");
-                return shots.Count(s => s == Pull) > pullsBefore;
+                var d = Vector3.Distance(sweeney.Transform.Position, target.Transform.Position);
+                nearest = MathF.Min(nearest, d);
+                escapeModes.Add(sb.LastMode.Split(' ')[0]);
+                if (sb.LastMode.StartsWith("strafe") && sb.LastMode.Contains("#alt#")) pullStrafe++;
+                trace.Add($"{d:0.0}:{Label().Split('#').Skip(1).FirstOrDefault()}:{alt?.Mag}/{alt?.Pool}:{sb.LastMode.Split(' ')[0]}");
+                return shots.Count(s => s == Punch) > punchesBefore + 2;
             });
             Console.WriteLine("escape trace: " + string.Join(" ", trace.Where((_, i) => i % 4 == 0)));
-            Check(sb.Reloads > reloads && shots.Count(s => s == Pull) > pullsBefore,
-                $"when the enemy gets away it reloads and pulls again ({sb.Reloads - reloads} reloads, then {shots[^1]})");
+            Check(sb.Reloads > reloads && escapeModes.Contains("close-in") && pullStrafe == 0 && nearest <= 3.2f &&
+                  shots.Count(s => s == Punch) > punchesBefore + 2,
+                $"with the pull reloading he walks back in and punches ({sb.Reloads - reloads} reloads, closest {nearest:0.0} m, modes {string.Join(",", escapeModes)}, {pullStrafe} ticks circling at pull range, " +
+                $"{shots.Count(s => s == Punch) - punchesBefore} punches)");
+
+            // No pulls left at all (the pool is empty): he still closes to punching range, from 8 m.
+            OnZone(() =>
+            {
+                foreach (var g in new[] { 1, 2 })
+                    if (sweeney.Gears[g].GetTool(1)?.GetAmmoData() is { } ammo && sweeney.Gears[g].Card.Id == "gear_boxer_graviton_stance") { ammo.Mag = 0; ammo.Pool = 0; }
+                Place(sweeney, at); Place(target, at + new Vector3(0f, 0f, 8f)); return true;
+            });
+            var dryModes = new HashSet<string>(); var dryPunches = shots.Count(s => s.EndsWith("#primary#attack")); var dryNearest = float.MaxValue; var dryFrom = shots.Count;
+            Box(6f, () =>
+            {
+                dryNearest = MathF.Min(dryNearest, Vector3.Distance(sweeney.Transform.Position, target.Transform.Position));
+                dryModes.Add(sb.LastMode.Split(' ')[0]);
+                return shots.Count(s => s.EndsWith("#primary#attack")) > dryPunches + 2;
+            });
+            Console.WriteLine($"no pulls left: closest {dryNearest:0.0} m, modes {string.Join(",", dryModes)}, shots {string.Join(" > ", shots.Skip(shots.Count - 5))}");
+            Check(dryNearest <= 3.2f && shots.Count(s => s.EndsWith("#primary#attack")) > dryPunches + 2 && shots.Skip(dryFrom).All(s => s != Pull),
+                $"with no pulls left he walks in from 8 m and punches (closest {dryNearest:0.0} m, modes {string.Join(",", dryModes)})");
         }
     }
 

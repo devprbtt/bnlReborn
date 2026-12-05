@@ -629,15 +629,37 @@ public sealed class ServerBot
             foreach (var old in _hitAt.Where(h => _clock - h.Value > ThreatMemory).Select(h => h.Key).ToList()) { _hitAt.Remove(old); _seenHits.Remove(old); }
     }
 
-    // How close a reacting bot gets to an attacker it can see: inside its longest attack rule's best range.
-    private static float AttackReach(Unit me)
+    // How close a hunting or reacting bot gets to an enemy it can see: inside the best range of the attacks the hero can make now or after a reload: an empty pool rules a mode out (Sweet
+    // Science with no pulls left has only his punches, so he walks in to punching range instead of standing off). Only modes
+    private static float UsableReach(Unit me, float distance)
     {
         var reach = 0f;
         for (var g = 1; g < me.Gears.Count && g <= 2; g++)
         for (byte tool = 0; tool < 2; tool++)
+        {
+            if (me.Gears[g].GetTool(tool) is not { } logic || !Executable(logic.Tool)) continue;
+            if (!logic.IsEnoughAmmoToUse() && !me.Gears[g].IsPossibleToReload()) continue;
             foreach (var r in BotProfiles.For(me.Gears[g].Card.Id ?? "", tool))
-                if (r.Intent == "attack") reach = Math.Max(reach, Math.Min(r.BestRange, r.Max) * 0.9f);
+                if (r.Intent == "attack" && r.Min <= distance) reach = Math.Max(reach, Math.Min(r.BestRange, r.Max) * 0.9f);
+        }
         return reach > 0f ? reach : 15f;
+    }
+
+    // While the current mode's magazine is empty (a reload is due), the reach of a shorter melee attack on the same
+    // gear that is ready now: Sweet Science walks in to punch between pulls instead of circling at pull range.
+    private static float CloseInReach(Unit me, Choice c)
+    {
+        if (c.Rule.Intent != "attack" || c.Gear >= me.Gears.Count) return 0f;
+        var gear = me.Gears[c.Gear];
+        if (gear.GetTool(c.Tool) is not { } logic || logic.IsEnoughAmmoToUse()) return 0f;
+        var reach = 0f;
+        for (byte t = 0; t < 2; t++)
+        {
+            if (t == c.Tool || gear.GetTool(t) is not { Tool: ToolMelee } melee || !melee.IsEnoughAmmoToUse()) continue;
+            foreach (var r in BotProfiles.For(gear.Card.Id ?? "", t))
+                if (r.Intent == "attack" && r.Max < c.Rule.Max) reach = Math.Max(reach, Math.Min(r.BestRange, r.Max) * 0.9f);
+        }
+        return reach;
     }
 
     // The attacker the bot is reacting to, once its reaction delay has passed.
@@ -700,7 +722,8 @@ public sealed class ServerBot
                 foreach (var rule in BotProfiles.For(key, t))
                 {
                     if (Resting(rule)) continue;
-                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat, attackTargets, logic.Tool);                    if (c == null) continue;
+                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat, attackTargets, logic.Tool);
+                    if (c == null) continue;
                     c.Gear = g; c.Tool = t; c.Label = key + "#" + rule.Fire + "#" + rule.Intent;
                     if (g == CurrentGearIndex(me)) c.Score *= 1.05f;
                     if (FollowingUp(me) && c.Target == _followTarget) c.Score *= IsGear(key, _followGear) ? 3f : 0.3f;
@@ -868,7 +891,9 @@ public sealed class ServerBot
             else
             {
             var far = r.Intent == "heal_ally" ? Math.Max(r.Min + 0.5f, r.Max * 0.6f) : Math.Max(r.Min + 0.5f, Math.Min(r.BestRange, r.Max) * 0.9f);
-            if (d > far) { goal = target.Transform.Position; sight = far; mode = "close"; }
+            var closeIn = CloseInReach(me, _current);
+            if (closeIn > 0f) { goal = target.Transform.Position; sight = closeIn; mode = "close-in"; }
+            else if (d > far) { goal = target.Transform.Position; sight = far; mode = "close"; }
             else if (d < r.Min + 0.3f)
             {
                 var away = pos - target.Transform.Position; away.Y = 0;
@@ -884,7 +909,7 @@ public sealed class ServerBot
             // heal, else the nearest enemy hero, else the nearest enemy objective.
             if (Threat is { } attacker)
             {
-                goal = attacker.GetMidpoint(); sight = AttackReach(me); mode = "react";
+                goal = attacker.GetMidpoint(); sight = UsableReach(me, Vector3.Distance(pos, attacker.Transform.Position)); mode = "react";
             }
             else if (_healGoal is { IsDead: false } patient && _healRule != null)
             {
@@ -908,12 +933,12 @@ public sealed class ServerBot
                     .OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault();
                 var bb = nearHero == null ? BlockbusterGoal(zone, pos) : null;
                 var cube = nearHero == null && bb == null ? ExposedEnemyCubes(zone).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() : null;
-                if (nearHero != null) { goal = nearHero.GetMidpoint(); sight = 20f; mode = "hunt"; }   // the body, as the weapon check sees it
+                if (nearHero != null) { goal = nearHero.GetMidpoint(); sight = MathF.Min(20f, UsableReach(me, Vector3.Distance(pos, nearHero.Transform.Position))); mode = "hunt"; }   // the body, as the weapon check sees it
                 else if (bb != null) { (goal, goalRadius) = ObjectiveGoal(bb); mode = "blockbuster"; }
                 else if (cube != null) { goal = CubeGoal(cube); goalRadius = CubeReach(cube); mode = "objective"; }
                 else if ((heroes.OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.GetMidpoint()
                           ?? EnemyCubes(zone).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position) is { } far)
-                { goal = far; sight = 20f; mode = "hunt"; }
+                { goal = far; sight = MathF.Min(20f, UsableReach(me, Vector3.Distance(pos, far))); mode = "hunt"; }
             }
         }
         LastMode = mode + (_current != null ? " " + _current.Label : "");
@@ -973,7 +998,7 @@ public sealed class ServerBot
 
         // Never fire standing still: strafe across the target's line, holding the rule's distance band (a scoped
         // sniper is the exception).
-        if (firing && !rooted && mode is not ("scoped" or "cube" or "objective" or "retreat") && (mode == "strafe" || wish.LengthSquared() < 0.01f))
+        if (firing && !rooted && mode is not ("scoped" or "cube" or "objective" or "retreat" or "close-in") && (mode == "strafe" || wish.LengthSquared() < 0.01f))
             wish = StrafeDirection(grid, pos, target!, _current!.Rule) * speed;
         if (mode == "scoped") { wish = Vector3.Zero; Scoped++; }
 
