@@ -14,6 +14,8 @@ public interface IBotZone
     Unit? PlayerUnit(uint playerId);
     IEnumerable<Unit> LivingHeroes();
     IEnumerable<Unit> LivingTargets(TeamType enemyOf);   // enemy heroes and practice targets
+    // Free-for-all: every living hero but the player's own, and practice targets.
+    IEnumerable<Unit> FreeForAllTargets(uint playerId) => LivingHeroes().Where(u => u.PlayerId != playerId);
     IEnumerable<Unit> EnemyObjectives(TeamType enemyOf);
     bool CombatAllowed { get; }
     void Move(uint unitId, ulong time, ZoneTransform transform);
@@ -68,6 +70,15 @@ public sealed class ServerBot
     public Key Hero { get; }
     public TeamType Team { get; }
     public string Name { get; }
+    // Deathmatch (the waiting arena): every hero is on the Neutral wire team with its own combat side, so every
+    // other player is an enemy, the bot's only allies are its own units, and there are no cubes or build phase.
+    public bool FreeForAll { get; init; }
+
+    private IEnumerable<Unit> Foes(IBotZone zone) => FreeForAll ? zone.FreeForAllTargets(PlayerId) : zone.LivingTargets(Team);
+    private bool IsAlly(Unit u) => FreeForAll ? u.PlayerId == PlayerId || u.OwnerPlayerId == PlayerId : u.Team == Team;
+    private IEnumerable<Unit> EnemyCubes(IBotZone zone) => FreeForAll ? [] : zone.EnemyObjectives(Team);
+    private IEnumerable<Unit> ExposedEnemyCubes(IBotZone zone) => FreeForAll ? [] : zone.ExposedObjectives(EnemyTeam);
+    private IEnumerable<Unit> MyDevices(IBotZone zone) => FreeForAll ? zone.OwnedUnits(PlayerId) : zone.TeamDevices(Team);
 
     // Counters for tests and logs.
     public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused, Reactions, Shoved, Teleports;
@@ -209,7 +220,7 @@ public sealed class ServerBot
         if (_lastPosition is { } last && Vector3.Distance(last, me.Transform.Position) > 4f) { _path.Clear(); _wp = 0; Teleports++; }
 
         // Build phase: the builder plans once per build phase and drives movement; nothing to fight yet.
-        if (zone.BuildAllowed)
+        if (zone.BuildAllowed && !FreeForAll)
         {
             if (_buildPhase != zone.Phase) { _buildPhase = zone.Phase; Builder.Reset(); }
             if (!Builder.Planned)
@@ -226,7 +237,7 @@ public sealed class ServerBot
             if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
         }
         UpdateRetreat(zone, me);
-        if (!_retreating && MaintainStations(zone, me, grid, dt)) return;
+        if (!_retreating && !FreeForAll && MaintainStations(zone, me, grid, dt)) return;
 
         NoteThreat(me);
         if (_clock >= _nextDecision)
@@ -291,7 +302,7 @@ public sealed class ServerBot
     // This bot's place among its team's healer bots, which splits the station sites between them.
     private (int Index, int Count) HealerSlot(IBotZone zone)
     {
-        var healers = zone.LivingHeroes().Where(u => u.Team == Team && u.PlayerId is { } id && BNLReloadedServer.ServerTypes.GameZone.IsBotPlayer(id) && IsHealer(u))
+        var healers = zone.LivingHeroes().Where(u => IsAlly(u) && u.PlayerId is { } id && BNLReloadedServer.ServerTypes.GameZone.IsBotPlayer(id) && IsHealer(u))
             .Select(u => u.PlayerId!.Value).Append(PlayerId).Distinct().OrderBy(id => id).ToList();
         return (healers.IndexOf(PlayerId), healers.Count);
     }
@@ -308,8 +319,8 @@ public sealed class ServerBot
     {
         var pos = me.Transform.Position;
         var hp = Fraction(me);
-        var enemyNear = Threat != null || _threat != null || EnemyNearby(me, zone.LivingTargets(Team));
-        _retreatTo = zone.TeamDevices(Team).Where(BotBuilder.IsHealStation).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault();
+        var enemyNear = Threat != null || _threat != null || EnemyNearby(me, Foes(zone));
+        _retreatTo = MyDevices(zone).Where(BotBuilder.IsHealStation).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault();
         if (!_retreating && hp < RetreatBelow && !enemyNear && _retreatTo != null)
         {
             _retreating = true; Retreats++;
@@ -333,7 +344,7 @@ public sealed class ServerBot
 
     private bool MaintainStations(IBotZone zone, Unit me, BotGrid grid, float dt)
     {
-        var quiet = Threat == null && _threat == null && !EnemyNearby(me, zone.LivingTargets(Team));
+        var quiet = Threat == null && _threat == null && !EnemyNearby(me, Foes(zone));
         if (_maintaining && (!quiet || Builder.Done))
         {
             if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
@@ -369,7 +380,7 @@ public sealed class ServerBot
         Unit? latest = null; var latestAt = float.MinValue;
         foreach (var (attacker, at) in _hitAt)
         {
-            if (_clock - at > ThreatWindow || attacker.IsDead || !attacker.IsActive || attacker.Team == Team || attacker.Id == me.Id) continue;
+            if (_clock - at > ThreatWindow || attacker.IsDead || !attacker.IsActive || IsAlly(attacker) || attacker.Id == me.Id) continue;
             if (at > latestAt) { latestAt = at; latest = attacker; }
         }
         if (latest != null)
@@ -430,14 +441,14 @@ public sealed class ServerBot
 
     private void Decide(IBotZone zone, Unit me, BotGrid grid)
     {
-        var enemies = zone.LivingTargets(Team).ToList();
-        var allies = zone.LivingHeroes().Where(u => u.Team == Team && u.Id != me.Id).ToList();
+        var enemies = Foes(zone).ToList();
+        var allies = zone.LivingHeroes().Where(u => IsAlly(u) && u.Id != me.Id).ToList();
         var eye = Eye(me);
         // Enemy heroes nearby come first. With none within NearbyEnemy, the enemy cube that can be damaged now is a
         // target too (shielded cubes take no damage).
         var attackTargets = enemies;
         if (!EnemyNearby(me, enemies) && !_retreating)
-            attackTargets = enemies.Concat(zone.ExposedObjectives(EnemyTeam)).ToList();
+            attackTargets = enemies.Concat(ExposedEnemyCubes(zone)).ToList();
         var defaults = BotProfiles.File.Defaults;
         Choice? best = null;
         for (var g = 1; g < me.Gears.Count && g <= 2; g++)
@@ -603,7 +614,7 @@ public sealed class ServerBot
         }
         else if (target != null && _current != null && target.PlayerId != null && _current.Rule.Intent == "attack" &&
                  Vector3.Distance(pos, target.Transform.Position) > NearbyEnemy &&
-                 zone.ExposedObjectives(EnemyTeam).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() is { } goCube)
+                 ExposedEnemyCubes(zone).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() is { } goCube)
         {
             // A far enemy in sight: shoot while still heading for the cube.
             goal = CubeGoal(goCube); goalRadius = CubeReach(goCube); mode = "objective";
@@ -650,14 +661,14 @@ public sealed class ServerBot
             // else the nearest enemy hero anywhere, else any enemy objective.
             if (!goal.HasValue)
             {
-                var heroes = zone.LivingTargets(Team).ToList();
+                var heroes = Foes(zone).ToList();
                 var nearHero = heroes.Where(u => Vector3.Distance(pos, u.Transform.Position) <= NearbyEnemy)
                     .OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault();
-                var cube = nearHero == null ? zone.ExposedObjectives(EnemyTeam).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() : null;
+                var cube = nearHero == null ? ExposedEnemyCubes(zone).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault() : null;
                 if (nearHero != null) { goal = nearHero.GetMidpoint(); sight = 20f; mode = "hunt"; }   // the body, as the weapon check sees it
                 else if (cube != null) { goal = CubeGoal(cube); goalRadius = CubeReach(cube); mode = "objective"; }
                 else if ((heroes.OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.GetMidpoint()
-                          ?? zone.EnemyObjectives(Team).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position) is { } far)
+                          ?? EnemyCubes(zone).OrderBy(u => Vector3.Distance(pos, u.Transform.Position)).FirstOrDefault()?.Transform.Position) is { } far)
                 { goal = far; sight = 20f; mode = "hunt"; }
             }
         }
@@ -1039,14 +1050,14 @@ public sealed class ServerBot
     // plus allied heroes (never the bot itself) for heals.
     private IEnumerable<Unit> ShotTargets(IBotZone zone, bool allies)
     {
-        var enemy = zone.LivingTargets(Team).Concat(zone.EnemyObjectives(Team));
-        return allies ? enemy.Concat(zone.LivingHeroes().Where(u => u.Team == Team && u.PlayerId != PlayerId)) : enemy;
+        var enemy = Foes(zone).Concat(EnemyCubes(zone));
+        return allies ? enemy.Concat(zone.LivingHeroes().Where(u => IsAlly(u) && u.PlayerId != PlayerId)) : enemy;
     }
 
     private void CountHit(Unit? target)
     {
         if (target == null) return;
-        if (target.Team == Team) AllyHits++; else Hits++;
+        if (IsAlly(target)) AllyHits++; else Hits++;
         if (target.UnitCard?.Health?.Health?.HealthType == HealthType.Objective) ObjectiveShots++;
     }
 
@@ -1146,7 +1157,7 @@ public sealed class ServerBot
         // Busy with an enemy that is not up a tree: keep fighting it.
         if (_current?.Target is { PlayerId: not null } fighting && grid.TreeUnder(fighting.Transform.Position) == null &&
             Vector3.Distance(pos, fighting.Transform.Position) <= NearbyEnemy) return false;
-        foreach (var e in zone.LivingTargets(Team).Where(u => u.PlayerId != null && Vector3.Distance(pos, u.Transform.Position) <= TreeNear)
+        foreach (var e in Foes(zone).Where(u => u.PlayerId != null && Vector3.Distance(pos, u.Transform.Position) <= TreeNear)
                      .OrderBy(u => Vector3.Distance(pos, u.Transform.Position)))
         {
             if (grid.TreeUnder(e.Transform.Position) is not { } support) continue;
@@ -1340,7 +1351,7 @@ public sealed class ServerBot
     {
         if (EnemyNearby(me, enemies) || me.Gears.Count == 0) return null;
         var eye = Eye(me);
-        var cube = zone.ExposedObjectives(EnemyTeam).OrderBy(u => Vector3.Distance(eye, Nearest(u, eye))).FirstOrDefault();
+        var cube = ExposedEnemyCubes(zone).OrderBy(u => Vector3.Distance(eye, Nearest(u, eye))).FirstOrDefault();
         if (cube == null) return null;
         for (byte t = 0; t < 2; t++)
         {
@@ -1413,7 +1424,7 @@ public sealed class ServerBot
         var lane = target.GetMidpoint() with { Y = eye.Y };
         // The flight is level at eye height: a block on that line would end the dash where it starts.
         if (grid.FirstBlockedBody(eye, lane) != null) return;
-        if (zone.LivingHeroes().Concat(zone.LivingTargets(Team)).Distinct()
+        if (zone.LivingHeroes().Concat(Foes(zone)).Distinct()
             .Any(u => u.Id != target.Id && u.PlayerId != PlayerId && HitsUnit(u, eye, lane, 0.3f, out _))) return;
         var full = tool.MaxChargeTime > 0f && distance > me.DashDistance(tool.MinDashDistance) + 0.5f;
         zone.DashChargeStart(PlayerId, c.Tool);
@@ -1467,7 +1478,7 @@ public sealed class ServerBot
         var eye = Eye(me);
         var ahead = eye + d.Direction * 2f;
         Unit? hit = null; var hitPoint = ahead; var best = float.MaxValue;
-        foreach (var u in zone.LivingHeroes().Concat(zone.LivingTargets(Team)).Distinct())
+        foreach (var u in zone.LivingHeroes().Concat(Foes(zone)).Distinct())
         {
             if (u.PlayerId == PlayerId) continue;
             if (!HitsUnit(u, eye, ahead, 0.3f, out var p)) continue;
@@ -1590,9 +1601,9 @@ public sealed class ServerBot
             Unit? touched = null; var hitPoint = to;
             var candidates = data.CollideWith switch
             {
-                RelativeTeamType.Friendly => zone.LivingHeroes().Where(h => h.Team == Team),
-                RelativeTeamType.Opponent => zone.LivingTargets(Team),
-                _ => zone.LivingHeroes().Concat(zone.LivingTargets(Team)).Distinct()
+                RelativeTeamType.Friendly => zone.LivingHeroes().Where(IsAlly),
+                RelativeTeamType.Opponent => Foes(zone),
+                _ => zone.LivingHeroes().Concat(Foes(zone)).Distinct()
             };
             foreach (var h in candidates)
             {
@@ -1617,8 +1628,8 @@ public sealed class ServerBot
     {
         if (_flights.Count == 0) return;
         var grid = new BotGrid(zone.Map, Team).WithCubes(zone.Objectives());
-        var enemies = zone.LivingTargets(Team).Concat(zone.EnemyObjectives(Team)).ToList();   // enemy cubes stop projectiles too
-        var withAllies = enemies.Concat(zone.LivingHeroes().Where(u => u.Team == Team && u.PlayerId != PlayerId)).ToList();
+        var enemies = Foes(zone).Concat(EnemyCubes(zone)).ToList();   // enemy cubes stop projectiles too
+        var withAllies = enemies.Concat(zone.LivingHeroes().Where(u => IsAlly(u) && u.PlayerId != PlayerId)).ToList();
         for (var i = _flights.Count - 1; i >= 0; i--)
         {
             var f = _flights[i];

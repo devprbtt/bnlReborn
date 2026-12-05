@@ -349,6 +349,78 @@ Check(apex > 6f && botUnit.Transform.Position.Y < 1.2f, $"after a {apex - 1:0.0}
     OnZone(() => { enemy.IsActive = true; Place(cogUnit, new Vector3(2.5f, 1f, 44.5f)); return true; });
 }
 
+// 12. Deathmatch (the waiting arena, free-for-all): add_bot is refused outside custom games and the arena; in the
+// arena bots join Neutral with their own combat side, fight each other and players, and leave the queue count alone.
+{
+    Check(OnZone(() => zone.AddBot(sargeHero.Key, TeamType.Team1, out var e) == null && e!.Contains("deathmatch")),
+        "add_bot is refused in a match that is neither a custom game nor the deathmatch arena");
+    var arenaPlayers = new ConcurrentDictionary<uint, PlayerLobbyState>();
+    arenaPlayers[21] = new PlayerLobbyState { PlayerId = 21, Team = TeamType.Neutral, Hero = hero.Key, Nickname = "human" };
+    dbPlayers[21] = new PlayerData { PlayerId = 21, Role = PlayerRole.User };
+    var initiator = new WaitingArenaInitiator(mode) { GameInstanceId = "bot-arena-fixture" };
+    initiator.AddPlayer(21);
+    var arena = new GameZone(Stub<IServiceZone>(), Stub<IServiceZone>(), Stub<IBuffer>(), Stub<ISender>(), map, initiator, arenaPlayers);
+    T OnArena<T>(Func<T> body)
+    {
+        var done = new TaskCompletionSource<T>();
+        arena.EnqueueAction(() => { try { done.SetResult(body()); } catch (Exception e) { done.SetException(e); } });
+        return done.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+    }
+    var arenaZone = (IBotZone)arena;
+    var human = OnArena(() => (Unit)typeof(GameZone).GetMethod("CreatePlayerUnit", Any)!.Invoke(arena, [21u, new ServiceZone(new NullSender())])!);
+    string? err1 = null, err2 = null;
+    var a = OnArena(() => arena.AddBot(sargeHero.Key, TeamType.Team1, out err1));
+    var b = OnArena(() => arena.AddBot(sargeHero.Key, TeamType.Team2, out err2));
+    Check(a != null && b != null, $"add_bot works in the deathmatch arena ({err1 ?? err2 ?? "added"})");
+    var ua = arenaZone.PlayerUnit(a!.PlayerId)!; var ub = arenaZone.PlayerUnit(b!.PlayerId)!;
+    Check(a.FreeForAll && b.FreeForAll && a.Team == TeamType.Neutral && ub.Team == TeamType.Neutral &&
+          ua.FreeForAllTeamId == a.PlayerId && ub.FreeForAllTeamId == b.PlayerId,
+        $"arena bots are Neutral with their own combat side (teams {ua.Team}/{ub.Team}, sides {ua.FreeForAllTeamId}/{ub.FreeForAllTeamId})");
+    Check(initiator.PlayerCount == 1, $"bots stay out of the arena's player list, so they neither keep it open nor count as queued ({initiator.PlayerCount})");
+    // Live, the arena passes Waiting -> Build (GetBuildPhaseEndTime = now) -> Assault on its first update; the
+    // fixture's zone never loads a client, so set the phase as section 8 does.
+    var arenaData = typeof(GameZone).GetField("_zoneData", Any)!.GetValue(arena)!;
+    ((ZonePhase)arenaData.GetType().GetField("Phase")!.GetValue(arenaData)!).PhaseType = ZonePhaseType.Assault;
+    Check(arenaZone.CombatAllowed, $"the arena allows combat (phase {arenaZone.Phase})");
+
+    // The two bots alone, 20 m apart: each takes the other as its enemy.
+    var current = typeof(ServerBot).GetField("_current", Any)!;
+    Unit? TargetOf(ServerBot s) => current.GetValue(s) is { } c ? (Unit?)c.GetType().GetField("Target")!.GetValue(c) : null;
+    OnArena(() =>
+    {
+        Place(human, new Vector3(2.5f, 1f, 46.5f)); human.IsActive = false;
+        Place(ua, new Vector3(24.5f, 1f, 14.5f)); Place(ub, new Vector3(24.5f, 1f, 34.5f)); return true;
+    });
+    Unit? ta = null, tb = null; int shotsA = a.Shots, shotsB = b.Shots;
+    for (var i = 0; i < 80; i++)
+    {
+        OnArena(() => { a.Tick(arenaZone, 0.05f); b.Tick(arenaZone, 0.05f); ta ??= TargetOf(a); tb ??= TargetOf(b); return true; });
+        Thread.Sleep(3);
+    }
+    Check(ta == ub && tb == ua && a.Shots > shotsA && b.Shots > shotsB && a.AllyHits == 0 && b.AllyHits == 0,
+        $"two arena bots fight each other (shots {a.Shots - shotsA}/{b.Shots - shotsB}, hits {a.Hits}/{b.Hits}, modes {a.LastMode} / {b.LastMode})");
+
+    // A player (bot B, which just shot A and so would stay its threat, is out of the way): bot A turns on the player.
+    // The M60 now carries an opponent-only damage effect, so the zone's free-for-all relationship rule decides it.
+    ((ToolShot)m60.Tools![0]).HitEffect = new InstEffectDamage
+    {
+        Damage = new Damage { PlayerDamage = 5f }, Targeting = new EffectTargeting { AffectedTeam = RelativeTeamType.Opponent }
+    };
+    OnArena(() => { human.IsActive = true; ub.IsActive = false; Place(human, new Vector3(24.5f, 1f, 22.5f)); return true; });
+    var humanHealth = human.HealthPercentage;
+    Unit? onHuman = null; var hitsBefore = a.Hits;
+    for (var i = 0; i < 60; i++)
+    {
+        OnArena(() => { a.Tick(arenaZone, 0.05f); if (TargetOf(a) == human) onHuman = human; return true; });
+        Thread.Sleep(3);
+    }
+    Check(onHuman == human && a.Hits > hitsBefore, $"an arena bot attacks a player too ({a.Hits - hitsBefore} hits, {a.LastMode})");
+    Check(human.HealthPercentage < humanHealth,
+        $"the zone applies the bot's opponent damage across free-for-all sides (player health {humanHealth:0.00} -> {human.HealthPercentage:0.00})");
+    ((ToolShot)m60.Tools![0]).HitEffect = null;
+    Check(OnArena(() => arena.RemoveBots()) == 2 && arenaZone.PlayerUnit(a.PlayerId) == null, "remove_bots clears the arena's bots");
+}
+
 Console.WriteLine($"ALL {checks} CHECKS PASSED");
 Environment.Exit(0);
 

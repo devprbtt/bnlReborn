@@ -1824,10 +1824,12 @@ public partial class GameZone
                 var team = args.Count == 2 ? (args[1] == "2" ? TeamType.Team2 : TeamType.Team1)
                     : player.Team == TeamType.Team1 ? TeamType.Team2 : TeamType.Team1;
                 var bot = AddBot(Catalogue.Key(args[0]), team, out var botError);
-                Log.Info(LogCat.Match, bot != null ? $"add_bot {args[0]} -> {bot.Name} team {team}" : $"add_bot {args[0]} refused: {botError}");
+                Log.Info(LogCat.Match, bot != null ? $"add_bot {args[0]} -> {bot.Name} team {bot.Team}" : $"add_bot {args[0]} refused: {botError}");
                 Databases.RegionServerDatabase.GetPlayerService(playerId)?.SendNotification(new NotificationZeus
                 {
-                    Text = bot != null ? $"Added {bot.Name} to team {(team == TeamType.Team1 ? 1 : 2)}." : $"Bot not added: {botError}."
+                    Text = bot == null ? $"Bot not added: {botError}."
+                        : bot.FreeForAll ? $"Added {bot.Name} to the deathmatch."
+                        : $"Added {bot.Name} to team {(team == TeamType.Team1 ? 1 : 2)}."
                 });
                 break;
             }

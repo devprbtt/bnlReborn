@@ -26,13 +26,19 @@ public partial class GameZone : IBotZone
     public static bool IsBotPlayer(uint playerId) => playerId >= FirstBotPlayerId;
     public IReadOnlyCollection<ServerBot> Bots => _bots.Values;
 
-    // On the zone queue. Custom games only for now.
+    public bool BotsFreeForAll => _gameInitiator is WaitingArenaInitiator;
+
+    // On the zone queue. Custom games, and the deathmatch arena (free-for-all: the team is Neutral like every
+    // arena player's, and CreatePlayerUnit gives the bot its own combat side). Bots stay out of the arena
+    // initiator's player list, so they neither keep the arena open nor show in its queue count.
     public ServerBot? AddBot(Key heroKey, TeamType team, out string? error)
     {
         error = null;
-        if (_gameInitiator is not CustomGamePlayerGroup) { error = "server bots are only available in custom games"; return null; }
+        var freeForAll = BotsFreeForAll;
+        if (_gameInitiator is not CustomGamePlayerGroup && !freeForAll) { error = "server bots are only available in custom games and deathmatch"; return null; }
         if (HasEnded) { error = "the match has ended"; return null; }
-        if (team is not (TeamType.Team1 or TeamType.Team2)) { error = "team must be 1 or 2"; return null; }
+        if (freeForAll) team = TeamType.Neutral;
+        else if (team is not (TeamType.Team1 or TeamType.Team2)) { error = "team must be 1 or 2"; return null; }
         var hero = Databases.Catalogue.GetCard<CardUnit>(heroKey);
         if (hero?.Data is not UnitDataPlayer data || data.Gears is not { Count: > 0 }) { error = "not a hero: " + heroKey; return null; }
         if (_bots.Count >= 10) { error = "bot limit reached (10)"; return null; }
@@ -66,7 +72,7 @@ public partial class GameZone : IBotZone
             return null;
         }
         unit.ZoneService = service;
-        var bot = new ServerBot(playerId, heroKey, team, name, (int)playerId);
+        var bot = new ServerBot(playerId, heroKey, team, name, (int)playerId) { FreeForAll = freeForAll };
         bot.Builder.OnEvent = e => Log.Info(LogCat.Match, $"Server bot {name} build: {e}");
         bot.OnEvent = e => Log.Info(LogCat.Match, $"Server bot {name}: {e}");
         _bots[playerId] = bot;
@@ -159,6 +165,11 @@ public partial class GameZone : IBotZone
     IEnumerable<Unit> IBotZone.LivingTargets(TeamType enemyOf) =>
         _units.Values.Where(u => !u.IsDead && u.IsActive && u.Team != enemyOf && u.Team != TeamType.Neutral && !u.AdminSpectatorEntity &&
                                  (u.PlayerId != null || u.IsHeroPracticeTarget));
+
+    // Deathmatch: every other living hero (all are Neutral on the wire) and practice targets.
+    IEnumerable<Unit> IBotZone.FreeForAllTargets(uint playerId) =>
+        _units.Values.Where(u => !u.IsDead && u.IsActive && !u.AdminSpectatorEntity &&
+                                 (u.PlayerId != null && u.PlayerId != playerId || u.IsHeroPracticeTarget && u.OwnerPlayerId != playerId));
 
     IEnumerable<Unit> IBotZone.EnemyObjectives(TeamType enemyOf) =>
         _units.Values.Where(u => !u.IsDead && u.Team != enemyOf && u.Team != TeamType.Neutral &&
