@@ -146,7 +146,7 @@ OnZone(() => { foreach (var u in units.Values) Place(u, new Vector3(128.5f, 40f,
 OnZone(() => { builder1.Tick(botZone, 0.05f); return true; });
 var planLine = buildLog.FirstOrDefault(l => l.StartsWith("plan")) ?? "";
 Console.WriteLine(planLine);
-Check(planLine.Contains(front1.Transform.Position.ToString()), $"the plan centres on the damageable cube at {front1.Transform.Position}");
+Check(planLine.Contains(BotBuilder.FootprintCentre(front1).ToString()), $"the plan centres on the damageable cube at {front1.Transform.Position} (footprint centre)");
 Check(nearest1 != front1, $"... which is not the cube nearest the spawn ({nearest1.Transform.Position}), the old rule's pick");
 
 // 2. A lone healer plans three heal + ammo sets at the team's station sites, then builds them in the build phase.
@@ -185,13 +185,42 @@ foreach (var l in buildLog.Where(l => l.Contains("heal_station") || l.Contains("
 Console.WriteLine($"build phase: {builder1.Builder.Summary()}; sets standing {setsBuilt}/{sites1.Count}; mode {builder1.LastMode}");
 Check(setsBuilt >= 2, $"at least two heal + ammo sets stand after the build phase ({setsBuilt})");
 
-// 3. Plan done: it walks to its waiting spot behind the wall and stays there, facing the enemy cube.
-for (var t = 0f; t < 6f; t += 0.05f) { OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+// 3. The wall (2026-12-06 live complaint: bots built a zigzag of crates, then stood idle for most of the build phase).
+//    Lanes are stable as bots join; the block is the toughest plain block; the first row's top is level; with build
+//    time and resource left the bot thickens its segment, row after row, instead of idling.
+Check(BotBuilder.LaneOffset(0) == 0f && BotBuilder.LaneOffset(1) == 8f && BotBuilder.LaneOffset(2) == -8f && BotBuilder.LaneOffset(3) == 16f,
+    "lanes alternate around the middle with a one-cell door between segments");
+var wallSlot = BotBuilder.WallSlot(units[1]);
+var wallBlock = Databases.Catalogue.GetCard<CardBlock>(Databases.Catalogue.GetCard<CardDevice>(units[1].Devices[wallSlot].DeviceKey)!.DeviceKeyAtLevel(1)!.Value)!;
+var crateBlock = Databases.Catalogue.GetCard<CardBlock>(Databases.Catalogue.GetCard<CardDevice>(units[1].Devices[BotBuilder.CrateSlot(units[1])].DeviceKey)!.DeviceKeyAtLevel(1)!.Value)!;
+Check(wallBlock.Health!.MaxHealth > crateBlock.Health!.MaxHealth,
+    $"walls use {wallBlock.Id} ({wallBlock.Health.MaxHealth} hp), not the crate {crateBlock.Id} ({crateBlock.Health.MaxHealth} hp)");
+for (var t = 0f; t < 240f && builder1.Builder.Rows < BotBuilder.WallRows; t += 0.05f) { OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+for (var t = 0f; t < 120f && !builder1.Builder.Done; t += 0.05f) { OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+foreach (var l in buildLog.Where(l => l.StartsWith("extend") || l.Contains("wall cell"))) Console.WriteLine("  " + l);
+var built = buildLog.Where(l => l.StartsWith("built Wall")).Select(l =>
+{
+    var at = l.Split(" at ")[1].Split(' ')[0].Split(',').Select(int.Parse).ToArray();
+    return (X: at[0], Y: at[1], Z: at[2]);
+}).ToList();
+var columns = built.GroupBy(c => (c.X, c.Z)).ToList();
+var top = builder1.Builder.WallTop;
+var level = columns.Count(g => !mb[g.Key.X, top, g.Key.Z].IsAir && mb[g.Key.X, top + 1, g.Key.Z].IsAir);
+Console.WriteLine($"wall: {built.Count} blocks in {columns.Count} columns, top {top}, level columns {level}, rows {builder1.Builder.Rows}; {builder1.Builder.Summary()}");
+Check(built.All(c => c.Y <= top) && built.All(c => mb[c.X, c.Y, c.Z].Card.Key == wallBlock.Key),
+    $"every wall block stands at or under the team's wall top {top}, as {wallBlock.Id}");
+Check(columns.Count >= 14 && level >= columns.Count * 0.9,
+    $"the wall's top is level: {level} of {columns.Count} columns end exactly at {top}");
+Check(builder1.Builder.Rows == BotBuilder.WallRows && buildLog.Count(l => l.StartsWith("extend")) >= 1 && units[1].Resource >= 15000f * 0.25f,
+    $"with build time left it adds rows ({builder1.Builder.Rows} of {BotBuilder.WallRows}) and keeps its reserve ({units[1].Resource:0})");
+
+// 4. Plan done: it walks to its waiting spot behind the wall and stays there, facing the enemy cube.
+for (var t = 0f; t < 8f; t += 0.05f) { OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
 var ready = builder1.Builder.ReadyAt;
 Check(builder1.Builder.Done && ready is { } r0 && Vector3.Distance(new Vector3(r0.X, 0, r0.Z), new Vector3(units[1].Transform.Position.X, 0, units[1].Transform.Position.Z)) < 1.2f,
     $"with the plan done it waits at its spot {ready} (at {units[1].Transform.Position})");
 
-// 4. Mid-match a healer with nobody around rebuilds the sets that are missing until all three stand.
+// 5. Mid-match a healer with nobody around rebuilds the sets that are missing until all three stand.
 phaseObj.PhaseType = ZonePhaseType.Assault;
 foreach (var u in botZone.TeamDevices(TeamType.Team1).Where(u => BotBuilder.IsHealStation(u) || BotBuilder.IsAmmoStation(u)).Take(2).ToList())
     OnZone(() => { u.Killed(new ImpactData()); return true; });

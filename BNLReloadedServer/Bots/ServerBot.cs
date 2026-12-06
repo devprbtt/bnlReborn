@@ -493,6 +493,7 @@ public sealed class ServerBot
                 var (index, count) = IsHealer(me) ? HealerSlot(zone) : (-1, 0);
                 Builder.Plan(zone, me, grid, PlayerId, index, count);
             }
+            else if (Builder.Done) Builder.Extend(zone, me, grid, PlayerId);   // time left: thicken the wall, don't idle
             DriveBuilder(zone, me, grid, dt, "build");
             return;
         }
