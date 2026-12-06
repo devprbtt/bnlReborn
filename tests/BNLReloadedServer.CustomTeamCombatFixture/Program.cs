@@ -34,6 +34,14 @@ roster.Add(new CustomGamePlayer{Id=3,Team=TeamType.Team1});
 Check(!group.TrySwitchInMatch(3,out _),"full destination rejects switch");
 Check(group.TrySwitchInMatch(1,out team)&&team==TeamType.Team1,"switch back to an available seat");
 group.GameInfo.TeamCombat=false;Check(!group.TrySwitchInMatch(1,out _),"disabled setting rejects switching");
+Check(group.TrySwitchInMatch(1,out team,beforeJoining:true) && team==TeamType.Team2,
+    "an incoming player can choose an open seat before entering a match with live switching off");
+Check(!group.TrySwitchInMatch(3,out _,beforeJoining:true),"initial team choice still enforces seat limits");
+Check(group.TrySwitchInMatch(1,out team,beforeJoining:true) && team==TeamType.Team1,
+    "room choice updates the team used when the late player joins");
+group.GameInfo.RandomHeroes=true;
+Check(!group.TrySwitchInMatch(1,out _,beforeJoining:true),"random heroes still locks initial team seats");
+group.GameInfo.RandomHeroes=false;
 group.GameInfo.TeamCombat=true;
 
 var zone=(GameZone)Raw(typeof(GameZone));Set(zone,"_gameInitiator",group);

@@ -7,6 +7,10 @@ public partial class GameInstance
 {
     private readonly Dictionary<uint, DateTimeOffset> _lastTeamSwitch = new();
 
+    internal bool CanChooseInitialCustomTeam(uint playerId) =>
+        IsStarted && HasEnded != true && !_zonePlayerInfo.ContainsKey(playerId) &&
+        !_connectedUsers.ContainsKey(playerId);
+
     public bool SwitchCustomTeam(uint playerId)
     {
         if (GameInitiator is not CustomGamePlayerGroup custom || !custom.GameInfo.TeamSwitching ||

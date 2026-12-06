@@ -326,12 +326,12 @@ public class CustomGamePlayerGroup(IServiceMatchmaker matchService) : IGameIniti
         }
     }
 
-    public bool TrySwitchInMatch(uint playerId, out TeamType team)
+    public bool TrySwitchInMatch(uint playerId, out TeamType team, bool beforeJoining = false)
     {
         lock (_lock)
         {
             team = TeamType.Neutral;
-            if (!GameInfo.TeamSwitching || GameInfo.RandomHeroes || GameInfo.Status != CustomGameStatus.Match) return false;
+            if ((!beforeJoining && !GameInfo.TeamSwitching) || GameInfo.RandomHeroes || GameInfo.Status != CustomGameStatus.Match) return false;
             var player = _players.FirstOrDefault(p => p.Id == playerId);
             if (player == null || player.Team is not (TeamType.Team1 or TeamType.Team2)) return false;
             var target = player.Team == TeamType.Team1 ? TeamType.Team2 : TeamType.Team1;
