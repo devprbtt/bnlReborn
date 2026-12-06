@@ -1,0 +1,101 @@
+{
+  "id": "map_sr2_tidebreak",
+  "payload_sha256": "ef93a8dde372efdd241ca14c49fd0cf71daeea5d27141f6facec538a5e48a6e5",
+  "pool": "custom",
+  "catalogue_map_data": {
+    "version": 1,
+    "schema": 4,
+    "match": "shield_rush_2",
+    "size": {
+      "x": 256,
+      "y": 48,
+      "z": 104
+    },
+    "units": [
+      {
+        "position": {
+          "x": 22,
+          "y": 16,
+          "z": 50
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "unit_key": "unit_base_shield_rush",
+        "team": "team1"
+      },
+      {
+        "position": {
+          "x": 230,
+          "y": 16,
+          "z": 50
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "unit_key": "unit_base_shield_rush",
+        "team": "team2"
+      },
+      {
+        "position": {
+          "x": 74,
+          "y": 17,
+          "z": 80
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "unit_key": "unit_shield_line_2_to_base",
+        "team": "team1"
+      },
+      {
+        "position": {
+          "x": 180,
+          "y": 17,
+          "z": 80
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "unit_key": "unit_shield_line_2_to_base",
+        "team": "team2"
+      },
+      {
+        "position": {
+          "x": 95,
+          "y": 14,
+          "z": 22
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "unit_key": "unit_shield_line_1_to_2",
+        "team": "team1"
+      },
+      {
+        "position": {
+          "x": 159,
+          "y": 14,
+          "z": 22
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "unit_key": "unit_shield_line_1_to_2",
+        "team": "team2"
+      }
+    ]
+  }
+}

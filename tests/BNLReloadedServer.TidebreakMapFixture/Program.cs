@@ -38,6 +38,24 @@ Check(data!.Match == BNLReloadedServer.BaseTypes.MatchType.ShieldRush2, "match t
 Check(maps.GetCubeCount(key) == 3, "CasualMapPool counts three cubes per team");
 Check(CasualMapPool.CountCubes(data, k => k.GetCard<CardUnit>()) == 3, "cube count from unit cards");
 
+// The release card carries the objective roster for the client's cube picker.
+var metadataPath = Path.Combine("catalogue", "map-tidebreak-20261206", "release-metadata.json");
+using var releaseMetadata = JsonDocument.Parse(File.ReadAllBytes(metadataPath));
+var cardData = JsonSerializer.Deserialize<MapData>(
+    releaseMetadata.RootElement.GetProperty("catalogue_map_data").GetRawText(), JsonHelper.DefaultSerializerSettings)!;
+Check(cardData.BlocksData == null && cardData.Match == data.Match, "picker metadata preserves the mode without embedding geometry");
+mapCard.Data = cardData;
+using var cardBuffer = new MemoryStream();
+using var cardWriter = new BinaryWriter(cardBuffer, System.Text.Encoding.UTF8, leaveOpen: true);
+CardMap.WriteRecord(cardWriter, mapCard);
+cardWriter.Flush();
+cardBuffer.Position = 0;
+using var cardReader = new BinaryReader(cardBuffer);
+var replicated = CardMap.ReadRecord(cardReader);
+Check(replicated.Data?.Units.Count == 6 &&
+    CasualMapPool.CountCubes(replicated.Data, k => k.GetCard<CardUnit>()) == 3,
+    "replicated map card gives the client three cubes while match geometry still loads from Maps");
+
 // Every unit resolves to a catalogue card with the expected role.
 foreach (var unit in data.Units)
     Check(unit.UnitKey.GetCard<CardUnit>() != null, "unit card exists: " + unit.UnitKey);
