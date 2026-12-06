@@ -1373,7 +1373,10 @@ public partial class GameZone
         if (spawnId.HasValue && _rallyPlayers.TryGetValue(spawnId.Value, out var hostId))
         {
             var host = GetPlayerFromPlayerId(hostId);
-            if (host == null || RallyState(host, player, out _) != SpawnPointLockType.Free) return;
+            // Reservation ignores temporary locks. The respawn loop still checks clearance,
+            // combat, movement and the guest's respawn timer before placing the player.
+            if (host == null || !HasBrawnRally(host) || hostId == playerId ||
+                host.Team == TeamType.Neutral || host.Team != player.Team || AreOpponents(player, host)) return;
         }
         _zoneData.UpdatePlayerSelectedSpawn(playerId, spawnId);
     }

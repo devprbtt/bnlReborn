@@ -43,8 +43,18 @@ public partial class GameZone
         foreach (var (spawnId, playerId) in _rallyPlayers)
         {
             var host = GetPlayerFromPlayerId(playerId);
-            var state = host == null ? SpawnPointLockType.ServerBlocked : RallyState(host, null, out _);
-            _zoneData.UpdateSpawn(spawnId, state, playerId, true, host?.Transform.Position, host?.Team);
+            if (host == null || !HasBrawnRally(host))
+            {
+                if (_zoneData.SpawnPoints.TryGetValue(spawnId, out var oldPoint) && oldPoint.Team != TeamType.Neutral)
+                {
+                    _zoneData.RemoveSpawn(spawnId);
+                    _zoneData.UpdateSpawn(spawnId, SpawnPointLockType.ServerBlocked, playerId, true, team: TeamType.Neutral);
+                }
+                continue;
+            }
+
+            var state = RallyState(host, null, out _);
+            _zoneData.UpdateSpawn(spawnId, state, playerId, true, host.Transform.Position, host.Team);
         }
     }
 

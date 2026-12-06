@@ -182,8 +182,14 @@ OnZone(() => {
     guest.Team=TeamType.Team2;var before=zoneData.PlayerSpawnPoints.GetValueOrDefault(guest.PlayerId!.Value);
     zone.ReceivedSelectSpawnPoint(guest.PlayerId.Value,rallyId);
     Check(zoneData.PlayerSpawnPoints.GetValueOrDefault(guest.PlayerId.Value)==before,"forged enemy selection rejected");guest.Team=TeamType.Team1;
-    // Real two-dead-player tick tests the narrow window between marker selection and respawn.
-    foreach(var u in new[]{guest,second}) {u.IsDead=true;u.IsDropped=true;u.RespawnTime=DateTimeOffset.Now.AddSeconds(-1);zone.ReceivedSelectSpawnPoint(u.PlayerId!.Value,rallyId);}
+    // Both guests can reserve the point during combat, but still have to wait for a safe respawn.
+    Call("MarkRallyCombat",host);
+    Check(State()==SpawnPointLockType.ServerBlocked,"rally point starts the reservation test locked");
+    foreach(var u in new[]{guest,second}) {
+        u.IsDead=true;u.IsDropped=true;u.RespawnTime=DateTimeOffset.Now.AddSeconds(-1);
+        zone.ReceivedSelectSpawnPoint(u.PlayerId!.Value,rallyId);
+        Check(zoneData.PlayerSpawnPoints.GetValueOrDefault(u.PlayerId.Value)==rallyId,"ally can preselect a locked rally point");
+    }
     var landed=host.Transform.Position;host.Transform.IsJump=true;Move(host,landed+new Vector3(0,4,0));Tick(1);
     Check(guest.IsDead && second.IsDead,"carrier flight after selection blocks actual respawn");host.Transform.IsJump=false;Move(host,landed);
     guest.RespawnTime=DateTimeOffset.Now.AddHours(1);second.RespawnTime=DateTimeOffset.Now.AddHours(1);clock+=100;Tick(2);
