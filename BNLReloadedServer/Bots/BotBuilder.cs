@@ -7,8 +7,12 @@ namespace BNLReloadedServer.Bots;
 
 // Build phase for server bots, the same plan as the client bot harness (RebornBotBuilder): around its team's nearest
 // objective and facing the nearest enemy objective, support devices (turrets, stations, hero specials) behind it, a
-// two-high wall of the cheapest solid block in the bot's own lane, and floor traps in front of the wall. Bombs and
-// movement blocks are left for the match; 25% of the resource is kept in reserve.
+// two-high wall of the cheapest solid block in the bot's own lane, and floor traps in front of the wall. Each hero
+// block goes where it does its job (DeviceRole): turrets and tesla coils at both ends of the wall, landmine traps
+// (gravity wells, acid, toxic waste) in front of it, the first portal at home; the second portal and drills go
+// forward once the build barrier is down (PlanForward), bombs are for walls in the bot's way (ServerBot's breach).
+// Nothing is planned beyond a standing barrier. Movement blocks are left for the match; 25% of the resource is kept
+// in reserve.
 //
 // A placement is made the way a client makes one (ToolLogicBuild + BuildGhostController.Place): the cell is checked
 // with the client's placement rules (BuildHelper.ValidatePlacementDevice, floor attachment), then StartBuild, a hold
@@ -59,22 +63,26 @@ public sealed class BotBuilder
     // in the map and empty or replaceable (never the locked build-blocker), nothing stands in it, and the block below
     // can carry it (present, not 'grounded', not a walk-through slope or gate). Prefab supports (crates) are allowed:
     // the client tests their top face, which the zone's attachment check (GetValidFaces) repeats.
-    public static bool CanPlaceOnFloor(MapBinary map, CardDevice device, Card? placed, int x, int y, int z, Func<int, int, int, bool> unitInCell)
+    public static bool CanPlaceOnFloor(MapBinary map, CardDevice device, Card? placed, int x, int y, int z, Func<int, int, int, bool> unitInCell) =>
+        PlaceRefusal(map, device, placed, x, y, z, unitInCell) == null;
+
+    // Why the floor placement is refused, or null when it is allowed.
+    public static string? PlaceRefusal(MapBinary map, CardDevice device, Card? placed, int x, int y, int z, Func<int, int, int, bool> unitInCell)
     {
-        if (!device.AttachFloor) return false;
+        if (!device.AttachFloor) return "no floor attachment";
         var size = placed is CardUnit { Size: { } s } ? s : new Vector3s(1, 1, 1);
         for (var i = x; i < x + Math.Max((int)size.x, 1); i++)
         for (var j = y; j < y + Math.Max((int)size.y, 1); j++)
         for (var k = z; k < z + Math.Max((int)size.z, 1); k++)
         {
-            if (i < 0 || j < 0 || k < 0 || i >= map.SizeX || j >= map.SizeY || k >= map.SizeZ) return false;
+            if (i < 0 || j < 0 || k < 0 || i >= map.SizeX || j >= map.SizeY || k >= map.SizeZ) return "outside the map";
             var block = map[i, j, k];
-            if (block.IsLocked || !block.IsAir && !block.IsReplaceable) return false;
-            if (unitInCell(i, j, k)) return false;
+            if (block.IsLocked || !block.IsAir && !block.IsReplaceable) return $"{block.Card.Id} at {i},{j},{k}";
+            if (unitInCell(i, j, k)) return $"a unit at {i},{j},{k}";
         }
-        if (y - 1 < 0) return false;
+        if (y - 1 < 0) return "no floor";
         var below = map[x, y - 1, z];
-        return !below.IsAir && !below.IsGrounded && !(below.Card.IsVisualSlope && below.VData != 0) && !below.IsPassable;
+        return !below.IsAir && !below.IsGrounded && !(below.Card.IsVisualSlope && below.VData != 0) && !below.IsPassable ? null : $"floor {below.Card.Id}";
     }
 
     // The ground surface (first clear cell above a supporting one) nearest height `near` in column (x, z).
@@ -222,19 +230,107 @@ public sealed class BotBuilder
 
     // One crate in `cell`, placed from where the bot stands (a stair step on its route). False without a crate device
     // or the resource for it.
-    public bool PlanCrate(IBotZone zone, Unit me, uint playerId, (int X, int Y, int Z) cell)
+    public bool PlanCrate(IBotZone zone, Unit me, uint playerId, (int X, int Y, int Z) cell) =>
+        PlanAt(zone, me, playerId, CrateSlot(me), cell, Kind.Wall, "stair crate");
+
+    // One device from `slot` in exactly `cell`, placed from where the bot stands. False without the device or the
+    // resource for it.
+    public bool PlanAt(IBotZone zone, Unit me, uint playerId, int slot, (int X, int Y, int Z) cell, Kind kind, string what)
     {
         Reset();
         _planned = true;
         _startResource = me.Resource;
-        var slot = CrateSlot(me);
         if (slot == 0 || !me.Devices.TryGetValue(slot, out var data) || me.Resource < data.TotalCost) return false;
         var device = Databases.Catalogue.GetCard<CardDevice>(data.DeviceKey)!;
-        _tasks.Add(new Task { Kind = Kind.Wall, Slot = slot, Device = device.Key, Placed = Placed(me, device)!.Key,
+        var placed = Placed(me, device);
+        if (placed == null) return false;
+        _tasks.Add(new Task { Kind = kind, Slot = slot, Device = device.Key, Placed = placed.Key, IsUnit = placed is CardUnit,
             X = cell.X, Y = cell.Y, Z = cell.Z, Stand = me.Transform.Position, Shifts = 4 });   // exactly this cell
         foreach (var u in zone.OwnedUnits(playerId)) _knownUnits.Add(u.Id);
-        LastEvent = $"stair crate at {cell.X},{cell.Y},{cell.Z}";
+        LastEvent = $"{what} at {cell.X},{cell.Y},{cell.Z}";
         return true;
+    }
+
+    // What a hero block is for, from the unit it places.
+    public enum Role { Block, Support, Defence, Trap, Bomb, Portal, Drill }
+
+    public static Role DeviceRole(Card? placed) => placed switch
+    {
+        CardUnit { Data: UnitDataBomb } => Role.Bomb,
+        CardUnit { Data: UnitDataLandmine } => Role.Trap,
+        CardUnit { Data: UnitDataTurret or UnitDataTeslaCoil } => Role.Defence,
+        CardUnit { Data: UnitDataPortal } => Role.Portal,
+        CardUnit { Data: UnitDataDrill } => Role.Drill,
+        CardUnit => Role.Support,
+        _ => Role.Block
+    };
+
+    public static Role SlotRole(Unit me, int slot) =>
+        me.Devices.TryGetValue(slot, out var d) && Databases.Catalogue.GetCard<CardDevice>(d.DeviceKey) is { } device
+            ? DeviceRole(Placed(me, device)) : Role.Block;
+
+    // The bot's wall breaker: a bomb with a short fuse that hurts blocks (Sarge's C4, 8 s, 350 world damage), as
+    // (slot, splash radius); (0, 0) without one. The match bomb (12 s) is too slow for a wall in the way.
+    public const float BreachFuseMax = 10f;
+    public static (int Slot, float Radius) BreachBomb(Unit me)
+    {
+        foreach (var (slot, data) in me.Devices.OrderBy(kv => kv.Key))
+        {
+            if (Databases.Catalogue.GetCard<CardDevice>(data.DeviceKey) is not { } device ||
+                Placed(me, device) is not CardUnit { Data: UnitDataBomb bomb } || bomb.Timeout > BreachFuseMax) continue;
+            var splash = SplashOf(bomb.TriggerEffect);
+            if (splash is { WorldDamage: > 0f }) return (slot, splash.Value.Radius);
+        }
+        return (0, 0f);
+    }
+
+    private static (float WorldDamage, float Radius)? SplashOf(InstEffect? effect) => effect switch
+    {
+        InstEffectSplashDamage s => (s.Damage?.WorldDamage ?? 0f, s.Radius),
+        InstEffectBunch b => b.Instant?.Select(SplashOf).FirstOrDefault(x => x != null),
+        _ => null
+    };
+
+    // After the build barrier drops, the hero blocks that belong forward: the second portal (a portal pair links home
+    // with the middle of the map) and a drill aimed at the enemy cube. Planned at the team's side of the middle, in
+    // the bot's lane. True when there is work.
+    public bool PlanForward(IBotZone zone, Unit me, BotGrid grid, uint playerId, bool drill)
+    {
+        Reset();
+        _planned = true;
+        _startResource = me.Resource;
+        var pos = me.Transform.Position;
+        var (own, enemy) = FrontCubes(zone, me.Team, pos);
+        if (own == null || enemy == null) return false;
+        var (origin, toward, right) = Frame(own, enemy, pos);
+        var mid = Vector3.Lerp(origin, enemy.Transform.Position, 0.45f);
+        var near = (int)MathF.Floor(mid.Y + 0.1f);
+        var owned = zone.OwnedUnits(playerId).ToList();
+        var lane = LaneOffset(zone, me);
+        foreach (var (slot, data) in me.Devices.OrderBy(kv => kv.Key))
+        {
+            var device = Databases.Catalogue.GetCard<CardDevice>(data.DeviceKey);
+            var placed = device == null ? null : Placed(me, device);
+            switch (DeviceRole(placed))
+            {
+                case Role.Portal when owned.Count(u => u.Key == placed!.Key) == 1:
+                    AddGroundTask(grid, me, Kind.Support, slot, mid + right * lane, -toward, near);
+                    break;
+                case Role.Drill when drill:
+                    // Stood behind it, so the build direction (eye to cell) points at the enemy.
+                    AddGroundTask(grid, me, Kind.Support, slot, mid + toward * 2f + right * lane, -toward, near);
+                    break;
+            }
+        }
+        foreach (var u in owned) _knownUnits.Add(u.Id);
+        if (_tasks.Count > 0) LastEvent = $"forward: {_tasks.Count} task(s) at {mid}, resource {me.Resource}";
+        return _tasks.Count > 0;
+    }
+
+    private static float LaneOffset(IBotZone zone, Unit me)
+    {
+        var team = zone.LivingHeroes().Where(u => u.Team == me.Team).Select(u => u.Id).Append(me.Id).Distinct().OrderBy(id => id).ToList();
+        return (team.IndexOf(me.Id) - (team.Count - 1) * 0.5f) * (WallHalfWidth * 2 + 2);
     }
 
     // Where the bot waits once the plan is done: on its own side of its wall, facing the enemy cube.
@@ -248,8 +344,7 @@ public sealed class BotBuilder
         var pos = me.Transform.Position;
         var (own, enemy) = FrontCubes(zone, me.Team, pos);
         var (origin, toward, right) = Frame(own, enemy, pos);
-        var team = zone.LivingHeroes().Where(u => u.Team == me.Team).Select(u => u.Id).Append(me.Id).Distinct().OrderBy(id => id).ToList();
-        var lane = (team.IndexOf(me.Id) - (team.Count - 1) * 0.5f) * (WallHalfWidth * 2 + 2);
+        var lane = LaneOffset(zone, me);
         var near = (int)MathF.Floor(origin.Y + 0.1f);
         // Support devices go behind the objective, clear of its footprint.
         var ownSize = own?.UnitCard?.Size;
@@ -257,20 +352,25 @@ public sealed class BotBuilder
         var wallCentre = origin + toward * Math.Max(6f, behind + 4f) + right * lane;
 
         int wallSlot = 0, trapSlot = 0; var wallCost = float.MaxValue;
-        var support = new List<int>(); var unitTraps = new List<int>();
+        var support = new List<int>(); var unitTraps = new List<int>(); var defence = new List<int>();
         foreach (var (slot, data) in me.Devices.OrderBy(kv => kv.Key))
         {
             var device = Databases.Catalogue.GetCard<CardDevice>(data.DeviceKey);
             if (device?.Id == null) continue;
             var placed = Placed(me, device);
-            if (device.Id.Contains("bomb") || device.Id.Contains("bounce") || device.Id.Contains("fast_movement")) continue;
-            if (placed is CardBlock block)
+            if (device.Id.Contains("bounce") || device.Id.Contains("fast_movement")) continue;
+            switch (DeviceRole(placed))
             {
-                var solid = block.Solid && block.Visual?.Type == BlockVisualType.Cube;
-                if (solid && device.FullBlock && data.TotalCost < wallCost) { wallCost = data.TotalCost; wallSlot = slot; }
-                else if (!solid && device.AttachFloor && trapSlot == 0) trapSlot = slot;
+                case Role.Block when placed is CardBlock block:
+                    var solid = block.Solid && block.Visual?.Type == BlockVisualType.Cube;
+                    if (solid && device.FullBlock && data.TotalCost < wallCost) { wallCost = data.TotalCost; wallSlot = slot; }
+                    else if (!solid && device.AttachFloor && trapSlot == 0) trapSlot = slot;
+                    break;
+                case Role.Trap: unitTraps.Add(slot); break;
+                case Role.Defence: defence.Add(slot); break;
+                case Role.Support: support.Add(slot); break;
+                case Role.Portal: support.Add(slot); break;   // the first one at home; the second goes forward later
             }
-            else if (placed is CardUnit) (device.Id.Contains("trap") ? unitTraps : support).Add(slot);
         }
 
         // A healer builds paired heal + ammo stations at its team's station sites first; its other support devices,
@@ -289,6 +389,10 @@ public sealed class BotBuilder
         var s = 0;
         foreach (var slot in support)
             AddGroundTask(grid, me, Kind.Support, slot, origin - toward * behind + right * (lane + sides[s++ % sides.Length]), -toward, near);
+        // Turrets and tesla coils: one at each end of the wall, a step behind its line, covering the approach.
+        foreach (var slot in defence)
+            foreach (var end in new[] { -1f, 1f })
+                AddGroundTask(grid, me, Kind.Support, slot, wallCentre + right * (end * (WallHalfWidth + 1.5f)) - toward * 0.5f, -toward, near);
         if (wallSlot > 0)
         {
             var device = Databases.Catalogue.GetCard<CardDevice>(me.Devices[wallSlot].DeviceKey)!;
@@ -306,7 +410,11 @@ public sealed class BotBuilder
         if (trapSlot > 0)
             for (var i = -2; i <= 2; i += 2) AddGroundTask(grid, me, Kind.Trap, trapSlot, wallCentre + toward * 3f + right * i, -toward, near);
         var ut = 0;
-        foreach (var slot in unitTraps) AddGroundTask(grid, me, Kind.Trap, slot, wallCentre + toward * 2f + right * (ut++ * 2f - 1f), -toward, near);
+        float[] trapSpots = [-1f, 1f, -3f, 3f, 0f];
+        foreach (var slot in unitTraps) AddGroundTask(grid, me, Kind.Trap, slot, wallCentre + toward * 2f + right * trapSpots[ut++ % trapSpots.Length], -toward, near);
+
+        // A standing barrier closes the map's middle: whatever lies beyond it waits for it to drop.
+        var beyond = _tasks.RemoveAll(t => !grid.SameSide(pos, new Vector3(t.X + 0.5f, t.Y, t.Z + 0.5f)) || !grid.SameSide(pos, t.Stand));
 
         // Waiting spot: two cells back from the wall on the bot's own side, on the ground.
         var wait = wallCentre - toward * 3f;
@@ -315,7 +423,8 @@ public sealed class BotBuilder
         ReadyFace = (ReadyAt ?? origin) + toward * 10f + Vector3.UnitY * BotGrid.EyeHeight;
 
         foreach (var u in zone.OwnedUnits(playerId)) _knownUnits.Add(u.Id);
-        LastEvent = $"plan {_tasks.Count} tasks (support {support.Count}, station sets {stationSets}, wall slot {wallSlot}, trap slot {trapSlot}, unit traps {unitTraps.Count}) " +
+        LastEvent = $"plan {_tasks.Count} tasks (support {support.Count}, defence {defence.Count}, station sets {stationSets}, wall slot {wallSlot}, trap slot {trapSlot}, " +
+                    $"unit traps {unitTraps.Count}, {beyond} beyond the barrier) " +
                     $"origin {origin} ({own?.UnitCard?.Id ?? "none"}) toward {toward} lane {lane} resource {me.Resource}";
     }
 
@@ -394,10 +503,10 @@ public sealed class BotBuilder
             case Stage.Approach:
             {
                 if (clock < _nextGearSwitch) return (null, aim, 0f);
-                if (!CanPlaceOnFloor(zone.Map, device, placed, t.X, t.Y, t.Z, (x, y, z) => zone.UnitInCell(x, y, z)))
+                if (PlaceRefusal(zone.Map, device, placed, t.X, t.Y, t.Z, (x, y, z) => zone.UnitInCell(x, y, z)) is { } refusal)
                 {
                     // Like the client builder: try the four neighbours of the planned cell.
-                    if (t.Shifts >= 4) { Failures++; Skip(zone, playerId, t, "no valid cell", clock); return (null, null, 0f); }
+                    if (t.Shifts >= 4) { Failures++; Skip(zone, playerId, t, "no valid cell: " + refusal, clock); return (null, null, 0f); }
                     t.Planned ??= (t.X, t.Y, t.Z);
                     var around = new[] { (1, 0), (-1, 0), (0, 1), (0, -1) }[t.Shifts++];
                     t.X = t.Planned.Value.X + around.Item1; t.Z = t.Planned.Value.Z + around.Item2;

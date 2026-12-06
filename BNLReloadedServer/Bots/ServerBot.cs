@@ -43,6 +43,7 @@ public interface IBotZone
     void CancelBuild(uint playerId);
     void ToolFire(uint playerId, byte toolIndex);         // the tool's fire animation on other clients (ZoneEventToolFire)
     void ToolFireLoop(uint playerId, byte toolIndex, bool active);   // a burst's firing loop and spin (ZoneEventToolFireLoop)
+    void ToolHold(uint playerId, byte toolIndex, bool active) { }    // a throw being held (ZoneEventToolHold)
     // Dashes.
     void DashChargeStart(uint playerId, byte toolIndex);
     bool? DashChargeEnd(uint playerId, byte toolIndex);   // null: refused; else whether it was a maximum charge
@@ -60,6 +61,11 @@ public interface IBotZone
     // cast the zone would refuse is never sent.
     bool AbilityReady(uint playerId) => true;
     IEnumerable<Unit> Blockbusters() => [];
+    // Units that stop heroes like blocks (cards with block_movement: shield generators, base cubes, debris), plus
+    // every objective for sight.
+    IEnumerable<Unit> Obstacles() => Objectives();
+    // The X positions of the build-phase barriers standing now (none outside Build and Build2).
+    IEnumerable<float> Barriers() => [];
     IEnumerable<Unit> Pickups() => [];
     void Pickup(uint playerId, uint pickupId) { }
 }
@@ -93,7 +99,7 @@ public sealed class ServerBot
 
     // Counters for tests and logs.
     public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused, Reactions, Shoved, Teleports;
-    public int Climbs, Unsticks, ObjectiveShots, StationPlans;
+    public int Climbs, Unsticks, ObjectiveShots, StationPlans, ForwardPlans, ChargeShots, Breaches, BreachBombs;
     private float _stuckFor, _lastUnstick = -10f;
     public bool Sprinting { get; private set; }
     public string LastMode { get; private set; } = "idle";
@@ -125,6 +131,13 @@ public sealed class ServerBot
     private readonly Dictionary<uint, Orb> _orbs = new();
     private readonly Queue<(Vector3 Dir, float Speed, float At)> _orbLaunches = new();
     private Choice? _current;
+    // The wind-up of the shot being fired (ToolTiming.PreAttackTime, plus a throw's hold): the client sends the fire
+    // event, waits, then casts. Counters for the checks: shots with a wind-up, and the hold seconds of throws.
+    private (int Gear, byte Tool)? _windup;
+    private float _windupEnd;
+    private bool _windupHold;
+    public int Windups;
+    public float LastHold, LastThrowSpeed;
     private float _clock, _nextDecision, _nextShot, _gearChosenAt, _reloadDone, _nextPlan, _strafeFlip, _acquiredAt, _lastPlan = -10f;
     private Unit? _acquired, _healGoal;
     // Who last shot the bot: an enemy that damaged it within ThreatWindow. After the reaction delay the bot turns to
@@ -207,6 +220,10 @@ public sealed class ServerBot
     private float _abilityRange, _nextAbilityTry, _triggerQuietSince = -1f;
 
     private sealed record AbilityPlan(Vector3 Point, Unit? Target, string Why);
+
+    // The team's tesla coils short of a full charge.
+    private List<Unit> Chargeable(IBotZone zone) =>
+        MyDevices(zone).Where(u => u.TeslaUnitData != null && u.TeslaCharge != TeslaChargeType.FullSelfCharge).ToList();
 
     private IEnumerable<Unit> EnemyDevices(IBotZone zone) => FreeForAll ? [] : zone.TeamDevices(EnemyTeam);
     private bool IsFoe(Unit u) => !IsAlly(u) && (u.PlayerId != null || u.IsHeroPracticeTarget);
@@ -422,6 +439,8 @@ public sealed class ServerBot
         _random = new Random(seed);
     }
 
+    private BotGrid MakeGrid(IBotZone zone) => new BotGrid(zone.Map, Team).WithCubes(zone.Obstacles()).WithBarriers(zone.Barriers());
+
     private static ulong NewShotId() => Interlocked.Increment(ref _shotSeed);
     private static ulong NowMs() => (ulong)DateTimeOffset.Now.ToUnixTimeMilliseconds();
 
@@ -435,6 +454,11 @@ public sealed class ServerBot
         else if (_loop is { } lp && (CurrentGearIndex(me) != lp.Gear || _clock > MathF.Max(_spinReady, _loopShot) + LoopIdle ||
                                      !_loopDig && (_current == null || _current.Gear != lp.Gear || _current.Tool != lp.Tool || _reloading)))
             LoopOff(zone);
+        // A throw held for a mode the bot no longer wants (or a dead hero) is let go, so others stop seeing the hold.
+        if (_windupHold && (me == null || me.IsDead || _current == null || _windup != (_current.Gear, _current.Tool)))
+        {
+            zone.ToolHold(PlayerId, _windup?.Tool ?? 0, false); _windupHold = false; _windup = null;
+        }
         if (me == null || me.IsDead || !me.IsActive)
         {
             _current = null; _path.Clear(); _reloading = false; _aim.Clear(); _dash = null; _threat = null; Sprinting = false; _lastPosition = null; LastMode = "dead";
@@ -442,7 +466,7 @@ public sealed class ServerBot
             if (me?.CurrentChannelData != null) zone.EndChannel(PlayerId);
             return;
         }
-        var grid = new BotGrid(zone.Map, Team).WithCubes(zone.Objectives());
+        var grid = MakeGrid(zone);
         foreach (var c in _forbidden) grid.Forbid(c);
         if (DigTool(me).WorldDamage is > 0f and var dig) grid.DigDamage = dig;
         TakePickups(zone, me);
@@ -472,6 +496,7 @@ public sealed class ServerBot
         }
         UpdateRetreat(zone, me);
         if (!_retreating && !FreeForAll && MaintainStations(zone, me, grid, dt)) return;
+        if (!_retreating && !FreeForAll && MaintainForward(zone, me, grid, dt)) return;
 
         NoteThreat(me);
         UseAbility(zone, me, grid);
@@ -482,6 +507,13 @@ public sealed class ServerBot
         }
         var target = _current?.Target;
         if (target != null && (target.IsDead || !target.IsActive)) { _current = null; target = null; }
+        // Nothing to shoot and the weapon in hand is out of its clip: reload now, as a player would.
+        if (_current == null && !_reloading && zone.CombatAllowed && CurrentGearIndex(me) > 0 && me.CurrentGear is { } held &&
+            held.GetTool(0) is { Tool.Ammo: not null } heldTool && !heldTool.IsEnoughAmmoToUse() && held.IsPossibleToReload())
+        {
+            zone.StartReload(PlayerId); _reloading = true; _reloadDone = _clock + held.GetReloadTime();
+        }
+        if (_reloading && _current == null && _clock >= _reloadDone) { zone.FinishReload(PlayerId); _reloading = false; Reloads++; }
         if (UpdateTreeCut(zone, me, grid, dt)) { _lastPosition = me.Transform.Position; return; }
 
         // Back to the primary weapon once there has been nothing to fire at for a moment (a sniper after its revolver).
@@ -590,13 +622,43 @@ public sealed class ServerBot
         }
         if (!_maintaining)
         {
-            if (!quiet || _clock < _nextStationCheck || !IsHealer(me)) return false;
+            if (!quiet || _clock < _nextStationCheck || !IsHealer(me) || _forwarding) return false;
             _nextStationCheck = _clock + StationCheckEvery;
             var (index, count) = HealerSlot(zone);
             if (!Builder.PlanStations(zone, me, grid, PlayerId, index, count)) return false;
             _maintaining = true; StationPlans++;
         }
         DriveBuilder(zone, me, grid, dt, "stations");
+        return true;
+    }
+
+    // Once the build barrier is down, with nothing around, the hero blocks that belong forward (BotBuilder.
+    // PlanForward): Kira's second portal in the middle of the map, Trondson's torpedo toward the enemy cube (one every
+    // DrillEvery seconds). Checked every ForwardCheckEvery seconds; an enemy nearby ends the errand.
+    private const float ForwardCheckEvery = 10f, DrillEvery = 45f;
+    private bool _forwarding;
+    private float _nextForwardCheck = 2f, _nextDrillAt;
+
+    private bool MaintainForward(IBotZone zone, Unit me, BotGrid grid, float dt)
+    {
+        var quiet = Threat == null && _threat == null && !EnemyNearby(me, Foes(zone)) && BlockbusterGoal(zone, me.Transform.Position) == null;
+        if (_forwarding && (!quiet || Builder.Done))
+        {
+            if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
+            OnEvent?.Invoke(Builder.Done ? "forward: done " + Builder.Summary() : "forward: interrupted by an enemy");
+            _forwarding = false; _nextForwardCheck = _clock + ForwardCheckEvery;
+            return false;
+        }
+        if (!_forwarding)
+        {
+            if (!quiet || _clock < _nextForwardCheck || _maintaining || !zone.CombatAllowed || grid.HasBarriers) return false;
+            _nextForwardCheck = _clock + ForwardCheckEvery;
+            var drill = _clock >= _nextDrillAt;
+            if (!Builder.PlanForward(zone, me, grid, PlayerId, drill)) return false;
+            if (Builder.Tasks.Any(t => BotBuilder.DeviceRole(Databases.Catalogue.GetCard(t.Placed)) == BotBuilder.Role.Drill)) _nextDrillAt = _clock + DrillEvery;
+            _forwarding = true; ForwardPlans++;
+        }
+        DriveBuilder(zone, me, grid, dt, "forward");
         return true;
     }
 
@@ -645,6 +707,22 @@ public sealed class ServerBot
         return reach > 0f ? reach : 15f;
     }
 
+    // The gear's other mode spends magazine ammo and its magazine is empty.
+    private static bool OtherModeEmpty(GearData gear, byte tool)
+    {
+        var other = gear.GetTool((byte)(1 - tool));
+        return other?.Tool?.Ammo != null && !other.IsEnoughAmmoToUse();
+    }
+
+    // Whether a whenEmpty rule on the other mode of the current gear has the current target in its reach.
+    private static bool EmptyAlternativeInReach(Unit me, Choice c)
+    {
+        if (c.Target == null) return false;
+        var key = me.Gears[c.Gear].Card.Id ?? "";
+        var d = Vector3.Distance(me.Transform.Position, c.Target.Transform.Position);
+        return BotProfiles.For(key, (byte)(1 - c.Tool)).Any(r => r.WhenEmpty && r.Intent == "attack" && d >= r.Min && d <= r.Max);
+    }
+
     // While the current mode's magazine is empty (a reload is due), the reach of a shorter melee attack on the same
     // gear that is ready now: Sweet Science walks in to punch between pulls instead of circling at pull range.
     private static float CloseInReach(Unit me, Choice c)
@@ -657,7 +735,7 @@ public sealed class ServerBot
         {
             if (t == c.Tool || gear.GetTool(t) is not { Tool: ToolMelee } melee || !melee.IsEnoughAmmoToUse()) continue;
             foreach (var r in BotProfiles.For(gear.Card.Id ?? "", t))
-                if (r.Intent == "attack" && r.Max < c.Rule.Max) reach = Math.Max(reach, Math.Min(r.BestRange, r.Max) * 0.9f);
+                if (r.Intent == "attack" && !r.WhenEmpty && r.Max < c.Rule.Max) reach = Math.Max(reach, Math.Min(r.BestRange, r.Max) * 0.9f);
         }
         return reach;
     }
@@ -721,8 +799,9 @@ public sealed class ServerBot
                 if (!hasAmmo) continue;
                 foreach (var rule in BotProfiles.For(key, t))
                 {
-                    if (Resting(rule)) continue;
-                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat, attackTargets, logic.Tool);
+                    if (Resting(rule) || rule.WhenEmpty && !OtherModeEmpty(gear, t)) continue;
+                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat, attackTargets, logic.Tool,
+                        rule.Intent == "charge_device" ? Chargeable(zone) : null);
                     if (c == null) continue;
                     c.Gear = g; c.Tool = t; c.Label = key + "#" + rule.Fire + "#" + rule.Intent;
                     if (g == CurrentGearIndex(me)) c.Score *= 1.05f;
@@ -740,8 +819,11 @@ public sealed class ServerBot
         if (best == null) { _current = null; return; }
         if (_current != null && _current.Label == best.Label && _current.Target == best.Target) { _current.Score = best.Score; _current.AimAt = best.AimAt; return; }
         var currentValid = _current != null && _current.Target is { IsDead: false } && !Resting(_current.Rule) &&
+            (!_current.Rule.WhenEmpty || OtherModeEmpty(me.Gears[_current.Gear], _current.Tool)) &&
             RangeFit(_current.Rule, Vector3.Distance(me.Transform.Position, _current.Target.Transform.Position)) > 0f;
-        var followSwitch = (FollowingUp(me) && IsGear(me.Gears[best.Gear].Card.Id ?? "", _followGear)) ||
+        // The clip just ran out and the gear's punch fits: switch at once, no margin.
+        var emptySwitch = best.Rule.WhenEmpty && _current != null && _current.Gear == best.Gear && _current.Tool != best.Tool;
+        var followSwitch = emptySwitch || (FollowingUp(me) && IsGear(me.Gears[best.Gear].Card.Id ?? "", _followGear)) ||
                            (BackToOpener(me) && me.Gears[best.Gear].Card.Id == _openerGear && best.Target != null &&
                             Vector3.Distance(me.Transform.Position, best.Target.Transform.Position) >= _openerBelow);
         if (_openerGear.Length > 0 && me.CurrentGear?.Card.Id == _openerGear && !FollowingUp(me)) _openerGear = "";
@@ -774,7 +856,7 @@ public sealed class ServerBot
     }
 
     private static Choice? Evaluate(BotProfileRule r, Unit me, List<Unit> enemies, List<Unit> allies, Vector3 eye, BotGrid grid,
-        BotProfileDefaults defaults, Unit? threat = null, List<Unit>? attackTargets = null, Tool? tool = null)
+        BotProfileDefaults defaults, Unit? threat = null, List<Unit>? attackTargets = null, Tool? tool = null, List<Unit>? devices = null)
     {
         var c = new Choice { Rule = r };
         var nearestEnemy = enemies.Count == 0 ? float.MaxValue : enemies.Min(e => Vector3.Distance(me.Transform.Position, e.Transform.Position));
@@ -802,6 +884,20 @@ public sealed class ServerBot
                     // Against a hero up a tree, area weapons first.
                     if (splash > 0f && e.PlayerId != null && grid.TreeUnder(e.Transform.Position) != null) score *= 1.5f;
                     if (score > c.Score) { c.Score = score; c.Target = e; c.AimAt = aimAt; }
+                }
+                return c.Target != null ? c : null;
+            }
+            case "charge_device":
+            {
+                // Vander's zaps charge his team's tesla coils: with no enemy around, the nearest coil short of a full
+                // charge that a shot reaches.
+                if (devices == null || r.NoEnemyWithin > 0f && nearestEnemy < r.NoEnemyWithin) return null;
+                foreach (var u in devices)
+                {
+                    var d = Vector3.Distance(me.Transform.Position, u.Transform.Position);
+                    if (d < r.Min || d > r.Max || !grid.Visible(eye, u.GetMidpoint())) continue;
+                    var score = r.Weight * (1f + 0.02f / (1f + d));
+                    if (score > c.Score) { c.Score = score; c.Target = u; }
                 }
                 return c.Target != null ? c : null;
             }
@@ -893,7 +989,7 @@ public sealed class ServerBot
             var far = r.Intent == "heal_ally" ? Math.Max(r.Min + 0.5f, r.Max * 0.6f) : Math.Max(r.Min + 0.5f, Math.Min(r.BestRange, r.Max) * 0.9f);
             var closeIn = CloseInReach(me, _current);
             if (closeIn > 0f) { goal = target.Transform.Position; sight = closeIn; mode = "close-in"; }
-            else if (d > far) { goal = target.Transform.Position; sight = far; mode = "close"; }
+            else if (d > far && !r.WhenEmpty) { goal = target.Transform.Position; sight = far; mode = "close"; }   // a punch with the clip out never chases
             else if (d < r.Min + 0.3f)
             {
                 var away = pos - target.Transform.Position; away.Y = 0;
@@ -1002,11 +1098,15 @@ public sealed class ServerBot
             wish = StrafeDirection(grid, pos, target!, _current!.Rule) * speed;
         if (mode == "scoped") { wish = Vector3.Zero; Scoped++; }
 
-        // Horizontal step, refused into blocked cells; vertical follows the next waypoint's floor.
+        // Horizontal step, refused when the hero's body would overlap a closed cell (a block, a cube, a barrier) at
+        // feet or head height; along a wall it slides on the free axis. Vertical follows the next waypoint's floor.
         var next = pos + new Vector3(wish.X, 0, wish.Z) * dt;
-        if (!grid.Clear((int)MathF.Floor(next.X), (int)MathF.Floor(pos.Y + 0.1f), (int)MathF.Floor(next.Z)) &&
-            !(_wp < _path.Count && _path[_wp].Up))
-            next = pos;
+        if (!(_wp < _path.Count && _path[_wp].Up) && !StepOpen(grid, pos, next))
+        {
+            var slideX = new Vector3(next.X, pos.Y, pos.Z);
+            var slideZ = new Vector3(pos.X, pos.Y, next.Z);
+            next = StepOpen(grid, pos, slideX) ? slideX : StepOpen(grid, pos, slideZ) ? slideZ : pos;
+        }
         // Feet follow ramp surfaces as well as block tops, up to a block above (a hero placed or landed inside a ramp).
         var floorY = grid.SurfaceAt(next, 1.0f) ?? FloorBelow(grid, next);
         var targetY = !rooted && _wp < _path.Count && _path[_wp].Up && Horizontal(_path[_wp].Position - pos) < 1.6f ? _path[_wp].Position.Y : floorY;
@@ -1092,6 +1192,16 @@ public sealed class ServerBot
         return Vector3.Zero;
     }
 
+    // A step is open when the body fits at the new spot; a hero already squeezed into a closed cell (placed there, or
+    // a cube built around it) may still step to any spot whose feet and head cells are open, so it can get out.
+    private static bool StepOpen(BotGrid grid, Vector3 pos, Vector3 next)
+    {
+        if (grid.BodyClear(next)) return true;
+        if (grid.BodyClear(pos)) return false;
+        int x = (int)MathF.Floor(next.X), y = (int)MathF.Floor(pos.Y + 0.1f), z = (int)MathF.Floor(next.Z);
+        return grid.Clear(x, y, z) && grid.Clear(x, y + 1, z);
+    }
+
     private static bool Walkable(BotGrid grid, Vector3 at)
     {
         int x = (int)MathF.Floor(at.X), y = (int)MathF.Floor(at.Y + 0.1f), z = (int)MathF.Floor(at.Z);
@@ -1149,6 +1259,9 @@ public sealed class ServerBot
         if (logic?.Tool == null || c.Target == null || _clock < _nextShot || _clock - _acquiredAt < ReactionSeconds) return;
         if (!logic.IsEnoughAmmoToUse())
         {
+            // The clip is out and the gear's other mode is for exactly that (Kreepy's punch) with the target in its
+            // reach: choose again now instead of reloading.
+            if (EmptyAlternativeInReach(me, c)) { _nextDecision = _clock; return; }
             if (gear.IsPossibleToReload()) { zone.StartReload(PlayerId); _reloading = true; _reloadDone = _clock + gear.GetReloadTime(); }
             return;
         }
@@ -1176,6 +1289,33 @@ public sealed class ServerBot
             LoopOn(zone, c.Gear, c.Tool, tool);
             if (_clock < _spinReady) return;   // spinning up
         }
+
+        // As the client's ToolLogicShot / ToolLogicMelee / ToolLogicThrow: the fire event, the pre-attack wait, for a
+        // throw the hold (its length sets the throw speed, from the bullet's min to max speed over hold_interval), then
+        // the cast; the next shot after the attack time. One cycle is pre-attack + hold + attack, as on a client.
+        var timing = tool switch { ToolShot s => s.Timing, ToolSpinup s => s.Timing, ToolThrow t => t.Timing, ToolMelee m => m.Timing, _ => null };
+        var hold = 0f;
+        if (tool is ToolThrow { Bullet: ToolBulletProjectile throwBullet })
+        {
+            (hold, speed) = ThrowHold(throwBullet, eye, aimPoint, gravity);
+        }
+        var windup = (timing?.PreAttackTime ?? 0f) + hold;
+        var early = false;
+        if (windup > 0f)
+        {
+            if (_windup != (c.Gear, c.Tool) || _clock > _windupEnd + 0.5f)
+            {
+                _windup = (c.Gear, c.Tool); _windupEnd = _clock + windup; Windups++;
+                if (tool is ToolThrow) { zone.ToolHold(PlayerId, c.Tool, true); _windupHold = true; }
+                else ToolFire(zone, c.Tool);
+                return;
+            }
+            if (_clock < _windupEnd) return;
+            early = tool is not ToolThrow;
+        }
+        _windup = null;
+        if (_windupHold) { zone.ToolHold(PlayerId, c.Tool, false); _windupHold = false; }
+        if (tool is ToolThrow) { LastHold = hold; LastThrowSpeed = speed; }
 
         // The target as a player would see it, partly led over the flight time; then the crosshair error and the
         // gun's spread (BotAim.Fire).
@@ -1216,7 +1356,8 @@ public sealed class ServerBot
             ids.Add((id, dir));
             cast.Shots.Add(new ShotData { ShotId = id, TargetPos = eye + dir * Math.Max(range, 10f) });
         }
-        ToolFire(zone, c.Tool); _loopShot = _clock;
+        if (!early) ToolFire(zone, c.Tool);
+        _loopShot = _clock;
         zone.Cast(PlayerId, cast);
         Shots++;
         if (c.Rule.Every > 0f)
@@ -1232,7 +1373,6 @@ public sealed class ServerBot
             _openerGear = gear.Card.Id ?? ""; _openerBelow = c.Rule.FollowUpBelow;
             _nextDecision = _clock;   // switch right after the opener
         }
-        var timing = tool switch { ToolShot s => s.Timing, ToolSpinup s => s.Timing, ToolThrow t => t.Timing, ToolMelee m => m.Timing, _ => null };
         _nextShot = _clock + Math.Max(0.08f, timing?.AttackTime ?? 0.5f);
 
         foreach (var (id, dir) in ids)
@@ -1245,7 +1385,7 @@ public sealed class ServerBot
             if (projectileKey == null)
             {
                 // Hitscan: resolve the ray now.
-                ResolveRay(zone, grid, id, eye, dir, Math.Max(range, 10f), me, allies);
+                ResolveRay(zone, grid, id, eye, dir, Math.Max(range, 10f), me, allies, c.Rule.Intent == "charge_device" ? c.Target : null);
                 continue;
             }
             zone.CreateProjectile(id, new ProjectileInfo
@@ -1265,6 +1405,21 @@ public sealed class ServerBot
         if (bullet is not ToolBulletProjectile p) return (0f, 0f, null, 0f, false, 0f);
         var (gravity, timeout, hitOnTimeout, radius) = ProjectileFlight(p.ProjectileKey);
         return (Math.Max(1f, p.MinSpeed), gravity, p.ProjectileKey, timeout, hitOnTimeout, radius);
+    }
+
+    // A throw's hold: just long enough that the throw speed (lerp of min to max speed over hold_interval, as
+    // ToolBulletProjectile.GetSpeed) reaches the point on a low arc, with a little to spare. Returns (hold, speed).
+    private static (float Hold, float Speed) ThrowHold(ToolBulletProjectile bullet, Vector3 eye, Vector3 point, float gravity)
+    {
+        var min = Math.Max(1f, bullet.MinSpeed);
+        if (bullet.HoldInterval is not > 0f || bullet.MaxSpeed is not { } max || max <= min || gravity <= 0f) return (0f, min);
+        var to = point - eye;
+        var range = new Vector2(to.X, to.Z).Length();
+        // The least speed that reaches (range, dy) at all (the 45-degree-ish optimum), times 1.15 for a lower arc.
+        var need = MathF.Sqrt(gravity * (to.Y + MathF.Sqrt(range * range + to.Y * to.Y))) * 1.15f;
+        if (need <= min) return (0f, min);
+        var t = Math.Clamp((need - min) / (max - min), 0f, 1f);
+        return (t * bullet.HoldInterval.Value, min + t * (max - min));
     }
 
     // A projectile card's flight: gravity (a grenade's is the world's), timeout and trigger radius.
@@ -1540,13 +1695,14 @@ public sealed class ServerBot
     private bool _working, _planWork, _stairPlanned;
     public int Digs, StairCrates, WorkAborts, WorkPlans;
 
-    private static bool WorkMode(string mode) => mode is "hunt" or "objective" or "to-heal" or "retreat" or "stations" or "build" or "cut-tree";
+    private static bool WorkMode(string mode) => mode is "hunt" or "objective" or "to-heal" or "retreat" or "stations" or "build" or "forward" or "cut-tree";
 
     // The bot is at a work waypoint: dig or place, and hold still. Returns the point to face, or null when there is no
     // work here (walk on).
     private Vector3? WorkOnPath(IBotZone zone, Unit me, BotGrid grid, out Vector3? stepTo)
     {
         stepTo = null;
+        if (_breach != null) return Breach(zone, me, grid, out stepTo);
         if (_wp >= _path.Count || _path[_wp].Action == BotGrid.PathAction.None || _path[_wp].Cells is not { Length: > 0 } cells) return null;
         var pos = me.Transform.Position;
         var w = _path[_wp];
@@ -1566,6 +1722,7 @@ public sealed class ServerBot
         {
             var blocking = cells.Where(c => !grid.AirAt(c) && grid.DigHits(c.X, c.Y, c.Z) != 0).ToList();
             if (blocking.Count == 0) return null;   // dug: walk in
+            if (StartBreach(zone, me, grid, blocking)) return Breach(zone, me, grid, out stepTo);
             var eye = Eye(me);
             var cell = blocking.OrderBy(c => Vector3.Distance(eye, new Vector3(c.X + 0.5f, c.Y + 0.5f, c.Z + 0.5f))).First();
             _working = true;
@@ -1590,6 +1747,127 @@ public sealed class ServerBot
         else if (_stair.Done) _workSince = -WorkTimeout;   // the placer gave up: forbid and replan next tick
         stepTo = goal;
         return face ?? new Vector3(crate.X + 0.5f, crate.Y + 0.5f, crate.Z + 0.5f);
+    }
+
+    // Sarge's C4 on a wall in the way: a player-built wall that would take BreachHits or more tool hits gets a C4 at
+    // its foot (the free cell the bot stands in), then the bot backs off past the blast along the way it came and waits
+    // for the bang; what is left it digs as before. One breach per wall: a failed placement falls back to digging.
+    public const int BreachHits = 4;
+    private sealed class BreachState
+    {
+        public (int X, int Y, int Z) Cell; public Vector3 Wall; public float Radius, Since; public uint? Bomb; public bool Placing = true; public Vector3? Retreat;
+    }
+    private BreachState? _breach;
+    // Blocks a player can build (a device places them): a wall of these is built, never terrain. Blocks carry no
+    // team (has_team is false for bricks, crates and sandbags), so this is how a wall is told from the map.
+    private static HashSet<Key>? _builtBlocks;
+    private static HashSet<Key> BuiltBlocks => _builtBlocks ??= CatalogueHelper.GetCards<CardDevice>(CardCategory.Device)
+        .SelectMany(d => d.DeviceLevels ?? []).Where(k => Databases.Catalogue.GetCard(k) is CardBlock).ToHashSet();
+    private readonly HashSet<(int, int, int)> _breached = [];
+
+    private bool StartBreach(IBotZone zone, Unit me, BotGrid grid, List<(int X, int Y, int Z)> blocking)
+    {
+        if (blocking.Any(_breached.Contains) || !zone.CombatAllowed) return false;
+        var hits = blocking.Sum(c => Math.Max(0, grid.DigHits(c.X, c.Y, c.Z)));
+        if (hits < BreachHits || !blocking.Any(c => BuiltBlocks.Contains(zone.Map[c.X, c.Y, c.Z].Card.Key))) return false;
+        var (slot, radius) = BotBuilder.BreachBomb(me);
+        if (slot == 0) return false;
+        var pos = me.Transform.Position;
+        // At the wall's foot: a free floor cell beside a wall block on the bot's level, not the one the bot stands in
+        // (its body would refuse the placement), nearest first; else its own cell.
+        var mine = ((int)MathF.Floor(pos.X), (int)MathF.Floor(pos.Y + 0.1f), (int)MathF.Floor(pos.Z));
+        var cell = mine;
+        var bestD = float.MaxValue;
+        foreach (var w in blocking)
+        for (var dx = -1; dx <= 1; dx++)
+        for (var dz = -1; dz <= 1; dz++)
+        {
+            var n = (w.X + dx, mine.Item2, w.Z + dz);
+            var side = new Vector2(n.Item1 - w.X, n.Item3 - w.Z);
+            var toBot = new Vector2(pos.X - (w.X + 0.5f), pos.Z - (w.Z + 0.5f));
+            if (Vector2.Dot(side, toBot) <= 0.1f) continue;   // the bot's side of the wall only
+            if (n == mine || !grid.AirAt(n) || !grid.Standable(n.Item1, n.Item2, n.Item3) || zone.UnitInCell(n.Item1, n.Item2, n.Item3)) continue;
+            var d = Horizontal(new Vector3(n.Item1 + 0.5f, pos.Y, n.Item3 + 0.5f) - pos);
+            if (d < bestD) { bestD = d; cell = n; }
+        }
+        foreach (var b in blocking) _breached.Add(b);
+        _stair.OnEvent = e => OnEvent?.Invoke("breach placer: " + e);
+        if (!_stair.PlanAt(zone, me, PlayerId, slot, cell, BotBuilder.Kind.Trap, "breach C4")) { _stair.OnEvent = null; return false; }
+        var wall = blocking.Aggregate(Vector3.Zero, (a, c) => a + new Vector3(c.X + 0.5f, c.Y + 0.5f, c.Z + 0.5f)) / blocking.Count;
+        _breach = new BreachState { Cell = cell, Wall = wall, Radius = radius, Since = _clock };
+        Breaches++;
+        OnEvent?.Invoke($"breach: C4 for the wall at {wall} ({hits} hits to dig)");
+        return true;
+    }
+
+    private Vector3? Breach(IBotZone zone, Unit me, BotGrid grid, out Vector3? stepTo)
+    {
+        var b = _breach!;
+        stepTo = null;
+        _workSince = _clock;   // the route's work timer waits for the bang
+        _working = true;
+        var bombAt = new Vector3(b.Cell.X + 0.5f, b.Cell.Y, b.Cell.Z + 0.5f);
+        if (b.Placing)
+        {
+            var (goal, face, _) = _stair.Tick(zone, me, grid, PlayerId, _clock);
+            var bomb = zone.OwnedUnits(PlayerId).FirstOrDefault(u => u.UnitCard?.Data is UnitDataBomb &&
+                Horizontal(u.Transform.Position - bombAt) < 1.5f && MathF.Abs(u.Transform.Position.Y - bombAt.Y) < 1.5f);
+            if (bomb != null) { b.Bomb = bomb.Id; b.Placing = false; BreachBombs++; _stair.OnEvent = null; OnEvent?.Invoke($"breach: C4 placed at {bombAt}"); }
+            else if (_stair.Done || _clock - b.Since > 12f)
+            {
+                OnEvent?.Invoke("breach: C4 not placed; digging");
+                _stair.OnEvent = null;
+                _breach = null; _working = false;
+                return null;
+            }
+            stepTo = goal;
+            return face ?? b.Wall;
+        }
+        // Placed: away from it, back along the route, until the blast has gone off.
+        var live = b.Bomb is { } id && zone.OwnedUnits(PlayerId).Any(u => u.Id == id);
+        if (!live || _clock - b.Since > 20f)
+        {
+            OnEvent?.Invoke(live ? "breach: gave up waiting" : "breach: blown");
+            _breach = null; _working = false;
+            _path.Clear(); _wp = 0; _nextPlan = 0f; _lastPlan = -10f; _workIndex = -1;   // the way may be open now
+            return null;
+        }
+        var safe = b.Radius + 2.5f;
+        var pos = me.Transform.Position;
+        if (Horizontal(pos - bombAt) < safe)
+        {
+            b.Retreat ??= RetreatSpot(grid, pos, bombAt, b.Wall, safe);
+            stepTo = b.Retreat;
+        }
+        return b.Wall;
+    }
+
+    // Somewhere at least `safe` from the bomb that the bot can walk to in a straight line over solid ground (never off
+    // a ledge): directions away from the wall first, then turning further round.
+    private static Vector3? RetreatSpot(BotGrid grid, Vector3 pos, Vector3 bomb, Vector3 wall, float safe)
+    {
+        var away = pos - wall; away.Y = 0;
+        var baseAngle = away.LengthSquared() > 0.01f ? MathF.Atan2(away.Z, away.X) : 0f;
+        foreach (var turn in new[] { 0f, 30f, -30f, 60f, -60f, 90f, -90f, 120f, -120f, 150f, -150f, 180f })
+        {
+            var a = baseAngle + turn * MathF.PI / 180f;
+            var dir = new Vector3(MathF.Cos(a), 0f, MathF.Sin(a));
+            // Far enough along this direction to clear the blast, measured from the bomb.
+            var along = 0f;
+            for (var d = 0.5f; d <= safe * 2f; d += 0.5f)
+                if (Horizontal(pos + dir * d - bomb) >= safe + 0.5f) { along = d; break; }
+            if (along <= 0f) continue;
+            var ok = true; var p = pos;
+            for (var d = 0.5f; d <= along && ok; d += 0.5f)
+            {
+                var next = pos + dir * d;
+                var floor = grid.SurfaceAt(new Vector3(next.X, p.Y, next.Z), 1.0f, 1);
+                if (floor is not { } f || MathF.Abs(f - p.Y) > 1.01f || !grid.BodyClear(new Vector3(next.X, f, next.Z))) ok = false;
+                else p = new Vector3(next.X, f, next.Z);
+            }
+            if (ok) return p;
+        }
+        return null;
     }
 
     // Hit the lowest bare-trunk block the tool can reach from here and that a shot actually lands in; when none is,
@@ -1711,18 +1989,19 @@ public sealed class ServerBot
     private static bool EnemyNearby(Unit me, IEnumerable<Unit> enemies) =>
         enemies.Any(e => Vector3.Distance(me.Transform.Position, e.Transform.Position) <= NearbyEnemy);
 
-    private void ResolveRay(IBotZone zone, BotGrid grid, ulong id, Vector3 origin, Vector3 dir, float range, Unit me, bool allies)
+    private void ResolveRay(IBotZone zone, BotGrid grid, ulong id, Vector3 origin, Vector3 dir, float range, Unit me, bool allies, Unit? extra = null)
     {
         var end = origin + dir * range;
         var blocked = grid.FirstBlocked(origin, end);
         var limit = blocked ?? end;
         Unit? hitUnit = null; var hitPoint = limit; var bestDistance = Vector3.Distance(origin, limit);
-        foreach (var u in ShotTargets(zone, allies))
+        foreach (var u in extra == null ? ShotTargets(zone, allies) : ShotTargets(zone, allies).Append(extra))
         {
             if (!HitsUnit(u, origin, limit, 0f, out var p)) continue;
             var dist = Vector3.Distance(origin, p);
             if (dist < bestDistance) { bestDistance = dist; hitUnit = u; hitPoint = p; }
         }
+        if (hitUnit != null && hitUnit == extra) ChargeShots++;
         if (hitUnit == null && blocked == null) return;   // a miss into the air
         SendHit(zone, id, hitPoint + dir * 0.05f, dir, hitUnit);
     }
@@ -1916,7 +2195,7 @@ public sealed class ServerBot
         }
         foreach (var id in _orbs.Keys.Where(id => live.All(u => u.Id != id)).ToList()) _orbs.Remove(id);
         if (_orbs.Count == 0) { _orbLaunches.Clear(); return; }
-        var grid = new BotGrid(zone.Map, Team).WithCubes(zone.Objectives());
+        var grid = MakeGrid(zone);
         foreach (var orb in _orbs.Values)
         {
             if (orb.Done) continue;
@@ -1957,7 +2236,7 @@ public sealed class ServerBot
     private void TickFlights(IBotZone zone, float dt)
     {
         if (_flights.Count == 0) return;
-        var grid = new BotGrid(zone.Map, Team).WithCubes(zone.Objectives());
+        var grid = MakeGrid(zone);
         var enemies = Foes(zone).Concat(EnemyCubes(zone)).ToList();   // enemy cubes stop projectiles too
         var withAllies = enemies.Concat(zone.LivingHeroes().Where(u => IsAlly(u) && u.PlayerId != PlayerId)).ToList();
         for (var i = _flights.Count - 1; i >= 0; i--)

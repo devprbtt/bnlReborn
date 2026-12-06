@@ -23,6 +23,7 @@ public sealed class BotGrid(MapBinary map, TeamType team)
 
     public bool Clear(int x, int y, int z)
     {
+        if (UnitCell(x, y, z) || BarrierColumn(x)) return false;
         if (y >= map.SizeY && x >= 0 && z >= 0 && x < map.SizeX && z < map.SizeZ) return true;
         if (!Inside(x, y, z)) return false;
         var block = map[x, y, z];
@@ -32,6 +33,7 @@ public sealed class BotGrid(MapBinary map, TeamType team)
 
     public bool Supports(int x, int y, int z)
     {
+        if (UnitCell(x, y, z)) return true;   // an objective cube's top is a floor
         if (!Inside(x, y, z)) return false;
         var block = map[x, y, z];
         return !block.IsAir && block.IsSolid && !PassableForTeam(block);
@@ -257,18 +259,72 @@ public sealed class BotGrid(MapBinary map, TeamType team)
     }
 
     // Objective cubes are units, not blocks, but they stop shots like walls: every cube blocks sight; the bot's own
-    // team's cubes also stop its shots (an enemy cube is a target, resolved with the other shot targets).
+    // team's cubes, and anything else that is not an objective of another team (a destroyed generator's debris), also
+    // stop its shots (an enemy cube is a target, resolved with the other shot targets). A unit whose card blocks
+    // movement (shield generators, base cubes, debris) also fills its footprint cells like a block for movement:
+    // heroes cannot walk into it and stand on top of it.
     private readonly List<(Vector3 Centre, Vector3 Half, bool Own)> _cubes = [];
+    private readonly HashSet<(int, int, int)> _unitCells = [];
 
-    public BotGrid WithCubes(IEnumerable<Unit> objectives)
+    public BotGrid WithCubes(IEnumerable<Unit> units)
     {
-        foreach (var o in objectives)
+        foreach (var o in units)
         {
             var size = o.UnitCard?.Size;
             var half = new Vector3((size?.x ?? 1) * 0.5f, (size?.y ?? 1) * 0.5f, (size?.z ?? 1) * 0.5f);
-            _cubes.Add((o.GetMidpoint(), half, o.Team == team));
+            var centre = o.GetMidpoint();
+            var objective = o.UnitCard?.Health?.Health?.HealthType == HealthType.Objective;
+            _cubes.Add((centre, half, o.Team == team || !objective));
+            if (o.UnitCard?.BlockMovement != true) continue;
+            var min = centre - half; var max = centre + half;
+            for (var x = (int)MathF.Floor(min.X + 0.01f); x <= (int)MathF.Floor(max.X - 0.01f); x++)
+            for (var y = (int)MathF.Floor(min.Y + 0.01f); y <= (int)MathF.Floor(max.Y - 0.01f); y++)
+            for (var z = (int)MathF.Floor(min.Z + 0.01f); z <= (int)MathF.Floor(max.Z - 0.01f); z++)
+                _unitCells.Add((x, y, z));
         }
         return this;
+    }
+
+    private bool UnitCell(int x, int y, int z) => _unitCells.Count > 0 && _unitCells.Contains((x, y, z));
+    public bool InUnit(Vector3 p) => UnitCell((int)MathF.Floor(p.X), (int)MathF.Floor(p.Y), (int)MathF.Floor(p.Z));
+
+    // The build-phase barriers (ZoneBarrier splitters): walls across the map at x = floor(v) + 0.5, active in Build and
+    // Build2. No hero crosses one, so the whole cell column it runs through is closed.
+    private readonly List<int> _barrierColumns = [];
+
+    public BotGrid WithBarriers(IEnumerable<float> xs)
+    {
+        foreach (var x in xs) _barrierColumns.Add((int)MathF.Floor(x));
+        return this;
+    }
+
+    public bool HasBarriers => _barrierColumns.Count > 0;
+    private bool BarrierColumn(int x) => _barrierColumns.Count > 0 && _barrierColumns.Contains(x);
+
+    // Whether a point is on the same side of every active barrier as `home` (where the bot stands): build tasks beyond
+    // a barrier wait for it to drop.
+    public bool SameSide(Vector3 home, Vector3 p)
+    {
+        foreach (var column in _barrierColumns)
+        {
+            var wall = column + 0.5f;
+            if (MathF.Sign(home.X - wall) != MathF.Sign(p.X - wall)) return false;
+        }
+        return true;
+    }
+
+    // The hero's body (a BodyRadius-wide column from the feet to head height) at `at` overlaps no closed cell.
+    public const float BodyRadius = 0.3f;
+    public bool BodyClear(Vector3 at)
+    {
+        int x0 = (int)MathF.Floor(at.X - BodyRadius), x1 = (int)MathF.Floor(at.X + BodyRadius);
+        int z0 = (int)MathF.Floor(at.Z - BodyRadius), z1 = (int)MathF.Floor(at.Z + BodyRadius);
+        int y0 = (int)MathF.Floor(at.Y + 0.1f), y1 = (int)MathF.Floor(at.Y + 1.7f);
+        for (var x = x0; x <= x1; x++)
+        for (var z = z0; z <= z1; z++)
+        for (var y = y0; y <= y1; y++)
+            if (!Clear(x, y, z)) return false;
+        return true;
     }
 
     // Clear line of fire from a to b through the block grid, sampled every 0.2 m; cells within 1 m of b are ignored
@@ -360,7 +416,7 @@ public sealed class BotGrid(MapBinary map, TeamType team)
 
     public int DigHits(int x, int y, int z)
     {
-        if (!Inside(x, y, z)) return -1;
+        if (!Inside(x, y, z) || UnitCell(x, y, z) || BarrierColumn(x)) return -1;
         var b = map[x, y, z];
         if (b.IsAir || Clear(x, y, z)) return 0;
         var card = b.Card;

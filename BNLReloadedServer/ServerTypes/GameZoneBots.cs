@@ -54,10 +54,10 @@ public partial class GameZone : IBotZone
                 devices[i + 1] = data.DefaultDevices[i];
                 if (Databases.Catalogue.GetCard<CardDevice>(data.DefaultDevices[i]) is { } deviceCard) deviceLevels[deviceCard.GroupKey] = 1;
             }
-        // An ability that needs a device of the hero's own (Cogwheel's volley fires his mortars, Juan's vanish returns
-        // to his nest) gets the hero's first special device in the next free slot, so the builder places one.
-        if (Databases.Catalogue.GetCard<CardAbility>(data.ActiveAbilityKey)?.Validate is { Type: AbilityValidateType.Devices } &&
-            data.SpecialDevices is { Count: > 0 } specials && devices.Count < 8 &&
+        // The hero block (the hero's first special device: Tony's turret, Vander's tesla coil, Sweet Science's gravity
+        // well, Sarge's C4, Kira's portal, Cogwheel's mortar for his volley, Juan's nest for his vanish) in the next
+        // free slot; the builder places it where it does its job.
+        if (data.SpecialDevices is { Count: > 0 } specials && devices.Count < 8 && !devices.ContainsValue(specials[0]) &&
             Databases.Catalogue.GetCard<CardDevice>(specials[0]) is { } special)
         {
             devices[devices.Count + 1] = specials[0];
@@ -235,6 +235,11 @@ public partial class GameZone : IBotZone
         _units.Values.Where(u => !u.IsDead && u.IsActive && u.PickupUnitData == null &&
                                  u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective &&
                                  u.UnitCard.Labels?.Contains(UnitLabel.SupplyBlockbuster) == true);
+    IEnumerable<Unit> IBotZone.Obstacles() =>
+        _units.Values.Where(u => !u.IsDead && u.PickupUnitData == null &&
+                                 (u.UnitCard?.BlockMovement == true || u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective));
+    IEnumerable<float> IBotZone.Barriers() =>
+        GetBarriersForPhase(_zoneData.Phase.PhaseType).Select(l => _zoneData.MapData.GetBarrier(l)).OfType<float>();
     IEnumerable<Unit> IBotZone.Pickups() => _units.Values.Where(u => !u.IsDead && u.IsActive && u.PickupUnitData != null && u.CanPickUp);
     void IBotZone.Pickup(uint playerId, uint pickupId) => ReceivedPickup(playerId, pickupId);
     bool IBotZone.CastAbility(uint playerId, AbilityCastData cast)
@@ -255,6 +260,11 @@ public partial class GameZone : IBotZone
     {
         if (_playerIdToUnitId.TryGetValue(playerId, out var unitId))
             ReceivedEventBroadcast(playerId, new ZoneEventToolFire { UnitId = unitId, ToolIndex = toolIndex });
+    }
+    void IBotZone.ToolHold(uint playerId, byte toolIndex, bool active)
+    {
+        if (_playerIdToUnitId.TryGetValue(playerId, out var unitId))
+            ReceivedEventBroadcast(playerId, new ZoneEventToolHold { UnitId = unitId, ToolIndex = toolIndex, Active = active });
     }
     void IBotZone.ToolFireLoop(uint playerId, byte toolIndex, bool active)
     {

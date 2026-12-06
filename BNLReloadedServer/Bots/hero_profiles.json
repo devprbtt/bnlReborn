@@ -76,12 +76,13 @@
     { "hero": "unit_hero_kira", "gear": "gear_kira_katty_launcher", "fire": "primary", "intent": "attack", "min": 5, "best": 40, "max": 67, "weight": 0.9, "note": "rocket" },
     { "hero": "unit_hero_kira", "gear": "gear_kira_katty_launcher", "fire": "alt", "intent": "attack", "min": 5, "best": 20, "max": 30, "weight": 0.85, "note": "grenade arc" },
 
-    { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_extendo_gloves", "fire": "primary", "intent": "attack", "min": 3, "best": 30, "max": 40, "weight": 1.0 },
-    { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_extendo_gloves", "fire": "alt", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 1.2, "note": "whirling melee" },
+    { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_extendo_gloves", "fire": "primary", "intent": "attack", "min": 0, "best": 30, "max": 40, "weight": 1.0, "note": "(owner) at range and up close while the clip lasts" },
+    { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_extendo_gloves", "fire": "alt", "intent": "attack", "min": 0, "best": 3, "max": 3, "weight": 1.2, "whenEmpty": true, "note": "(owner) whirling melee only once the clip is out; out of its reach he reloads instead" },
     { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_trick_bananas", "fire": "primary", "intent": "attack", "min": 6, "best": 20, "max": 25, "weight": 0.9 },
     { "hero": "unit_hero_kreepy", "gear": "gear_kreepy_trick_bananas", "fire": "alt", "intent": "skip", "note": "peel belongs in a chasing enemy's path; needs chase detection" },
 
     { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "primary", "intent": "attack", "min": 0, "best": 30, "max": 30, "weight": 1.2, "note": "zaps: his attack out to their 30 m range" },
+    { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "primary", "intent": "charge_device", "min": 0, "max": 28, "weight": 0.5, "noEnemyWithin": 20, "note": "(owner) zaps the team's tesla coils to charge them when no enemy is around" },
     
     { "hero": "unit_hero_magnus", "gear": "gear_magnus_static_gloves", "fire": "alt", "intent": "heal_ally", "min": 0, "max": 15, "weight": 1.3, "allyBelow": 0.5, "note": "beam only for allies in low health" },
     { "hero": "unit_hero_magnus", "gear": "gear_magnus_ball_lightning", "fire": "primary", "intent": "attack", "min": 28, "best": 40, "max": 60, "weight": 0.9, "note": "beyond the zaps range" },

@@ -1030,14 +1030,15 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
                 $"{heroId} boosts allies in combat: none with the ally {range + 6f:0} m away, cast with the ally beside him ({(effect == "" ? "new effects" : effect)}: {gotIt})");
         }
 
-        // Area attacks on enemy heroes: Vander's cage and Kreepy's klown, cast once the enemy is in range.
-        foreach (var (heroId, range, check) in new[]
+        // Area attacks on enemy heroes: Vander's cage and Kreepy's klown, cast once the enemy is in range. Vander walks
+        // in from 12 m; Kreepy keeps his gloves' range (he never walks in to punch), so his enemy comes to 6 m.
+        foreach (var (heroId, range, check, start) in new[]
                  {
-                     ("unit_hero_magnus", 5.5f, "unit_dummy_magnus_lightning_cage"), ("unit_hero_kreepy", 7f, "effect_hero_kreepy_killer_klown_debuff")
+                     ("unit_hero_magnus", 5.5f, "unit_dummy_magnus_lightning_cage", 12f), ("unit_hero_kreepy", 7f, "effect_hero_kreepy_killer_klown_debuff", 6f)
                  })
         {
             var (b, me) = Hero(heroId);
-            var p = at + new Vector3(0f, 0f, 12f);
+            var p = at + new Vector3(0f, 0f, start);
             Stage((me, at), (rival, p));
             var (castAt, distance) = RunUntilCast(b, me, 8f, rival, () => { Revive(rival); Place(rival, p); Call("RemoveUnitFromOctree", rival.Id); Call("AddUnitToOctree", rival, rival.Transform); });
             var landed = check.StartsWith("unit_")
@@ -1045,13 +1046,13 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
                 : Has(rival, check);
             Console.WriteLine($"{heroId}: cast at {castAt:0.0} s from {distance:0.0} m, landed {landed}");
             Check(castAt >= 0f && distance <= range + 0.5f && landed && b.AbilityRefused == 0,
-                $"{heroId} closes in and casts with the enemy {distance:0.0} m away ({check}: {landed})");
+                $"{heroId} casts with the enemy {distance:0.0} m away (from {start:0} m; {check}: {landed})");
         }
 
         // Nigel: Spot Prey (hitscan) on the enemy he fights.
         {
             var (b, me) = Hero("unit_hero_hunter");
-            var p = at + new Vector3(0f, 0f, 14f);
+            var p = at + new Vector3(0f, 0f, 8f);   // 14 m put him inside the terrain (seen only by a bot half inside a wall)
             Stage((me, at), (rival, p));
             var (castAt, _) = RunUntilCast(b, me, 3f, null, () => Hold(rival, p));
             var spotted = Has(rival, "effect_hero_hunter_spot_prey");
@@ -1127,6 +1128,314 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
             Console.WriteLine($"juan: cast at {castAt:0.0} s, {Vector3.Distance(from, nest.Transform.Position):0.0} -> {toNest:0.0} m from the nest, hp {me.HealthPercentage:0.00}");
             Check(castAt >= 0f && b.AbilityRefused == 0 && me.HealthPercentage > 0.2f,
                 $"at 20% health Juan vanishes to his nest (hp {me.HealthPercentage:0.00}, {toNest:0.0} m from the nest)");
+        }
+
+        // 16. Owner report 2026-12-05: bots walked through cubes, Kreepy and Trondson fired faster than their cards,
+        //     Kreepy punched instead of shooting, hero blocks went unused, and bots crossed the build barrier.
+        (ServerBot Bot, Unit Unit) Loadout(string heroId)
+        {
+            // Devices as GameZone.AddBot gives them: the hero's defaults, then its first special device.
+            var id = nextId++; var key = Catalogue.Key(heroId);
+            var data = (UnitDataPlayer)Databases.Catalogue.GetCard<CardUnit>(key)!.Data!;
+            var devs = (data.DefaultDevices ?? []).Take(8).Select((k, i) => (k, i)).ToDictionary(p => p.i + 1, p => p.k);
+            if (data.SpecialDevices is { Count: > 0 } sp && devs.Count < 8 && !devs.ContainsValue(sp[0])) devs[devs.Count + 1] = sp[0];
+            var levels = devs.Values.Select(k => Databases.Catalogue.GetCard<CardDevice>(k)!.GroupKey).Distinct().ToDictionary(k => k, _ => 1);
+            players[id] = new PlayerLobbyState { PlayerId = id, Team = TeamType.Team1, Hero = key, Nickname = heroId, Devices = devs, DeviceLevels = levels, Perks = [] };
+            dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
+            var u = OnZone(() => (Unit)Call("CreatePlayerUnit", id, new ServiceZone(new NullSender()))!);
+            u.Resource = 15000f;
+            botsField.Clear();
+            var b = new ServerBot(id, key, TeamType.Team1, "[BOT] " + heroId, 300 + (int)id);
+            typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(b, 1e9f);
+            botsField[id] = b;
+            return (b, u);
+        }
+        void Root(Unit u, bool on)
+        {
+            var buffs = (Dictionary<BuffType, float>)typeof(Unit).GetField("_buffs", Any)!.GetValue(u)!;
+            if (on) buffs[BuffType.Root] = 1f; else buffs.Remove(BuffType.Root);
+        }
+
+        // The patch cleared of what earlier sections left on it (section 10's metal ring and crates).
+        var clean = ap;
+        OnZone(() =>
+        {
+            var wipe = new DamageData(0, 0, 0, 0, 0, 1e6f, 0, 0, false, false, true, true);
+            for (var dx = -3; dx <= 3; dx++) for (var dz = -3; dz <= 5; dz++) for (var h = 0; h < 4; h++)
+                if (!mb[ap.X + dx, ap.Y + h, ap.Z + dz].IsAir) mb.DamageBlock(new Vector3s(ap.X + dx, ap.Y + h, ap.Z + dz), wipe, null, true);
+            return true;
+        });
+        var cat = new Vector3(clean.X + 0.5f, clean.Y, clean.Z + 0.5f);
+        Console.WriteLine($"section 16 patches: {ap} and {clean}");
+
+        // A. Cubes are solid: the path from one side of the team's front cube to the other goes around it (the block
+        //    grid alone went straight through), and a bot hunting an enemy hidden behind it never walks into it, nor
+        //    lets its body overlap a block or the cube.
+        {
+            phaseObj.PhaseType = ZonePhaseType.Assault;
+            var cmid = front1.GetMidpoint();
+            var floorY = front1.Transform.Position.Y;
+            var from = new Vector3(cmid.X - 4f, floorY, cmid.Z); var to = new Vector3(cmid.X + 4f, floorY, cmid.Z);
+            bool InCube(Vector3 p) => MathF.Abs(p.X - cmid.X) < 1f && MathF.Abs(p.Z - cmid.Z) < 1f && p.Y < cmid.Y + 1f && p.Y + 1.8f > cmid.Y - 1f;
+            var plainPath = new BotGrid(mb, TeamType.Team1).FindPath(from, to, 0.8f);
+            var cubeGrid = OnZone(() => new BotGrid(mb, TeamType.Team1).WithCubes(botZone.Obstacles()));
+            var cubePath = cubeGrid.FindPath(from, to, 0.8f);
+            Console.WriteLine($"cube walk: plain path {plainPath.Count} wp ({plainPath.Count(w => InCube(w.Position))} in the cube), " +
+                              $"with cubes {cubePath.Count} wp reached {cubeGrid.LastPathReached} ({cubePath.Count(w => InCube(w.Position))} in the cube)");
+            Check(plainPath.Any(w => InCube(w.Position)) && cubeGrid.LastPathReached && !cubePath.Any(w => InCube(w.Position)),
+                "a route past a cube goes around it, not through it");
+            var (b, me) = Hero("unit_hero_magnus");
+            Stage((me, from), (rival, to));
+            int inside = 0, overlaps = 0, ticks = 0;
+            for (var t = 0f; t < 8f; t += 0.05f)
+            {
+                OnZone(() => { Hold(rival, to); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                var p = me.Transform.Position; ticks++;
+                if (InCube(p)) inside++;
+                if (!cubeGrid.BodyClear(p)) overlaps++;
+            }
+            Console.WriteLine($"cube hunt: {ticks} ticks, {inside} inside the cube, {overlaps} with the body in a closed cell, hits {b.Hits}, now {me.Transform.Position} {b.LastMode}");
+            Check(inside == 0 && overlaps == 0 && b.Hits > 0,
+                $"hunting an enemy behind a cube it walks around and fights ({inside} ticks inside, {overlaps} overlapping, {b.Hits} hits)");
+        }
+
+        // B. Fire rate from the card: every cycle is pre-attack + attack (+ a throw's hold), as on a client. Kreepy's
+        //    gloves 0.2 + 0.2 s (5 shots used to go in 1 s), Trondson's lamps 0.3 + hold + 0.5 s.
+        {
+            var (b, me) = Hero("unit_hero_kreepy");
+            var p = at + new Vector3(0f, 0f, 7f);
+            Stage((me, at), (rival, p));
+            Root(me, true);
+            var times = new List<float>(); var last = b.Shots;
+            for (var t = 0f; t < 3f; t += 0.05f)
+            {
+                OnZone(() => { Hold(rival, p); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                if (b.Shots > last) { times.Add(t); last = b.Shots; }
+            }
+            Root(me, false);
+            var gaps = times.Zip(times.Skip(1), (x, y) => y - x).ToList();
+            Console.WriteLine($"kreepy gloves: {times.Count} shots in 3 s, gaps {string.Join(" ", gaps.Select(g => g.ToString("0.00")))}, windups {b.Windups}");
+            Check(times.Count >= 4 && gaps.Count > 0 && gaps.Min() >= 0.38f && b.Windups > 0,
+                $"Kreepy's gloves fire every pre-attack + attack (0.4 s), not every 0.2 s (closest {(gaps.Count > 0 ? gaps.Min() : 0f):0.00} s)");
+        }
+        {
+            var (b, me) = Hero("unit_hero_trondson");
+            var p = cat + new Vector3(0f, 0f, 5.5f);
+            Stage((me, cat + new Vector3(0f, 0f, -3f)), (rival, p));
+            Root(me, true);
+            void Drain() { foreach (var g in me.Gears) if (g.Card.Id?.StartsWith("gear_trondson_sonic_staff") == true && g.GetTool(0)?.GetAmmoData() is { } a) { a.Mag = 0; a.Pool = 0; } }
+            lock (broadcast) broadcast.Clear();
+            var times = new List<float>(); var last = b.Shots; var hp = rival.HealthPercentage; var minHp = hp;
+            for (var t = 0f; t < 5f; t += 0.05f)
+            {
+                OnZone(() => { Drain(); Place(rival, p); rival.IsActive = true; b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                minHp = MathF.Min(minHp, rival.HealthPercentage);
+                if (b.Shots > last) { times.Add(t); last = b.Shots; }
+            }
+            Root(me, false);
+            int holdsOn; lock (broadcast) holdsOn = broadcast.Count(e => e is ZoneEventToolHold { Active: true } h && h.UnitId == me.Id);
+            var gaps = times.Zip(times.Skip(1), (x, y) => y - x).ToList();
+            Console.WriteLine($"trondson lamps: {times.Count} throws in 5 s, gaps {string.Join(" ", gaps.Select(g => g.ToString("0.00")))}, holds {holdsOn}, " +
+                              $"hits {b.Hits}, mode {b.LastMode}");
+            Check(times.Count >= 3 && gaps.Count > 0 && gaps.Min() >= 0.75f && holdsOn >= times.Count && b.Hits >= 3,
+                $"Trondson throws a lamp every 0.8 s or more, others see each hold, and the lamps land (closest {(gaps.Count > 0 ? gaps.Min() : 0f):0.00} s)");
+            // A far throw is held for speed, as a player charges it: at 20 m the lamp needs more than its 15 m/s minimum.
+            var hold = typeof(ServerBot).GetMethod("ThrowHold", BindingFlags.NonPublic | BindingFlags.Static)!;
+            var lamp = (ToolBulletProjectile)((ToolThrow)me.Gears.First(g => g.Card.Id == "gear_trondson_kobold_lamps").GetTool(0)!.Tool!).Bullet!;
+            var eye0 = new Vector3(0f, 1.6f, 0f);
+            var (h20, s20) = ((float, float))hold.Invoke(null, [lamp, eye0, new Vector3(0f, 1f, 20f), 18f])!;
+            var (h8, s8) = ((float, float))hold.Invoke(null, [lamp, eye0, new Vector3(0f, 1f, 8f), 18f])!;
+            var reach20 = s20 * s20 / 18f;
+            Console.WriteLine($"lamp hold: 20 m -> {h20:0.00} s at {s20:0.0} m/s (flat reach {reach20:0.0} m); 8 m -> {h8:0.00} s at {s8:0.0} m/s");
+            Check(h20 > 0f && h20 <= 0.5f && reach20 >= 20f && h8 == 0f && s8 == lamp.MinSpeed,
+                $"a lamp at 20 m is held {h20:0.00} s for {s20:0.0} m/s; one at 8 m goes at once at {s8:0.0} m/s");
+        }
+
+        // C. Kreepy: the gloves at any range while the clip lasts; with the clip out, the punch on an enemy in its
+        //    reach, never a walk-in; out of reach, a reload and the gloves again.
+        {
+            var (b, me) = Hero("unit_hero_kreepy");
+            var close = at + new Vector3(0f, 0f, 2f);
+            Stage((me, at), (rival, close));
+            Root(me, true);
+            var trace = new List<string>(); int primaryShots = 0, punches = 0, reloadsClose; var lastShots = b.Shots; var lastLabel = "";
+            for (var t = 0f; t < 4f; t += 0.05f)
+            {
+                OnZone(() => { Hold(rival, close); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                var label = b.LastMode.Contains("extendo_gloves#alt") ? "alt" : b.LastMode.Contains("extendo_gloves#primary") ? "primary" : b.LastMode.Split(' ')[0];
+                if (b.Shots > lastShots) { if (label == "alt") punches++; else if (label == "primary") primaryShots++; lastShots = b.Shots; }
+                if (label != lastLabel) { trace.Add($"{t:0.00}:{label}"); lastLabel = label; }
+            }
+            reloadsClose = b.Reloads;
+            Console.WriteLine($"kreepy close: {primaryShots} glove shots, {punches} punches, reloads {reloadsClose}; {string.Join(" ", trace)}");
+            Check(primaryShots >= 5 && punches >= 2 && reloadsClose == 0 && trace.First(s => s.EndsWith("primary") || s.EndsWith("alt")).EndsWith("primary"),
+                $"up close Kreepy fires his gloves first, then punches once the clip is out, without reloading ({primaryShots} shots, {punches} punches)");
+            Root(me, false);
+            var away = at + new Vector3(0f, 0f, 5f);
+            OnZone(() => { Place(me, at + new Vector3(0f, 0f, -3f)); return true; });   // 8 m apart: out of punching reach
+            var seenModes = new HashSet<string>(); var shotsBefore = b.Shots; var reloadedAt = -1f; var shotAfterReload = false;
+            for (var t = 0f; t < 4f; t += 0.05f)
+            {
+                OnZone(() => { Hold(rival, away); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                seenModes.Add(b.LastMode.Split(' ')[0]);
+                if (reloadedAt < 0f && b.Reloads > reloadsClose) reloadedAt = t;
+                if (reloadedAt >= 0f && b.Shots > shotsBefore && b.LastMode.Contains("extendo_gloves#primary")) shotAfterReload = true;
+            }
+            Console.WriteLine($"kreepy away: reloaded at {reloadedAt:0.00} s, glove shot after {shotAfterReload}, modes {string.Join(",", seenModes)}");
+            Check(reloadedAt >= 0f && shotAfterReload && !seenModes.Contains("close-in"),
+                $"out of punching reach he reloads and fires the gloves again, never walking in to punch ({string.Join(",", seenModes)})");
+        }
+
+        // D. Hero blocks where they do their job (BotBuilder.Plan with each hero's AddBot loadout).
+        {
+            phaseObj.PhaseType = ZonePhaseType.Build;
+            var expected = new Dictionary<BotBuilder.Role, int> { [BotBuilder.Role.Defence] = 2, [BotBuilder.Role.Trap] = 1, [BotBuilder.Role.Support] = 1,
+                [BotBuilder.Role.Portal] = 1, [BotBuilder.Role.Bomb] = 0, [BotBuilder.Role.Drill] = 0 };
+            foreach (var heroId in new[] { "unit_hero_engineer", "unit_hero_magnus", "unit_hero_boxer", "unit_hero_kira", "unit_hero_sarge_stone", "unit_hero_cogwheel",
+                         "unit_hero_trondson", "unit_hero_kreepy", "unit_hero_doc_eliza", "unit_hero_roly", "unit_hero_hunter", "unit_hero_ninja" })
+            {
+                var (b, me) = Loadout(heroId);
+                Stage((me, spawn1));
+                var special = ((UnitDataPlayer)Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key(heroId))!.Data!).SpecialDevices![0];
+                var slot = me.Devices.First(kv => kv.Value.DeviceKey == special).Key;
+                var role = BotBuilder.SlotRole(me, slot);
+                OnZone(() => { b.Builder.Plan(botZone, me, new BotGrid(mb, TeamType.Team1).WithCubes(botZone.Obstacles()).WithBarriers(botZone.Barriers()), me.PlayerId!.Value); return true; });
+                var tasks = b.Builder.Tasks.Where(t => t.Slot == slot).ToList();
+                var wall = b.Builder.Tasks.Where(t => t.Kind == BotBuilder.Kind.Wall).ToList();
+                var spread = tasks.Count == 2 ? Vector2.Distance(new Vector2(tasks[0].X, tasks[0].Z), new Vector2(tasks[1].X, tasks[1].Z)) : 0f;
+                var trapsInFront = role != BotBuilder.Role.Trap || wall.Count == 0 || tasks.All(t =>
+                {
+                    var toward = Vector3.Normalize(botZone.ExposedObjectives(TeamType.Team2).First().Transform.Position - front1.Transform.Position);
+                    var wallMid = new Vector3((float)wall.Average(w => w.X), 0f, (float)wall.Average(w => w.Z));
+                    return Vector3.Dot(new Vector3(t.X, 0f, t.Z) - wallMid, new Vector3(toward.X, 0f, toward.Z)) > 0f;
+                });
+                Console.WriteLine($"{heroId}: {Databases.Catalogue.GetCard(special)?.Id} is {role}, {tasks.Count} planned{(spread > 0f ? $" {spread:0.0} m apart" : "")}");
+                Check(tasks.Count == expected[role] && (role != BotBuilder.Role.Defence || spread >= 6f) && trapsInFront,
+                    $"{heroId} plans its hero block as {role}: {tasks.Count} (want {expected[role]})");
+            }
+            var (sb, sme) = Loadout("unit_hero_sarge_stone");
+            var (bslot, bradius) = BotBuilder.BreachBomb(sme);
+            Check(bslot > 0 && MathF.Abs(bradius - 3f) < 0.01f, $"Sarge's C4 is his wall breaker (slot {bslot}, radius {bradius})");
+            var (gb, gme) = Loadout("unit_hero_kira");
+            Check(BotBuilder.BreachBomb(gme).Slot == 0, "the 12 s match bomb is not a wall breaker");
+        }
+
+        // E. The build barrier: Kira builds on her side of it during the build phase (her first portal at home), never
+        //    crossing it; once it drops she places the second portal in the middle of the map.
+        {
+            phaseObj.PhaseType = ZonePhaseType.Build;
+            var bars = OnZone(() => botZone.Barriers().ToList());
+            var (b, me) = Loadout("unit_hero_kira");
+            var log = new List<string>(); b.Builder.OnEvent = e => log.Add(e); b.OnEvent = e => log.Add("bot: " + e);
+            Stage((me, spawn1));
+            var wallX = bars.Count > 0 ? bars.Min() : 0f;
+            var maxX = 0f;
+            bool IsPortal(Unit u) => u.UnitCard?.Data is UnitDataPortal;
+            for (var t = 0f; t < 90f && !b.Builder.Done; t += 0.05f)
+            {
+                OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+                maxX = MathF.Max(maxX, me.Transform.Position.X);
+            }
+            var plan = log.FirstOrDefault(l => l.StartsWith("plan")) ?? "";
+            var portals = OnZone(() => botZone.OwnedUnits(me.PlayerId!.Value).Where(IsPortal).ToList());
+            Console.WriteLine($"kira build: barriers [{string.Join(", ", bars)}], {plan}; furthest x {maxX:0.0}; portals {portals.Count}; {b.Builder.Summary()}");
+            Check(bars.Count == 2 && maxX < wallX && b.Builder.Tasks.All(t => t.X < wallX) && portals.Count == 1,
+                $"in the build phase she stays and builds on her side of the barrier at x {wallX} (furthest {maxX:0.0}) and places one portal at home");
+            phaseObj.PhaseType = ZonePhaseType.Assault;
+            for (var t = 0f; t < 60f && portals.Count < 2; t += 0.05f)
+            {
+                OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+                if (b.ForwardPlans > 0 && (int)(t * 20) % 20 == 0) portals = OnZone(() => botZone.OwnedUnits(me.PlayerId!.Value).Where(IsPortal).ToList());
+            }
+            portals = OnZone(() => botZone.OwnedUnits(me.PlayerId!.Value).Where(IsPortal).ToList());
+            foreach (var l in log.Where(l => l.Contains("forward"))) Console.WriteLine("  " + l);
+            var apart = portals.Count == 2 ? Vector3.Distance(portals[0].Transform.Position, portals[1].Transform.Position) : 0f;
+            Console.WriteLine($"kira forward: plans {b.ForwardPlans}, portals {portals.Count} {apart:0.0} m apart, at {string.Join(" ", portals.Select(p => p.Transform.Position))}");
+            Check(portals.Count == 2 && apart > 15f && portals.Max(p => p.Transform.Position.X) > wallX,
+                $"after the barrier drops her second portal goes to the middle, beyond where the barrier stood ({apart:0.0} m from the first)");
+        }
+
+        // F. Vander zaps his team's tesla coil to charge it when no enemy is around.
+        {
+            phaseObj.PhaseType = ZonePhaseType.Assault;
+            var (b, me) = Hero("unit_hero_magnus");
+            Stage((me, at));
+            var coil = Device("unit_device_magnus_tesla_coil", me, at + new Vector3(0f, 0f, 6f));
+            var before = coil.TeslaCharge;
+            for (var t = 0f; t < 5f && coil.TeslaCharge != TeslaChargeType.FullSelfCharge; t += 0.05f) { OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2); }
+            Console.WriteLine($"vander coil: {before} -> {coil.TeslaCharge}, charge shots {b.ChargeShots}, mode {b.LastMode}");
+            Check(before != TeslaChargeType.FullSelfCharge && coil.TeslaCharge == TeslaChargeType.FullSelfCharge && b.ChargeShots > 0,
+                $"Vander charges his tesla coil with his zaps ({before} -> {coil.TeslaCharge})");
+        }
+
+        // G. Sarge breaches an enemy wall with C4: the enemy sits inside a 3-high ring of enemy bricks; Sarge plants a C4
+        //    at its foot, backs off past the blast, and after the bang goes through the gap.
+        {
+            phaseObj.PhaseType = ZonePhaseType.Assault;
+            var (b, me) = Loadout("unit_hero_sarge_stone");
+            var log = new List<string>(); b.OnEvent = e => log.Add(e);
+            // The cleared patch, written straight into the map (earlier sections dug holes in its floor and left devices
+            // on it): a stone floor, a 3-high brick ring around the enemy, and nothing else standing there.
+            var ringAt = (clean.X, clean.Y, clean.Z + 3);
+            OnZone(() =>
+            {
+                foreach (var u in botZone.Obstacles().Concat(botZone.TeamDevices(TeamType.Team1)).Concat(botZone.TeamDevices(TeamType.Team2)).ToList())
+                    if (u.PlayerId == null && !ServerBot.IsObjective(u) &&
+                        MathF.Abs(u.Transform.Position.X - ringAt.X) < 6f && MathF.Abs(u.Transform.Position.Z - ringAt.Item3) < 10f) u.Killed(new ImpactData());
+                ushort Id(string k) => (ushort)Databases.Catalogue.GetCard<CardBlock>(Catalogue.Key(k))!.BlockId;
+                for (var dx = -3; dx <= 3; dx++) for (var dz = -8; dz <= 3; dz++)
+                {
+                    var f = mb[ringAt.X + dx, ringAt.Y - 1, ringAt.Item3 + dz];
+                    if (f.IsAir || f.VData != 0) { f.Id = Id("block_stone"); f.VData = 0; f.Damage = 0; }
+                    for (var h = 0; h < 4; h++) { var c = mb[ringAt.X + dx, ringAt.Y + h, ringAt.Item3 + dz]; c.Id = 0; c.VData = 0; c.Damage = 0; }
+                }
+                for (var dx = -2; dx <= 2; dx++) for (var dz = -2; dz <= 2; dz++)
+                    if (Math.Max(Math.Abs(dx), Math.Abs(dz)) == 2)
+                        for (var h = 0; h < 3; h++) { var c = mb[ringAt.X + dx, ringAt.Y + h, ringAt.Item3 + dz]; c.Id = Id("block_brick"); c.VData = 0; c.Damage = 0; }
+                return true;
+            });
+            var inner = new Vector3(ringAt.X + 0.5f, ringAt.Y, ringAt.Item3 + 0.5f);
+            // Heroes made by earlier checks stand there inactive (still in the octree, so placements count them): away.
+            OnZone(() =>
+            {
+                foreach (var u in ((Dictionary<uint, Unit>)typeof(GameZone).GetField("_units", Any)!.GetValue(zone)!).Values.ToList())
+                    if (u.PlayerId != null && u != me && u != rival)   // Stage moved them without re-indexing: by id, wherever they are
+                    {
+                        Call("RemoveUnitFromOctree", u.Id); Place(u, far); u.IsActive = false; Call("AddUnitToOctree", u, u.Transform);
+                    }
+                return true;
+            });
+            var ringBlocks = 0;
+            for (var dx = -2; dx <= 2; dx++) for (var dz = -2; dz <= 2; dz++) for (var h = 0; h < 3; h++)
+                if (!mb[ringAt.X + dx, ringAt.Y + h, ringAt.Item3 + dz].IsAir) ringBlocks++;
+            for (var dx = -2; dx <= 2; dx++) for (var dz = -2; dz <= 2; dz++)
+                if (Math.Max(Math.Abs(dx), Math.Abs(dz)) == 2 && mb[ringAt.X + dx, ringAt.Y, ringAt.Item3 + dz].IsAir)
+                    Console.WriteLine($"  ring gap {ringAt.X + dx},{ringAt.Y},{ringAt.Item3 + dz}: below {mb[ringAt.X + dx, ringAt.Y - 1, ringAt.Item3 + dz].Card.Id} unit {botZone.UnitInCell(ringAt.X + dx, ringAt.Y, ringAt.Item3 + dz)}");
+            Console.WriteLine($"sarge ring: {ringBlocks} blocks of 48; by layer " + string.Join("/", Enumerable.Range(0, 3).Select(h =>
+                Enumerable.Range(-2, 5).Sum(dx => Enumerable.Range(-2, 5).Count(dz => !mb[ringAt.X + dx, ringAt.Y + h, ringAt.Item3 + dz].IsAir)))));
+            var start = inner + new Vector3(0f, 0f, -5f);
+            Stage((me, start), (rival, inner));
+            bool bombAlive() => OnZone(() => botZone.OwnedUnits(me.PlayerId!.Value).Any(u => u.UnitCard?.Data is UnitDataBomb));
+            var hp0 = me.HealthPercentage; var minBombDistance = float.MaxValue; Vector3? bombAt = null; var sawBomb = false;
+            for (var t = 0f; t < 40f && !(b.BreachBombs > 0 && b.Hits > 0 && !bombAlive()); t += 0.05f)
+            {
+                OnZone(() => { Hold(rival, inner); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+                var bomb = OnZone(() => botZone.OwnedUnits(me.PlayerId!.Value).FirstOrDefault(u => u.UnitCard?.Data is UnitDataBomb));
+                if (bomb != null)
+                {
+                    // The fuse is wall-clock time, and the zone's update loop (not running here) sets it off: tick in real time.
+                    sawBomb = true; bombAt = bomb.Transform.Position;
+                    Thread.Sleep(48);
+                    OnZone(() => { bomb.CleanUpExpired(); return true; });
+                }
+                if (bomb != null) minBombDistance = Vector3.Distance(me.Transform.Position, bomb.GetMidpoint());   // the last tick before the bang
+            }
+            var bombGone = OnZone(() => !botZone.OwnedUnits(me.PlayerId!.Value).Any(u => u.UnitCard?.Data is UnitDataBomb));
+            foreach (var l in log.Where(l => l.Contains("breach") || l.Contains("route") || l.Contains("dug"))) Console.WriteLine("  " + l);
+            Console.WriteLine($"sarge breach: breaches {b.Breaches}, bombs {b.BreachBombs} at {bombAt}, {minBombDistance:0.0} m from it at the bang, gone {bombGone}, " +
+                              $"digs {b.Digs}, hits {b.Hits}, hp {hp0:0.00} -> {me.HealthPercentage:0.00}, now {me.Transform.Position} {b.LastMode}");
+            Check(b.BreachBombs >= 1 && sawBomb && bombGone && minBombDistance > 3f && b.Hits > 0 && me.HealthPercentage >= hp0 - 0.01f,
+                $"Sarge plants C4 on the enemy wall, waits clear of its 3 m blast, then gets at the enemy ({b.BreachBombs} C4, {minBombDistance:0.0} m away at the bang, {b.Hits} hits)");
         }
     }
 }
