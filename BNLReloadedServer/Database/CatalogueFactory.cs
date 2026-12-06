@@ -242,7 +242,7 @@ public static class CatalogueFactory
         var deviceSlots = ClassPerkCatalogue.DeviceSlots(playerInfo.Hero, playerInfo.Perks);
         var updatedDevices = new Dictionary<int, DeviceData>();
         var equippedGroups = new HashSet<Key>();
-        newUnit.DeviceLevels = playerInfo.DeviceLevels ?? new Dictionary<Key, int>();
+        newUnit.DeviceLevels = new Dictionary<Key, int>(playerInfo.DeviceLevels ?? []);
 
         bool EquipDevice(int slot, Key key, bool fillingGap = false)
         {
@@ -264,6 +264,7 @@ public static class CatalogueFactory
             if (matchCard.DevicesLogic?.DeviceCostModifiers?.TryGetValue(key, out var modifier) is true)
                 cost *= modifier;
             updatedDevices[slot] = new DeviceData { DeviceKey = key, TotalCost = cost, CostInc = 0 };
+            newUnit.DeviceLevels.TryAdd(deviceCard.GroupKey, level);
             equippedGroups.Add(group);
             return true;
         }

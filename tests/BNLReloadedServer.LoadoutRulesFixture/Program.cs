@@ -80,11 +80,14 @@ var partial = CatalogueHelper.GetDefaultDevices(genie)!;
 var missingDevice = partial[3];
 partial[3] = partial[4];
 partial.Remove(4);
-var completed = Spawn(genie, partial).Devices;
+var matchPlayer = Spawn(genie, partial);
+var completed = matchPlayer.Devices;
 Check(completed.Count == 6 && completed[3].DeviceKey == partial[3] && !partial.ContainsKey(4),
     "match fills the gap when the slot's default is already equipped, preserving picks and source data");
 Check(completed.Values.Select(d => d.DeviceKey.GetCard<CardDevice>()!.GroupKey).Distinct().Count() == 6,
     "filled slots do not add duplicate device groups");
+Check(completed.Values.All(d => matchPlayer.DeviceLevels.TryGetValue(d.DeviceKey.GetCard<CardDevice>()!.GroupKey, out var level) && level == 1),
+    "every equipped group has a build level, even when the saved loadout has no levels");
 var expected = CatalogueHelper.GetDefaultDevices(genie)!;
 var repaired = Spawn(genie, new Dictionary<int, Key> { [2] = expected[2], [3] = K("missing_card") }).Devices;
 Check(repaired[1].DeviceKey == expected[1] && repaired[3].DeviceKey == missingDevice && repaired.Count == 6,
