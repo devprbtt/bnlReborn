@@ -1,0 +1,58 @@
+{
+  "_id": "map_sr2_tidebreak",
+  "category": "map",
+  "scope": "public",
+  "name": {
+    "text": "Tidebreak",
+    "data": {
+      "ru": {
+        "original": "Tidebreak",
+        "translation": "Tidebreak"
+      },
+      "es": {
+        "original": "Tidebreak",
+        "translation": "Tidebreak"
+      },
+      "de": {
+        "original": "Tidebreak",
+        "translation": "Tidebreak"
+      },
+      "pt": {
+        "original": "Tidebreak",
+        "translation": "Tidebreak"
+      },
+      "fr": {
+        "original": "Tidebreak",
+        "translation": "Tidebreak"
+      }
+    }
+  },
+  "description": {
+    "text": "Two harbour forts face off across a tidal channel. Push the causeway or flank over the reef bridges. Two Cubes and a Base.",
+    "data": {
+      "ru": {
+        "original": "Two harbour forts face off across a tidal channel. Push the causeway or flank over the reef bridges. Two Cubes and a Base.",
+        "translation": "Две гавани-крепости разделены приливным проливом. Прорывайтесь по дамбе или обходите по рифовым мостам. Два куба и база."
+      },
+      "es": {
+        "original": "Two harbour forts face off across a tidal channel. Push the causeway or flank over the reef bridges. Two Cubes and a Base.",
+        "translation": "Dos fuertes portuarios separados por un canal de marea. Avanza por la calzada o flanquea por los puentes del arrecife.\nDos generadores y un núcleo."
+      },
+      "de": {
+        "original": "Two harbour forts face off across a tidal channel. Push the causeway or flank over the reef bridges. Two Cubes and a Base.",
+        "translation": "Zwei Hafenfestungen getrennt durch einen Gezeitenkanal. Stürmt über den Damm oder flankiert über die Riffbrücken. Zwei Generatoren und eine Basis."
+      },
+      "pt": {
+        "original": "Two harbour forts face off across a tidal channel. Push the causeway or flank over the reef bridges. Two Cubes and a Base.",
+        "translation": "Dois fortes portuários separados por um canal de maré. Avance pela passagem ou flanqueie pelas pontes do recife. Dois Cubos e uma Base."
+      },
+      "fr": {
+        "original": "Two harbour forts face off across a tidal channel. Push the causeway or flank over the reef bridges. Two Cubes and a Base.",
+        "translation": "Deux forts portuaires séparés par un chenal de marée. Forcez la chaussée ou contournez par les ponts du récif. Deux cubes et une base."
+      }
+    }
+  },
+  "image": "https://blocknload.cc/images/maps/tidebreak-v1.png",
+  "large_image": "https://blocknload.cc/images/maps/tidebreak-v1.png",
+  "dynamic_weather": true
+}

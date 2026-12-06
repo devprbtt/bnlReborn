@@ -1,0 +1,180 @@
+{
+  "map_id": "map_sr2_tidebreak",
+  "size": [
+    256,
+    48,
+    104
+  ],
+  "checks": {
+    "mirror_ids": {
+      "pass": true,
+      "detail": ""
+    },
+    "mirror_force_field_teams": {
+      "pass": true,
+      "detail": ""
+    },
+    "mirror_slopes": {
+      "pass": true,
+      "detail": ""
+    },
+    "three_objectives_per_team": {
+      "pass": true,
+      "detail": "{'team1': ['unit_base_shield_rush', 'unit_shield_line_1_to_2', 'unit_shield_line_2_to_base'], 'team2': ['unit_base_shield_rush', 'unit_shield_line_1_to_2', 'unit_shield_line_2_to_base']}"
+    },
+    "objectives_mirrored": {
+      "pass": true,
+      "detail": ""
+    },
+    "objective_spacing_matches_references": {
+      "pass": true,
+      "detail": "{'unit_base_shield_rush': 104.0, 'unit_shield_line_2_to_base': 53.0, 'unit_shield_line_1_to_2': 32.0}"
+    },
+    "objectives_behind_build_barrier": {
+      "pass": true,
+      "detail": ""
+    },
+    "metal_foundation_under_every_objective": {
+      "pass": true,
+      "detail": ""
+    },
+    "objective_volume_and_headroom_clear": {
+      "pass": true,
+      "detail": ""
+    },
+    "spawn_room_team1": {
+      "pass": true,
+      "detail": "volume 240, all locked True, walls {np.int64(10): 188, np.int64(44): 48}, doors 48 owned True"
+    },
+    "spawn_room_team2": {
+      "pass": true,
+      "detail": "volume 240, all locked True, walls {np.int64(10): 188, np.int64(44): 48}, doors 48 owned True"
+    },
+    "every_block_stable": {
+      "pass": true,
+      "detail": "0 unstable of 140646"
+    },
+    "routes_team1": {
+      "pass": true,
+      "detail": ""
+    },
+    "routes_team2": {
+      "pass": true,
+      "detail": ""
+    },
+    "drop_points_on_centre_line_and_ground": {
+      "pass": true,
+      "detail": "5 drops"
+    },
+    "no_spawn_door_to_spawn_door_sightline": {
+      "pass": true,
+      "detail": "0 open of 27: []"
+    }
+  },
+  "objective_distance_from_centre": {
+    "unit_base_shield_rush": 104.0,
+    "unit_shield_line_2_to_base": 53.0,
+    "unit_shield_line_1_to_2": 32.0
+  },
+  "routes": {
+    "team1": {
+      "standable_cells_reached": 13148,
+      "targets": {
+        "unit_base_shield_rush:team1@22,50": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_base_shield_rush:team2@230,50": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_shield_line_2_to_base:team1@74,80": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_shield_line_2_to_base:team2@180,80": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_shield_line_1_to_2:team1@95,22": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_shield_line_1_to_2:team2@159,22": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_special_drop_point_blockbuster:neutral@128,19.5": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_special_drop_point_blockbuster:neutral@128,52.5": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_special_drop_point_blockbuster:neutral@128,83.5": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_special_drop_point:neutral@128,38.5": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_special_drop_point:neutral@128,66.5": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        }
+      }
+    },
+    "team2": {
+      "standable_cells_reached": 13148,
+      "targets": {
+        "unit_base_shield_rush:team1@22,50": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_base_shield_rush:team2@230,50": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_shield_line_2_to_base:team1@74,80": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_shield_line_2_to_base:team2@180,80": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_shield_line_1_to_2:team1@95,22": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_shield_line_1_to_2:team2@159,22": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_special_drop_point_blockbuster:neutral@128,19.5": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_special_drop_point_blockbuster:neutral@128,52.5": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_special_drop_point_blockbuster:neutral@128,83.5": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_special_drop_point:neutral@128,38.5": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        },
+        "unit_special_drop_point:neutral@128,66.5": {
+          "reachable": true,
+          "can_return_to_spawn": true
+        }
+      }
+    }
+  },
+  "all_pass": true
+}
