@@ -118,6 +118,7 @@ public sealed class ServerBot
     {
         public ulong ShotId; public Vector3 Position; public Vector3 Velocity; public float Gravity; public float Age;
         public float Timeout; public bool HitOnTimeout; public float Radius; public bool Allies;
+        public bool Teleport;   // the hit effect moves the caster to where the projectile lands (Juan's smoke bomb)
     }
 
     private readonly Random _random;
@@ -411,6 +412,12 @@ public sealed class ServerBot
     // Occasional modes (a rule's "every"): when each may be chosen again.
     private readonly Dictionary<BotProfileRule, float> _rest = new();
     public int RestedUses;
+    // Juan's smoke bomb: casts, landings the bot moved to, casts aimed away from danger; triple throws at runners.
+    public int TeleportCasts, TeleportLandings, EscapeTeleports, FleeingThrows;
+    // Hits on enemy devices (turrets, coils, traps...), and those made with the dig tool.
+    public int DeviceHits, DeviceDigs;
+    private BotProfileRule? _digRule;
+    public Vector3? LastTeleportLanding;
     private bool Resting(BotProfileRule r) => r.Every > 0f && _rest.TryGetValue(r, out var until) && _clock < until;
 
     // A dig burst (route work, tree cuts) has no combat choice behind it: it ends on the idle timeout or a gear change.
@@ -785,6 +792,12 @@ public sealed class ServerBot
         var attackTargets = enemies;
         if (!EnemyNearby(me, enemies) && !_retreating)
             attackTargets = enemies.Concat(ExposedEnemyCubes(zone)).ToList();
+        // Enemy devices are targets too. One that can hit the bot where it stands (a turret, a tesla coil, a mortar,
+        // in its reach and sight) ranks with an enemy hero, above one when the bot is being hurt (the zone credits a
+        // device's damage to its owner, so the bot cannot tell which did it); any other device only when nothing
+        // better is in reach.
+        var devicePriority = DevicePriorities(zone, me, eye, grid);
+        if (devicePriority.Count > 0) attackTargets = attackTargets.Concat(devicePriority.Keys).ToList();
         var defaults = BotProfiles.File.Defaults;
         Choice? best = null;
         for (var g = 1; g < me.Gears.Count && g <= 2; g++)
@@ -801,7 +814,7 @@ public sealed class ServerBot
                 {
                     if (Resting(rule) || rule.WhenEmpty && !OtherModeEmpty(gear, t)) continue;
                     var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat, attackTargets, logic.Tool,
-                        rule.Intent == "charge_device" ? Chargeable(zone) : null);
+                        rule.Intent == "charge_device" ? Chargeable(zone) : null, devicePriority);
                     if (c == null) continue;
                     c.Gear = g; c.Tool = t; c.Label = key + "#" + rule.Fire + "#" + rule.Intent;
                     if (g == CurrentGearIndex(me)) c.Score *= 1.05f;
@@ -813,6 +826,8 @@ public sealed class ServerBot
             }
         }
         if (!_retreating && CubeChoice(zone, me, enemies) is { } cubeHit) best = cubeHit;
+        // A device within a few steps: the dig tool on it, as a player would tear a turret down.
+        if (!_retreating && DeviceDig(me, eye, grid, devicePriority) is { } dig && (best == null || dig.Score > best.Score)) best = dig;
         // An enemy hero showing up nearby ends work on the cube at once.
         if (_current?.Target is { } onCube && IsObjective(onCube) && (EnemyNearby(me, enemies) || best?.Target != onCube)) _current = null;
         (_healGoal, _healRule) = best == null ? HurtAllyToReach(me, allies, defaults) : (null, null);
@@ -856,7 +871,8 @@ public sealed class ServerBot
     }
 
     private static Choice? Evaluate(BotProfileRule r, Unit me, List<Unit> enemies, List<Unit> allies, Vector3 eye, BotGrid grid,
-        BotProfileDefaults defaults, Unit? threat = null, List<Unit>? attackTargets = null, Tool? tool = null, List<Unit>? devices = null)
+        BotProfileDefaults defaults, Unit? threat = null, List<Unit>? attackTargets = null, Tool? tool = null, List<Unit>? devices = null,
+        Dictionary<Unit, float>? devicePriority = null)
     {
         var c = new Choice { Rule = r };
         var nearestEnemy = enemies.Count == 0 ? float.MaxValue : enemies.Min(e => Vector3.Distance(me.Transform.Position, e.Transform.Position));
@@ -868,6 +884,7 @@ public sealed class ServerBot
                 foreach (var e in attackTargets ?? enemies)
                 {
                     if (e.PlayerId == null && !CanDamage(tool, e)) continue;   // e.g. Vander's gloves cannot hurt a cube
+                    if (r.Fleeing && !Fleeing(me, e)) continue;
                     var d = Vector3.Distance(me.Transform.Position, e.Transform.Position);
                     var fit = RangeFit(r, d);
                     if (fit <= 0f) continue;
@@ -881,11 +898,22 @@ public sealed class ServerBot
                         aimAt = p; indirect = 0.9f;
                     }
                     var score = (r.Weight * fit + 0.02f / (1f + d) + (e == threat ? ThreatBonus * r.Weight : 0f)) * indirect;
+                    if (e.PlayerId == null && devicePriority != null && devicePriority.TryGetValue(e, out var priority)) score *= priority;
                     // Against a hero up a tree, area weapons first.
                     if (splash > 0f && e.PlayerId != null && grid.TreeUnder(e.Transform.Position) != null) score *= 1.5f;
                     if (score > c.Score) { c.Score = score; c.Target = e; c.AimAt = aimAt; }
                 }
                 return c.Target != null ? c : null;
+            }
+            case "escape":
+            {
+                // A teleport away (Juan's smoke bomb): low on health with an enemy within the rule's max, to the open
+                // spot the projectile reaches that is farthest from every enemy.
+                if (tool == null || Fraction(me) >= (r.SelfBelow >= 0f ? r.SelfBelow : defaults.SelfBelow) || nearestEnemy > r.Max) return null;
+                var near = enemies.Where(e => e.PlayerId != null).OrderBy(e => Vector3.Distance(me.Transform.Position, e.Transform.Position)).FirstOrDefault();
+                if (near == null || EscapePoint(me, enemies, eye, grid, tool) is not { } spot) return null;
+                c.Target = near; c.AimAt = spot; c.Score = r.Weight * 2f;
+                return c;
             }
             case "charge_device":
             {
@@ -987,8 +1015,13 @@ public sealed class ServerBot
             else
             {
             var far = r.Intent == "heal_ally" ? Math.Max(r.Min + 0.5f, r.Max * 0.6f) : Math.Max(r.Min + 0.5f, Math.Min(r.BestRange, r.Max) * 0.9f);
-            var closeIn = CloseInReach(me, _current);
-            if (closeIn > 0f) { goal = target.Transform.Position; sight = closeIn; mode = "close-in"; }
+            var closeIn = r.Intent == "escape" ? 0f : CloseInReach(me, _current);
+            if (r.Intent == "escape")
+            {
+                var away = pos - target.Transform.Position; away.Y = 0;
+                goal = pos + (away.LengthSquared() > 0.01f ? Vector3.Normalize(away) : Vector3.UnitX) * 4f; mode = "retreat";
+            }
+            else if (closeIn > 0f) { goal = target.Transform.Position; sight = closeIn; mode = "close-in"; }
             else if (d > far && !r.WhenEmpty) { goal = target.Transform.Position; sight = far; mode = "close"; }   // a punch with the clip out never chases
             else if (d < r.Min + 0.3f)
             {
@@ -1043,7 +1076,7 @@ public sealed class ServerBot
         var sprintSpeed = me.PlayerUnitData?.SprintSpeed ?? 0f;
         var firing = target != null && target.Id != me.Id && _current != null;
         var reactBlind = mode == "react" && Threat is { } blindTo && !grid.Visible(Eye(me), blindTo.GetMidpoint());
-        var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" or "objective" or "stations" or "retreat" || reactBlind) && sprintSpeed > 0f;
+        var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" or "objective" or "stations" or "forward" or "cut-tree" or "retreat" || reactBlind) && sprintSpeed > 0f;
         var speed = sprint
             ? MathF.Max(1f, sprintSpeed * MathF.Max(0f, 1f + me.GetBuff(BuffType.SprintSpeed)))
             : MathF.Max(1f, (me.PlayerUnitData?.RunSpeed ?? 3.5f) * MathF.Max(0f, 1f + me.GetBuff(BuffType.RunSpeed)));
@@ -1394,9 +1427,85 @@ public sealed class ServerBot
                 Transform = new ZoneTransform { Position = eye, Rotation = LookEuler(dir) },
                 Speed = speed, OwnerUnitId = me.Id, OwnerTeam = me.Team
             });
+            var teleport = TeleportsCaster(tool);
             _flights.Add(new Flight { ShotId = id, Position = eye, Velocity = dir * speed, Gravity = gravity, Timeout = timeout,
-                HitOnTimeout = hitOnTimeout, Radius = radius, Allies = allies });
+                HitOnTimeout = hitOnTimeout, Radius = radius, Allies = allies, Teleport = teleport });
+            if (teleport)
+            {
+                TeleportCasts++;
+                if (c.Rule.Intent == "escape") EscapeTeleports++;
+                OnEvent?.Invoke($"teleport {c.Rule.Intent}: smoke bomb toward {aimPoint.X:0.0},{aimPoint.Y:0.0},{aimPoint.Z:0.0}");
+            }
+            if (c.Rule.Fleeing) FleeingThrows++;
         }
+    }
+
+    // Whether a tool's hit moves the caster to the hit (InstEffectTeleportTo, alone or in a bunch). The zone does not
+    // move a hero for it: the caster's client does, so the bot moves itself when the projectile lands.
+    private static bool TeleportsCaster(Tool tool)
+    {
+        var hit = tool switch { ToolShot s => s.HitEffect, ToolThrow t => t.HitEffect, _ => null };
+        return hit is InstEffectTeleportTo || hit is InstEffectBunch { Instant: { } list } && list.Any(e => e is InstEffectTeleportTo);
+    }
+
+    // A target running away: its ground velocity carries it from the bot faster than a walk-by.
+    private static bool Fleeing(Unit me, Unit e)
+    {
+        var v = Vector3.Transform(ZoneTransformHelper.ToVector3(e.Transform.LocalVelocity), ZoneTransformHelper.ToQuaternion(e.Transform.Rotation));
+        var away = e.Transform.Position - me.Transform.Position;
+        v.Y = 0f; away.Y = 0f;
+        if (away.LengthSquared() < 0.01f) return false;
+        return Vector3.Dot(v, Vector3.Normalize(away)) > 2f;
+    }
+
+    // Where a teleport shot should land to get away: around the bot, the point the projectile reaches before its
+    // timeout, in sight and with ground under it, scored by its distance from the nearest enemy.
+    private static Vector3? EscapePoint(Unit me, List<Unit> enemies, Vector3 eye, BotGrid grid, Tool tool)
+    {
+        var (speed, _, key, timeout, hitOnTimeout, _) = Ballistics(tool);
+        var range = tool is ToolShot s && s.Range > 0f ? s.Range : 12f;
+        var reach = key != null && hitOnTimeout && timeout > 0f ? MathF.Min(range, speed * timeout) - 1f : range - 1f;
+        if (reach < 3f) return null;
+        Vector3? best = null; var bestScore = float.MinValue;
+        for (var i = 0; i < 16; i++)
+        {
+            var a = i * MathF.PI / 8f;
+            var dir = new Vector3(MathF.Sin(a), 0f, MathF.Cos(a));
+            var point = eye + dir * reach;
+            if (!grid.Visible(eye, point)) continue;
+            if (grid.SurfaceAt(point - Vector3.UnitY * BotGrid.EyeHeight, 1f, 4) is not { } floor) continue;
+            var feet = new Vector3(point.X, floor, point.Z);
+            if (!grid.BodyClear(feet)) continue;
+            var score = enemies.Count == 0 ? 0f : enemies.Min(e => Vector3.Distance(feet, e.Transform.Position));
+            if (score > bestScore) { bestScore = score; best = point; }
+        }
+        // Only a spot that is actually farther from the enemies than where the bot stands now.
+        var now = enemies.Count == 0 ? 0f : enemies.Min(e => Vector3.Distance(me.Transform.Position, e.Transform.Position));
+        return bestScore > now + 3f ? best : null;
+    }
+
+    // The bot's smoke bomb landed: move to it as the client does, on open ground just short of the hit.
+    private void LandTeleport(IBotZone zone, Vector3 hit, Vector3 velocity)
+    {
+        var me = zone.PlayerUnit(PlayerId);
+        if (me == null || me.IsDead || !me.IsActive || _dash != null) return;
+        var grid = MakeGrid(zone);
+        var back = new Vector3(velocity.X, 0f, velocity.Z);
+        back = back.LengthSquared() > 1e-4f ? -Vector3.Normalize(back) : Vector3.Zero;
+        for (var step = 0.7f; step <= 4f; step += 0.5f)
+        {
+            var at = hit + back * step;
+            if (!grid.SettleStandable(at - Vector3.UnitY * 1.0f, out var x, out var y, out var z)) continue;
+            var feet = new Vector3(at.X, grid.SurfaceAt(new Vector3(at.X, y + 0.5f, at.Z), 0.6f) ?? y, at.Z);
+            if (!grid.BodyClear(feet)) feet = new Vector3(x + 0.5f, grid.SurfaceAt(new Vector3(x + 0.5f, y + 0.5f, z + 0.5f), 0.6f) ?? y, z + 0.5f);
+            if (!grid.BodyClear(feet)) continue;
+            SendMove(zone, me, feet, Vector3.Zero, false, false);
+            _path.Clear(); _wp = 0;
+            TeleportLandings++; LastTeleportLanding = feet;
+            OnEvent?.Invoke($"teleport: hit {hit.X:0.0},{hit.Y:0.0},{hit.Z:0.0}, landed at {feet.X:0.0},{feet.Y:0.0},{feet.Z:0.0}");
+            return;
+        }
+        OnEvent?.Invoke("teleport: no open ground at the landing");
     }
 
     private static (float Speed, float Gravity, Key? Projectile, float Timeout, bool HitOnTimeout, float Radius) Ballistics(Tool tool)
@@ -1484,11 +1593,61 @@ public sealed class ServerBot
         return BotAim.SegmentHitsBox(a, b, u.GetMidpoint(), half, out point);
     }
 
+    // An enemy device a shot can damage: alive, placed, with world health (traps and turrets; not a projectile).
+    private static bool Shootable(Unit u) =>
+        !u.IsDead && u.IsActive && u.UnitCard?.Health?.Health?.HealthType == HealthType.World;
+
+    // How far an enemy device reaches a hero: a turret's and a tesla coil's attack range; a mortar shells from afar.
+    private static float DeviceReach(Unit u) => u.UnitCard?.Data switch
+    {
+        UnitDataTurret t => t.AttackRange,
+        UnitDataTeslaCoil t => t.AttackRange,
+        UnitDataMortar => 40f,
+        _ => 0f
+    };
+
+    // Score factors for the enemy devices worth a shot: 1 for a device that can hit the bot now (1.3 while the bot is
+    // being hurt), 0.35 for any other within 45 m.
+    private Dictionary<Unit, float> DevicePriorities(IBotZone zone, Unit me, Vector3 eye, BotGrid grid)
+    {
+        var result = new Dictionary<Unit, float>();
+        foreach (var d in EnemyDevices(zone))
+        {
+            if (!Shootable(d)) continue;
+            var distance = Vector3.Distance(me.Transform.Position, d.Transform.Position);
+            if (distance > 45f) continue;
+            var reach = DeviceReach(d);
+            var danger = reach > 0f && distance <= reach + 1.5f && grid.Visible(d.GetMidpoint(), eye);
+            result[d] = danger ? (Threat != null || _threat != null ? 1.3f : 1f) : 0.35f;
+        }
+        return result;
+    }
+
+    // The dig tool on an enemy device a few steps away (a dangerous one first): walked up to, then hit.
+    private Choice? DeviceDig(Unit me, Vector3 eye, BotGrid grid, Dictionary<Unit, float> devicePriority)
+    {
+        if (devicePriority.Count == 0) return null;
+        var (index, reach, damage) = DigTool(me);
+        if (reach <= 0f || damage <= 0f) return null;
+        _digRule ??= new BotProfileRule { Hero = "", Gear = "dig", Fire = index == 0 ? "primary" : "alt", Intent = "attack",
+            Min = 0f, Best = reach, Max = reach + 3f, Weight = 1.3f, Note = "dig tool on an enemy device" };
+        Choice? best = null;
+        foreach (var (d, priority) in devicePriority)
+        {
+            var distance = Vector3.Distance(me.Transform.Position, d.Transform.Position);
+            if (distance > _digRule.Max || !CanDamage(me.Gears[0].GetTool(index)?.Tool, d) || !grid.Visible(eye, d.GetMidpoint())) continue;
+            var score = _digRule.Weight * RangeFit(_digRule, distance) * MathF.Max(priority, 0.8f);
+            if (best == null || score > best.Score)
+                best = new Choice { Rule = _digRule, Gear = 0, Tool = index, Target = d, Score = score, Label = "dig#device" };
+        }
+        return best;
+    }
+
     // What a shot can strike: enemy heroes, practice targets and objectives (a shielded cube still stops the shot),
     // plus allied heroes (never the bot itself) for heals.
     private IEnumerable<Unit> ShotTargets(IBotZone zone, bool allies)
     {
-        var enemy = Foes(zone).Concat(EnemyCubes(zone));
+        var enemy = Foes(zone).Concat(EnemyCubes(zone)).Concat(EnemyDevices(zone).Where(Shootable));
         return allies ? enemy.Concat(zone.LivingHeroes().Where(u => IsAlly(u) && u.PlayerId != PlayerId)) : enemy;
     }
 
@@ -1496,6 +1655,11 @@ public sealed class ServerBot
     {
         if (target == null) return;
         if (IsAlly(target)) AllyHits++; else Hits++;
+        if (target.PlayerId == null && target.OwnerPlayerId != null && !IsAlly(target))
+        {
+            DeviceHits++;
+            if (_current is { Gear: 0 }) DeviceDigs++;
+        }
         if (target.UnitCard?.Health?.Health?.HealthType == HealthType.Objective) ObjectiveShots++;
     }
 
@@ -1519,7 +1683,8 @@ public sealed class ServerBot
         if (effect.Targeting is { } t && !Targets(t, target)) return false;
         return effect switch
         {
-            InstEffectDamage d => !objective || d.Damage?.ObjectiveDamage > 0f,
+            InstEffectDamage d => objective ? d.Damage?.ObjectiveDamage > 0f
+                : target.UnitCard?.Health?.Health?.HealthType != HealthType.World || d.Damage?.WorldDamage > 0f,
             InstEffectBunch b => b.Instant?.Any(i => DamageApplies(i, target, objective)) == true,
             InstEffectAllUnitsBunch b => b.Instant?.Any(i => DamageApplies(i, target, objective)) == true,
             _ => false
@@ -2237,13 +2402,14 @@ public sealed class ServerBot
     {
         if (_flights.Count == 0) return;
         var grid = MakeGrid(zone);
-        var enemies = Foes(zone).Concat(EnemyCubes(zone)).ToList();   // enemy cubes stop projectiles too
+        var enemies = Foes(zone).Concat(EnemyCubes(zone)).Concat(EnemyDevices(zone).Where(Shootable)).ToList();   // enemy cubes and devices stop projectiles too
         var withAllies = enemies.Concat(zone.LivingHeroes().Where(u => IsAlly(u) && u.PlayerId != PlayerId)).ToList();
         for (var i = _flights.Count - 1; i >= 0; i--)
         {
             var f = _flights[i];
             var targets = f.Allies ? withAllies : enemies;
             var done = false;
+            var landed = f.Position;
             var steps = Math.Max(1, (int)MathF.Ceiling(dt / 0.02f));
             var h = dt / steps;
             for (var s = 0; s < steps && !done; s++)
@@ -2258,7 +2424,7 @@ public sealed class ServerBot
                     zone.Hit(NowMs(), f.ShotId, new HitData { InsidePoint = p, OutsideShift = BlockShift.None,
                         Normal = ZoneTransformHelper.ToVector3s(-Vector3.Normalize(f.Velocity)), TargetId = u.Id, Crit = false });
                     CountHit(u);
-                    done = true;
+                    done = true; landed = p;
                     break;
                 }
                 if (done) break;
@@ -2266,7 +2432,7 @@ public sealed class ServerBot
                 {
                     zone.Hit(NowMs(), f.ShotId, new HitData { InsidePoint = wall, OutsideShift = BlockShift.None,
                         Normal = ZoneTransformHelper.ToVector3s(-Vector3.Normalize(f.Velocity)), TargetId = null, Crit = false });
-                    done = true;
+                    done = true; landed = wall;
                     break;
                 }
                 f.Position = to;
@@ -2275,12 +2441,13 @@ public sealed class ServerBot
                     if (f.HitOnTimeout)
                         zone.Hit(NowMs(), f.ShotId, new HitData { InsidePoint = f.Position, OutsideShift = BlockShift.None,
                             Normal = Vector3s.Zero, TargetId = null, Crit = false });
-                    done = true;
+                    done = true; landed = f.Position;
                 }
             }
             if (!done) continue;
             zone.DropProjectile(f.ShotId);
             _flights.RemoveAt(i);
+            if (f.Teleport) LandTeleport(zone, landed, f.Velocity);
         }
     }
 }

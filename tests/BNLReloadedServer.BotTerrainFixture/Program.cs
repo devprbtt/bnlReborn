@@ -288,17 +288,24 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
     var shooter = new ServerBot(2, vander, TeamType.Team2, "[BOT] Shooter", 31);
     botsField[2] = shooter;
     var rootBuffs = (Dictionary<BuffType, float>)typeof(Unit).GetField("_buffs", Any)!.GetValue(units[2])!;
+    var parked = new List<Unit>();
     OnZone(() =>
     {
         foreach (var u in units.Values) { Place(u, new Vector3(128.5f, 40f, 48.5f)); u.IsActive = false; }
         Place(units[2], new Vector3(before.X, cube.Transform.Position.Y, before.Z));
         Place(units[4], new Vector3(behind.X, cube.Transform.Position.Y, behind.Z));
-        rootBuffs[BuffType.Root] = 1; return true;
+        rootBuffs[BuffType.Root] = 1;
+        // Section 4's stations stand beside this spot; the bot would dig them now (enemy devices are targets), and
+        // this check is about the hero behind the cube.
+        parked.AddRange(((IBotZone)botZone).TeamDevices(TeamType.Team1).Where(d => Vector3.Distance(d.Transform.Position, before) < 8f));
+        foreach (var d in parked) d.IsActive = false;
+        return true;
     });
     for (var t = 0f; t < 3f; t += 0.05f) { OnZone(() => { shooter.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
     var heroHitsBehind = shooter.Hits - shooter.ObjectiveShots;
     Console.WriteLine($"rooted, enemy behind the enemy's cube: shots {shooter.Shots}, hero hits {heroHitsBehind}, cube hits {shooter.ObjectiveShots}, mode {shooter.LastMode}");
     Check(shooter.Shots == 0 && heroHitsBehind == 0, $"it does not fire at an enemy hidden behind the enemy's cube ({shooter.Shots} shots, {heroHitsBehind} hero hits)");
+    OnZone(() => { foreach (var d in parked) d.IsActive = true; return true; });
     OnZone(() => { rootBuffs.Remove(BuffType.Root); return true; });
 
     // Its own cube in the way: before the fix the shot went straight through it (own cubes were not shot targets).
@@ -431,13 +438,20 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
         Place(cutterUnit, Ground(97.5f, 69.5f, 14f)); Full(cutterUnit);
         Place(enemyUnit, feetA); Full(enemyUnit); return true;
     });
+    int cutRun = 0, cutWalk = 0;
     for (var t = 0f; t < 25f && cutter.TreesFelled == 0; t += 0.05f)
     {
+        var before = cutterUnit.Transform.Position;
         OnZone(() => { cutter.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+        // On its way to the trunk (moving in cut-tree mode): sprinting, as a player running to cut the tree.
+        if (cutter.LastMode.StartsWith("cut-tree") && Vector3.Distance(before, cutterUnit.Transform.Position) > 0.05f)
+        { if (cutter.Sprinting) cutRun++; else cutWalk++; }
     }
     foreach (var l in cutLog.Where(l => l.Contains("tree"))) Console.WriteLine("  " + l);
     Console.WriteLine($"tree A: cuts {cutter.TreeCuts}, trunk hits {cutter.TrunkHits}, felled {cutter.TreesFelled}, base air {tg.AirAt((101, 9, 69))}, " +
                       $"support air {tg.AirAt(supportA!.Value)}, top air {tg.AirAt(topA)}, bot at {cutterUnit.Transform.Position}, mode {cutter.LastMode}");
+    Console.WriteLine($"tree A: on the way {cutRun} ticks sprinting, {cutWalk} walking");
+    Check(cutRun > 0 && cutWalk <= cutRun / 4, $"it runs to the tree, not walks ({cutRun} ticks sprinting, {cutWalk} walking)");
     Check(cutter.TreeCuts == 1 && cutter.TrunkHits > 0 && tg.AirAt(supportA.Value) && tg.AirAt(topA) && cutter.TreesFelled == 1,   // the stump may stay
         $"it cuts the trunk and the tree under the enemy falls ({cutter.TrunkHits} trunk hits)");
     for (var t = 0f; t < 2f; t += 0.05f) { OnZone(() => { cutter.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
@@ -1436,6 +1450,122 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
                               $"digs {b.Digs}, hits {b.Hits}, hp {hp0:0.00} -> {me.HealthPercentage:0.00}, now {me.Transform.Position} {b.LastMode}");
             Check(b.BreachBombs >= 1 && sawBomb && bombGone && minBombDistance > 3f && b.Hits > 0 && me.HealthPercentage >= hp0 - 0.01f,
                 $"Sarge plants C4 on the enemy wall, waits clear of its 3 m blast, then gets at the enemy ({b.BreachBombs} C4, {minBombDistance:0.0} m away at the bang, {b.Hits} hits)");
+        }
+
+        // H. Juan (owner request 2026-12-05): the smoke bomb teleports him onto an enemy for the katana, or away when
+        //    hurt; the triple shuriken at an enemy running away; one shuriken at a time at range. The zone does not move
+        //    a hero for teleport_to (the client does), so the bot moves itself where the bomb lands.
+        {
+            phaseObj.PhaseType = ZonePhaseType.Assault;
+            // G's brick ring off the patch.
+            OnZone(() =>
+            {
+                var wipe = new DamageData(0, 0, 0, 0, 0, 1e6f, 0, 0, false, false, true, true);
+                for (var dx = -4; dx <= 4; dx++) for (var dz = -5; dz <= 6; dz++) for (var h = 0; h < 4; h++)
+                    if (!mb[ap.X + dx, ap.Y + h, ap.Z + dz].IsAir) mb.DamageBlock(new Vector3s(ap.X + dx, ap.Y + h, ap.Z + dz), wipe, null, true);
+                return true;
+            });
+            var (b, me) = Hero("unit_hero_ninja");
+            var log = new List<string>(); b.OnEvent = log.Add;
+            var from = at + new Vector3(0f, 0f, -4f); var p = at + new Vector3(0f, 0f, 5f);
+            Stage((me, from), (rival, p));
+            var landedNear = float.MaxValue; var katanaHitsAfter = 0; var hitsAtLanding = -1;
+            for (var t = 0f; t < 6f; t += 0.05f)
+            {
+                OnZone(() => { Hold(rival, p); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                if (b.TeleportLandings > 0 && hitsAtLanding < 0) { hitsAtLanding = b.Hits; landedNear = Vector3.Distance(b.LastTeleportLanding!.Value, p); }
+                if (hitsAtLanding >= 0 && b.LastMode.Contains("katana_and_teleport#primary")) katanaHitsAfter = b.Hits - hitsAtLanding;
+            }
+            foreach (var l in log.Where(l => l.StartsWith("teleport"))) Console.WriteLine("  " + l);
+            Console.WriteLine($"juan engage: casts {b.TeleportCasts}, landings {b.TeleportLandings} at {b.LastTeleportLanding}, {landedNear:0.0} m from the enemy, " +
+                              $"katana hits after {katanaHitsAfter}, now {Vector3.Distance(me.Transform.Position, p):0.0} m {b.LastMode}");
+            Check(b.TeleportCasts >= 1 && b.TeleportLandings >= 1 && landedNear <= 2.5f && katanaHitsAfter >= 1,
+                $"9 m out, Juan's smoke bomb lands him beside the enemy ({landedNear:0.0} m) and the katana follows ({katanaHitsAfter} hits)");
+        }
+        {
+            // Running away: three stars at once.
+            var (b, me) = Hero("unit_hero_ninja");
+            var p = at + new Vector3(0f, 0f, 5f);
+            Stage((me, at + new Vector3(0f, 0f, -4f)), (rival, p));
+            Root(me, true);
+            void Run() { Revive(rival); rival.Transform = new ZoneTransform { Position = p, Rotation = new Vector3s(0, 0, 0), LocalVelocity = ZoneTransformHelper.ToVector3s(new Vector3(0f, 0f, 6f)) }; rival.IsActive = true; }
+            for (var t = 0f; t < 5f && b.FleeingThrows == 0; t += 0.05f) { OnZone(() => { Run(); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2); }
+            Root(me, false);
+            Console.WriteLine($"juan runner: triple throws {b.FleeingThrows}, smoke bombs {b.TeleportCasts}, mode {b.LastMode}");
+            Check(b.FleeingThrows >= 1, $"at an enemy running away Juan throws the triple shuriken ({b.FleeingThrows})");
+        }
+        {
+            // Standing still at range: single stars only; never the triple.
+            var (b, me) = Hero("unit_hero_ninja");
+            var p = at + new Vector3(0f, 0f, 5f);
+            Stage((me, at + new Vector3(0f, 0f, -4f)), (rival, p));
+            Root(me, true);
+            void Drain() { foreach (var g in me.Gears) if (g.Card.Id?.StartsWith("gear_ninja_katana") == true && g.GetTool(1)?.GetAmmoData() is { } a) { a.Mag = 0; a.Pool = 0; } }
+            int singles = 0; var last = b.Shots;
+            for (var t = 0f; t < 4f; t += 0.05f)
+            {
+                OnZone(() => { Drain(); Hold(rival, p); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2);
+                if (b.Shots > last) { if (b.LastMode.Contains("shuriken#primary")) singles++; last = b.Shots; }
+            }
+            Root(me, false);
+            Console.WriteLine($"juan range: {singles} single stars, triple throws {b.FleeingThrows}, mode {b.LastMode}");
+            Check(singles >= 2 && b.FleeingThrows == 0, $"with no smoke bomb left, at a still enemy 9 m out he throws single stars ({singles}), no triples");
+        }
+        {
+            // Hurt with an enemy close and no nest to vanish to: the smoke bomb away from him.
+            var (b, me) = Hero("unit_hero_ninja");
+            var log = new List<string>(); b.OnEvent = log.Add;
+            var p = at + new Vector3(0f, 0f, 3f);
+            Stage((me, at), (rival, p));
+            OnZone(() => { healthField2.SetValue(me, MaxHp(me) * 0.35f); return true; });
+            var before = Vector3.Distance(me.Transform.Position, p);
+            for (var t = 0f; t < 3f && b.TeleportLandings == 0; t += 0.05f) { OnZone(() => { Hold(rival, p); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2); }
+            foreach (var l in log.Where(l => l.StartsWith("teleport"))) Console.WriteLine("  " + l);
+            var after = Vector3.Distance(me.Transform.Position, p);
+            Console.WriteLine($"juan escape: escapes {b.EscapeTeleports}, landings {b.TeleportLandings}, {before:0.0} -> {after:0.0} m from the enemy, hp {me.HealthPercentage:0.00}");
+            Check(b.EscapeTeleports >= 1 && b.TeleportLandings >= 1 && after >= before + 6f,
+                $"at 35% health with an enemy 3 m away Juan smoke-bombs away ({before:0.0} -> {after:0.0} m)");
+        }
+
+        // I. Enemy devices (owner request 2026-12-05): a turret that reaches the bot is shot down; one beside it is
+        //    torn down with the dig tool; a harmless device waits while an enemy hero is in the fight.
+        {
+            var hidden = at + new Vector3(0f, 0f, -30f);
+            void Away() { Place(rival, hidden); rival.IsActive = false; }
+            var (b, me) = Hero("unit_hero_sarge_stone");
+            Stage((me, at + new Vector3(0f, 0f, -3f)), (rival, hidden));
+            var turret = Device("unit_device_engineer_turret", rival, at + new Vector3(0f, 0f, 6f));
+            OnZone(() => { Away(); return true; });
+            var hp0 = turret.HealthPercentage;
+            for (var t = 0f; t < 6f && !turret.IsDead; t += 0.05f) { OnZone(() => { Away(); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2); }
+            Console.WriteLine($"turret shoot: device hits {b.DeviceHits} (digs {b.DeviceDigs}), turret hp {hp0:0.00} -> {turret.HealthPercentage:0.00}, dead {turret.IsDead}, mode {b.LastMode}");
+            Check(b.DeviceHits >= 3 && (turret.IsDead || turret.HealthPercentage < hp0), $"an enemy turret 9 m off is shot down ({b.DeviceHits} hits, {hp0:0.00} -> {turret.HealthPercentage:0.00} hp)");
+            if (!turret.IsDead) OnZone(() => { healthField2.SetValue(turret, 0f); turret.IsDead = true; return true; });
+        }
+        {
+            var hidden = at + new Vector3(0f, 0f, -30f);
+            void Away() { Place(rival, hidden); rival.IsActive = false; }
+            var (b, me) = Hero("unit_hero_ninja");
+            Stage((me, at), (rival, hidden));
+            var turret = Device("unit_device_engineer_turret", rival, at + new Vector3(0f, 0f, 2.5f));
+            OnZone(() => { Away(); return true; });
+            var hp0 = turret.HealthPercentage;
+            var seen = new HashSet<string>();
+            for (var t = 0f; t < 5f && b.DeviceDigs < 2; t += 0.05f) { OnZone(() => { Away(); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2); seen.Add(b.LastMode.Split(' ').Last()); }
+            Console.WriteLine($"turret dig: device hits {b.DeviceHits}, digs {b.DeviceDigs}, turret hp {hp0:0.00} -> {turret.HealthPercentage:0.00}, choices {string.Join(",", seen)}");
+            Check(b.DeviceDigs >= 2 && turret.HealthPercentage < hp0, $"an enemy turret 2.5 m off is dug with the dig tool ({b.DeviceDigs} digs, {hp0:0.00} -> {turret.HealthPercentage:0.00} hp)");
+            if (!turret.IsDead) OnZone(() => { healthField2.SetValue(turret, 0f); turret.IsDead = true; return true; });
+        }
+        {
+            var (b, me) = Hero("unit_hero_sarge_stone");
+            var p = at + new Vector3(0f, 0f, 5f);
+            Stage((me, at + new Vector3(0f, 0f, -3f)), (rival, p));
+            var nest = Device("unit_device_ninja_nest", rival, at + new Vector3(2f, 0f, 2f));
+            for (var t = 0f; t < 3f; t += 0.05f) { OnZone(() => { Hold(rival, p); b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2); }
+            var onHero = b.Hits - b.DeviceHits;
+            Console.WriteLine($"hero over trap: hero hits {onHero}, device hits {b.DeviceHits}, nest alive {!nest.IsDead}");
+            Check(onHero >= 3 && b.DeviceHits <= 1, $"with an enemy hero in the fight a harmless device waits ({onHero} hero hits, {b.DeviceHits} on the nest)");
+            if (!nest.IsDead) OnZone(() => { healthField2.SetValue(nest, 0f); nest.IsDead = true; return true; });
         }
     }
 }

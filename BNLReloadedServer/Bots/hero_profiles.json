@@ -88,10 +88,11 @@
     { "hero": "unit_hero_magnus", "gear": "gear_magnus_ball_lightning", "fire": "primary", "intent": "attack", "min": 28, "best": 40, "max": 60, "weight": 0.9, "note": "beyond the zaps range" },
     { "hero": "unit_hero_magnus", "gear": "gear_magnus_ball_lightning", "fire": "alt", "intent": "attack", "min": 0, "best": 3.5, "max": 3.5, "weight": 1.4, "note": "point-blank burst" },
 
-    { "hero": "unit_hero_ninja", "gear": "gear_ninja_katana_and_teleport", "fire": "primary", "intent": "attack", "min": 0, "best": 2.5, "max": 2.5, "weight": 1.4 },
-    { "hero": "unit_hero_ninja", "gear": "gear_ninja_katana_and_teleport", "fire": "alt", "intent": "attack", "min": 4, "best": 13, "max": 13, "weight": 0.8, "note": "smoke bomb and teleport to close the gap" },
-    { "hero": "unit_hero_ninja", "gear": "gear_ninja_shuriken", "fire": "primary", "intent": "attack", "min": 0, "best": 40, "max": 40, "weight": 1.0 },
-    { "hero": "unit_hero_ninja", "gear": "gear_ninja_shuriken", "fire": "alt", "intent": "attack", "min": 0, "best": 15, "max": 20, "weight": 1.05, "note": "three at once" },
+{ "hero": "unit_hero_ninja", "gear": "gear_ninja_katana_and_teleport", "fire": "primary", "intent": "attack", "min": 0, "best": 2.5, "max": 2.5, "weight": 1.4 },
+    { "hero": "unit_hero_ninja", "gear": "gear_ninja_katana_and_teleport", "fire": "alt", "intent": "attack", "min": 5, "best": 12, "max": 12, "weight": 1.5, "note": "smoke bomb on the enemy: the bot lands beside him, then the katana" },
+    { "hero": "unit_hero_ninja", "gear": "gear_ninja_katana_and_teleport", "fire": "alt", "intent": "escape", "selfBelow": 0.4, "max": 12, "weight": 3.0, "note": "smoke bomb away from the enemies when hurt (Vanish takes over at 0.3)" },
+    { "hero": "unit_hero_ninja", "gear": "gear_ninja_shuriken", "fire": "primary", "intent": "attack", "min": 3, "best": 40, "max": 40, "weight": 1.0, "note": "one star at range" },
+    { "hero": "unit_hero_ninja", "gear": "gear_ninja_shuriken", "fire": "alt", "intent": "attack", "min": 3, "best": 20, "max": 20, "weight": 1.8, "fleeing": true, "note": "three at once at an enemy running away" },
 
     { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_cannon", "fire": "primary", "intent": "attack", "min": 0, "best": 30, "max": 60, "weight": 1.0 },
     { "hero": "unit_hero_roly", "gear": "gear_roly_tank_ball_cannon", "fire": "alt", "intent": "attack", "min": 5, "best": 25, "max": 40, "weight": 0.95, "note": "explosive shells" },

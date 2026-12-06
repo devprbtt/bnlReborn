@@ -36,6 +36,8 @@ public sealed class BotProfileRule
     // Only while the other mode of the same gear has an empty magazine (Kreepy's gloves: punch when the clip is out,
     // reload once the enemy is out of punching range). Never walked in to (CloseInReach).
     [JsonPropertyName("whenEmpty")] public bool WhenEmpty { get; set; }
+    // Only at targets running away from the bot (Juan's triple shuriken at a hero breaking off).
+    [JsonPropertyName("fleeing")] public bool Fleeing { get; set; }
     [JsonPropertyName("targets")] public string Targets { get; set; } = "heroes";
     [JsonPropertyName("count")] public int Count { get; set; } = 1;
 
