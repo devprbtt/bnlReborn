@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "source_sha256": "b1e5218b02319195db028c72787426ad1652fb42f3fc02b8c4bf52e7489b2ca7",
+  "cards": [
+    {
+      "id": "gear_trondson_sonic_staff",
+      "expected_revision": "33-5ee9092f83ca64b450bdb81d51c32552",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "hit_effect",
+            "damage",
+            "player_damage"
+          ],
+          "before_exists": true,
+          "before": 8,
+          "after": 7
+        },
+        {
+          "path": [
+            "tools",
+            0,
+            "hit_effect",
+            "crit_modifier"
+          ],
+          "before_exists": true,
+          "before": 1.5,
+          "after": 1.5714285714285714
+        },
+        {
+          "path": [
+            "description",
+            "text"
+          ],
+          "before_exists": true,
+          "before": "Trondson's trusty Sonic Staff acts as a multi-purpose tool and weapon. <BINDING_CAST1> fires pulses of destructive sonic energy while <BINDING_CAST2> heals nearby allies.\n\n<b>Primary Fire</b>\nDamage - 8   World Damage - 4   Crit Modifier - 1.5   Attack time - 0.125\nMax Damage Range - 7   Max Range - 30\n\n<b>Secondary Fire</b>\nHeals allies for 15 HP within 5m, then regenerates 5 HP per second for 4s\n\nMagazine - 50   Reload - 2s",
+          "after": "Trondson's trusty Sonic Staff acts as a multi-purpose tool and weapon. <BINDING_CAST1> fires pulses of destructive sonic energy while <BINDING_CAST2> heals nearby allies.\n\n<b>Primary Fire</b>\nDamage - 7   World Damage - 4   Headshot Damage - 11   Attack time - 0.125\nMax Damage Range - 7   Max Range - 30\n\n<b>Secondary Fire</b>\nHeals allies for 15 HP within 5m, then regenerates 5 HP per second for 4s\n\nMagazine - 50   Reload - 2s"
+        }
+      ]
+    },
+    {
+      "id": "gear_trondson_sonic_staff_echo_location",
+      "expected_revision": "24-6dfa6484811d6fc41227c55591248d56",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "hit_effect",
+            "damage",
+            "player_damage"
+          ],
+          "before_exists": true,
+          "before": 8,
+          "after": 7
+        },
+        {
+          "path": [
+            "tools",
+            0,
+            "hit_effect",
+            "crit_modifier"
+          ],
+          "before_exists": true,
+          "before": 1.5,
+          "after": 1.5714285714285714
+        },
+        {
+          "path": [
+            "description",
+            "text"
+          ],
+          "before_exists": true,
+          "before": "Trondson's trusty Sonic Staff acts as a multi-purpose tool and weapon. <BINDING_CAST1> fires pulses of destructive sonic energy while <BINDING_CAST2> heals nearby allies and reveals enemy players within 11 meters for 7 seconds.\n\n<b>Primary Fire</b>\nDamage - 8   World Damage - 4   Crit Modifier - 1.5   Attack time - 0.125\nMax Damage Range - 7   Max Range - 30\n\n<b>Secondary Fire</b>\nHeals allies for 15 HP within 11m, then regenerates 5 HP per second for 4s\n\nMagazine - 50   Reload - 2s",
+          "after": "Trondson's trusty Sonic Staff acts as a multi-purpose tool and weapon. <BINDING_CAST1> fires pulses of destructive sonic energy while <BINDING_CAST2> heals nearby allies and reveals enemy players within 11 meters for 7 seconds.\n\n<b>Primary Fire</b>\nDamage - 7   World Damage - 4   Headshot Damage - 11   Attack time - 0.125\nMax Damage Range - 7   Max Range - 30\n\n<b>Secondary Fire</b>\nHeals allies for 15 HP within 11m, then regenerates 5 HP per second for 4s\n\nMagazine - 50   Reload - 2s"
+        }
+      ]
+    }
+  ]
+}
