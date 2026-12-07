@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "source_sha256": "b1c1d7303a85a5364652a76dd73ad447a375c275a83c883bfdb1012080a634a1",
+  "cards": [
+    {
+      "id": "gear_trondson_kobold_lamps",
+      "expected_revision": "16-0b6950673e3c4d9a3b6a7369a543a4d6",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "timing",
+            "attack_time"
+          ],
+          "before_exists": true,
+          "before": 0.5,
+          "after": 0.8
+        },
+        {
+          "path": [
+            "description",
+            "text"
+          ],
+          "before_exists": true,
+          "before": "Enchanted lamps fueled by earth spirits. While originally designed as an excavation tool they also make effective weapons. <BINDING_CAST1> throws a lamp that explodes on landing, <BINDING_CAST2> converts all Blocks around the point it lands into stone Blocks. Enemies hit burn for 3 seconds.\n\n<b>Primary Fire</b>\nSplash Damage - 27   Splash World Damage - 25   Splash Radius - 3   Attack time - 0.5\n\n<b>Secondary Fire</b>\nSplash Damage - 5   Splash Radius - 3   Attack time - 0.5",
+          "after": "Enchanted lamps fueled by earth spirits. While originally designed as an excavation tool they also make effective weapons. <BINDING_CAST1> throws a lamp that explodes on landing, <BINDING_CAST2> converts all Blocks around the point it lands into stone Blocks. Enemies hit burn for 3 seconds.\n\n<b>Primary Fire</b>\nSplash Damage - 27   Splash World Damage - 25   Splash Radius - 3   Attack time - 0.8\n\n<b>Secondary Fire</b>\nSplash Damage - 5   Splash Radius - 3   Attack time - 0.5"
+        }
+      ]
+    },
+    {
+      "id": "gear_trondson_kobold_lamps_bricked_up",
+      "expected_revision": "8-9670bf6d7aa76665d2301f319979fd0b",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "timing",
+            "attack_time"
+          ],
+          "before_exists": true,
+          "before": 0.5,
+          "after": 0.8
+        },
+        {
+          "path": [
+            "description",
+            "text"
+          ],
+          "before_exists": true,
+          "before": "Enchanted lamps fueled by earth spirits. While originally designed as an excavation tool they also make effective weapons. <BINDING_CAST1> throws a lamp that explodes on landing, <BINDING_CAST2> converts all Blocks around the point it lands into stone Blocks.\n\n<b>Primary Fire</b>\nSplash Damage - 27   Splash World Damage - 25   Splash Radius - 3   Attack time - 0.5\n\n<b>Secondary Fire</b>\nSplash Damage - 5   Splash Radius - 3   Attack time - 0.5",
+          "after": "Enchanted lamps fueled by earth spirits. While originally designed as an excavation tool they also make effective weapons. <BINDING_CAST1> throws a lamp that explodes on landing, <BINDING_CAST2> converts all Blocks around the point it lands into stone Blocks.\n\n<b>Primary Fire</b>\nSplash Damage - 27   Splash World Damage - 25   Splash Radius - 3   Attack time - 0.8\n\n<b>Secondary Fire</b>\nSplash Damage - 5   Splash Radius - 3   Attack time - 0.5"
+        }
+      ]
+    }
+  ]
+}
