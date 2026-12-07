@@ -1696,7 +1696,7 @@ public partial class GameZone
         }
 
         var maxLogic = _zoneData.MatchCard.SurrenderLogic.MinVotes.Max(k => k.Key);
-        var playerCount = _playerUnits.Values.Count(p => p.Team == player.Team);
+        var playerCount = _playerUnits.Values.Count(p => p.Team == player.Team && p.PlayerId is { } id && !IsBotPlayer(id));
         var voteCount = _zoneData.MatchCard.SurrenderLogic.MinVotes[maxLogic];
         if (_zoneData.MatchCard.SurrenderLogic.MinVotes.TryGetValue(playerCount, out var actVoteCount))
         {
@@ -1833,6 +1833,8 @@ public partial class GameZone
         if (!_playerIdToUnitId.TryGetValue(playerId, out var playerUnitId) ||
             !_playerUnits.TryGetValue(playerUnitId, out var player))
         {
+            // An admin watching the match (a spectator has no hero) may still add and remove bots.
+            if (command is "add_bot" or "remove_bots") ReceivedBotCommand(playerId, null, command, args);
             return;
         }
 
@@ -1845,30 +1847,9 @@ public partial class GameZone
                 SpawnDebugDummy(player, dummyHealth);
                 break;
             case "add_bot" when args.Count is 1 or 2:
-            {
-                // add_bot <hero card id> [1|2]: a server-played hero; default team is the requester's enemy.
-                var team = args.Count == 2 ? (args[1] == "2" ? TeamType.Team2 : TeamType.Team1)
-                    : player.Team == TeamType.Team1 ? TeamType.Team2 : TeamType.Team1;
-                var bot = AddBot(Catalogue.Key(args[0]), team, out var botError);
-                Log.Info(LogCat.Match, bot != null ? $"add_bot {args[0]} -> {bot.Name} team {bot.Team}" : $"add_bot {args[0]} refused: {botError}");
-                Databases.RegionServerDatabase.GetPlayerService(playerId)?.SendNotification(new NotificationZeus
-                {
-                    Text = bot == null ? $"Bot not added: {botError}."
-                        : bot.FreeForAll ? $"Added {bot.Name} to the deathmatch."
-                        : $"Added {bot.Name} to team {(team == TeamType.Team1 ? 1 : 2)}."
-                });
-                break;
-            }
             case "remove_bots":
-            {
-                var removed = RemoveBots();
-                Log.Info(LogCat.Match, $"remove_bots removed {removed}");
-                Databases.RegionServerDatabase.GetPlayerService(playerId)?.SendNotification(new NotificationZeus
-                {
-                    Text = $"Removed {removed} bot{(removed == 1 ? "" : "s")}."
-                });
+                ReceivedBotCommand(playerId, player, command, args);
                 break;
-            }
             case "add_ammo" when args.Count == 1 &&
                                  float.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var ammo):
                 player.AddAmmo(ammo);

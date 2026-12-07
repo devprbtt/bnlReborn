@@ -28,14 +28,31 @@ public partial class GameZone : IBotZone
 
     public bool BotsFreeForAll => _gameInitiator is WaitingArenaInitiator;
 
-    // On the zone queue. Custom games, and the deathmatch arena (free-for-all: the team is Neutral like every
-    // arena player's, and CreatePlayerUnit gives the bot its own combat side). Bots stay out of the arena
-    // initiator's player list, so they neither keep the arena open nor show in its queue count.
+    // Casual: a matchmade game of a Friendly-ranking mode (not Ranked, not a clan fight).
+    public bool IsCasualGame => _gameInitiator is MatchmakerInitiator && _zoneData.GameModeCard.Ranking == GameRankingType.Friendly;
+
+    // Whether bots may join this zone: custom games, casual games and the deathmatch arena.
+    public bool BotsAllowed => _gameInitiator is CustomGamePlayerGroup || IsCasualGame || BotsFreeForAll;
+
+    // Set once a bot has played here. A casual match a bot played in is saved unrated (StoreCompletedMatchRecord):
+    // bots have no rating, and the MMR settlement would see their teams short-handed.
+    private bool _botsPlayed;
+    public bool BotsPlayed => _botsPlayed;
+    public bool RatedMatch => UsesPersonalMmr && !_botsPlayed;
+
+    // The team with fewer heroes (Team 1 on a tie), for a bot requested without a team by someone on neither.
+    public TeamType SmallerTeam() =>
+        _playerUnits.Values.Count(u => u.Team == TeamType.Team2) < _playerUnits.Values.Count(u => u.Team == TeamType.Team1) ? TeamType.Team2 : TeamType.Team1;
+
+    // On the zone queue. Custom and casual games, and the deathmatch arena (free-for-all: the team is Neutral like
+    // every arena player's, and CreatePlayerUnit gives the bot its own combat side). Bots stay out of the
+    // initiator's player list, so they neither keep a game open, take a matchmaking slot nor show in a queue count,
+    // and out of match participation, so the archive, MMR and reputation never see them.
     public ServerBot? AddBot(Key heroKey, TeamType team, out string? error)
     {
         error = null;
         var freeForAll = BotsFreeForAll;
-        if (_gameInitiator is not CustomGamePlayerGroup && !freeForAll) { error = "server bots are only available in custom games and deathmatch"; return null; }
+        if (!BotsAllowed) { error = "server bots are only available in custom games, casual games and deathmatch"; return null; }
         if (HasEnded) { error = "the match has ended"; return null; }
         if (freeForAll) team = TeamType.Neutral;
         else if (team is not (TeamType.Team1 or TeamType.Team2)) { error = "team must be 1 or 2"; return null; }
@@ -86,7 +103,42 @@ public partial class GameZone : IBotZone
         bot.OnEvent = e => Log.Info(LogCat.Match, $"Server bot {name}: {e}");
         _bots[playerId] = bot;
         Log.Info(LogCat.Match, $"Server bot added: {name} ({heroKey}) team={team} player={playerId} unit={unit.Id} zone={DiagnosticName}");
+        if (!_botsPlayed && UsesPersonalMmr)
+        {
+            Log.Info(LogCat.Match, $"Server bots joined a rated match: it will be saved unrated (zone {DiagnosticName})");
+            foreach (var human in _playerLobbyInfo.Keys.Where(id => !IsBotPlayer(id)))
+                Databases.RegionServerDatabase.GetPlayerService(human)?.SendNotification(new NotificationZeus
+                    { Text = "Bots joined this match. It will not change anyone's rating." });
+        }
+        _botsPlayed = true;
         return bot;
+    }
+
+    // add_bot <hero card id> [1|2] and remove_bots, from an admin (ServiceDebug checks the role) who plays here or
+    // watches as a spectator. Without a team the bot joins the requester's enemy, or for a spectator the smaller team.
+    public void ReceivedBotCommand(uint playerId, Unit? requester, string command, IReadOnlyList<string> args)
+    {
+        string text;
+        if (command == "add_bot" && args.Count is 1 or 2)
+        {
+            var team = args.Count == 2 ? (args[1] == "2" ? TeamType.Team2 : TeamType.Team1)
+                : requester == null ? SmallerTeam()
+                : requester.Team == TeamType.Team1 ? TeamType.Team2 : TeamType.Team1;
+            var bot = AddBot(Catalogue.Key(args[0]), team, out var botError);
+            Log.Info(LogCat.Match, (bot != null ? $"add_bot {args[0]} -> {bot.Name} team {bot.Team}" : $"add_bot {args[0]} refused: {botError}") +
+                                   $" (by player {playerId}{(requester == null ? ", spectating" : "")})");
+            text = bot == null ? $"Bot not added: {botError}."
+                : bot.FreeForAll ? $"Added {bot.Name} to the deathmatch."
+                : $"Added {bot.Name} to team {(team == TeamType.Team1 ? 1 : 2)}.";
+        }
+        else if (command == "remove_bots")
+        {
+            var removed = RemoveBots();
+            Log.Info(LogCat.Match, $"remove_bots removed {removed} (by player {playerId}{(requester == null ? ", spectating" : "")})");
+            text = $"Removed {removed} bot{(removed == 1 ? "" : "s")}.";
+        }
+        else return;
+        Databases.RegionServerDatabase.GetPlayerService(playerId)?.SendNotification(new NotificationZeus { Text = text });
     }
 
     private void RemoveBot(uint id)

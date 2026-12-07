@@ -860,7 +860,7 @@ public partial class GameZone : Updater
         var startingRatings = team1Ratings.Concat(team2Ratings)
             .ToDictionary(pair => pair.Key, pair => pair.Value);
         var initialPlayers = _playerLobbyInfo.Values
-            .Where(player => !_gameInitiator.IsPlayerSpectator(player.PlayerId)).ToList();
+            .Where(player => !_gameInitiator.IsPlayerSpectator(player.PlayerId) && !IsBotPlayer(player.PlayerId)).ToList();
         foreach (var player in initialPlayers)
         {
             if (!startingRatings.ContainsKey(player.PlayerId) &&
@@ -2141,8 +2141,25 @@ public partial class GameZone : Updater
     }
 
     private void StoreCompletedMatchRecord(string matchId, DateTimeOffset startedAt, DateTimeOffset endedAt,
+        TeamType winner, MatchEndReason reason, List<CompletedMatchTeam> teams)
+        => Databases.PlayerDatabase.StoreCompletedMatch(PrepareCompletedMatchRecord(matchId, startedAt, endedAt, winner, reason, teams));
+
+    private CompletedMatchRecord PrepareCompletedMatchRecord(string matchId, DateTimeOffset startedAt, DateTimeOffset endedAt,
+        TeamType winner, MatchEndReason reason, List<CompletedMatchTeam> teams)
+    {
+        var record = CompletedMatchRecordFor(matchId, startedAt, endedAt, winner, reason, teams);
+        if (UsesPersonalMmr && !RatedMatch)
+        {
+            // Saved unrated, so the MMR publish that releases each player's matchmaking reservation never runs.
+            foreach (var p in record.Players) MmrQueueGuard.Release(p.PlayerId, RatingMatchId);
+            Log.Info(LogCat.Match, $"Match {matchId} saved unrated: server bots played ({record.Players.Count} players released)");
+        }
+        return record;
+    }
+
+    private CompletedMatchRecord CompletedMatchRecordFor(string matchId, DateTimeOffset startedAt, DateTimeOffset endedAt,
         TeamType winner, MatchEndReason reason, List<CompletedMatchTeam> teams) =>
-        Databases.PlayerDatabase.StoreCompletedMatch(new CompletedMatchRecord
+        new CompletedMatchRecord
         {
             MatchId = matchId,
             MapKey = _zoneData.MapKey ?? Key.None,
@@ -2150,13 +2167,13 @@ public partial class GameZone : Updater
             StartedAt = (ulong)startedAt.ToUnixTimeMilliseconds(),
             EndedAt = (ulong)(_ratingEndedAt ?? endedAt).ToUnixTimeMilliseconds(),
             MatchType = _zoneData.MatchCard.Data?.Type,
-            RatingVersion = UsesPersonalMmr ? PersonalMmr.Version : 0,
+            RatingVersion = RatedMatch ? PersonalMmr.Version : 0,
             ActiveStartedAt = _attackStartTime is {} active ? (ulong)active.ToUnixTimeMilliseconds() : null,
             Winner = winner,
             EndReason = reason,
             Teams = teams,
             Players = CompleteRatingParticipants(_ratingEndedAt ?? endedAt, winner)
-        });
+        };
 
     private string? _publishedWeaponSkins;
 
@@ -2807,7 +2824,7 @@ public partial class GameZone : Updater
 
                         if (unit.LastMoveTime.HasValue && (DateTimeOffset.Now - unit.LastMoveTime.Value).TotalSeconds >
                             _zoneData.GameModeCard.AntiAfk?.AfkWarningSeconds && unit.PlayerId is not null &&
-                            _instanceId is not null && !HasEnded)
+                            !IsBotPlayer(unit.PlayerId.Value) && _instanceId is not null && !HasEnded)
                         {
                             if (!unit.WasAfkWarned)
                             {

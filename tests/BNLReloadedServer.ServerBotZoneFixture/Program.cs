@@ -421,6 +421,106 @@ Check(apex > 6f && botUnit.Transform.Position.Y < 1.2f, $"after a {apex - 1:0.0}
     Check(OnArena(() => arena.RemoveBots()) == 2 && arenaZone.PlayerUnit(a.PlayerId) == null, "remove_bots clears the arena's bots");
 }
 
+// 13. Casual (a matchmade Friendly game): an admin may add bots, also while spectating; Ranked stays refused. Bots
+// stay out of match participation, the anti-AFK check and the surrender count, and a casual match a bot played in
+// is saved unrated with every player's matchmaking reservation released.
+{
+    var casualPlayers = new ConcurrentDictionary<uint, PlayerLobbyState>();
+    casualPlayers[31] = new PlayerLobbyState { PlayerId = 31, Team = TeamType.Team1, Hero = hero.Key, Nickname = "casual1" };
+    casualPlayers[32] = new PlayerLobbyState { PlayerId = 32, Team = TeamType.Team2, Hero = hero.Key, Nickname = "casual2" };
+    casualPlayers[33] = new PlayerLobbyState { PlayerId = 33, Team = TeamType.Team2, Hero = hero.Key, Nickname = "casual3" };
+    foreach (var id in casualPlayers.Keys) dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
+    dbPlayers[39] = new PlayerData { PlayerId = 39, Role = PlayerRole.Admin };
+    PlayerQueueData Q(uint id) => new(id, Guid.NewGuid(), new Moserware.Skills.Rating(25, 8), DateTimeOffset.Now, null, mode.Key);
+    var mm = new MatchmakerInitiator(mode, [Q(31)], [Q(32), Q(33)], 5) { GameInstanceId = "bot-casual-fixture" };
+    ((HashSet<uint>)typeof(MatchmakerInitiator).GetField("_spectators", Any)!.GetValue(mm)!).Add(39);   // the watching admin
+    var casual = new GameZone(Stub<IServiceZone>(), Stub<IServiceZone>(), Stub<IBuffer>(), Stub<ISender>(), map, mm, casualPlayers);
+    T OnCasual<T>(Func<T> body)
+    {
+        var done = new TaskCompletionSource<T>();
+        casual.EnqueueAction(() => { try { done.SetResult(body()); } catch (Exception e) { done.SetException(e); } });
+        return done.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+    }
+    var casualZone = (IBotZone)casual;
+    var humans = casualPlayers.Keys.ToDictionary(id => id,
+        id => OnCasual(() => (Unit)typeof(GameZone).GetMethod("CreatePlayerUnit", Any)!.Invoke(casual, [id, new ServiceZone(new NullSender())])!));
+
+    // A stub region database: player services are null (nothing is sent); record whom the zone asked for.
+    var notified = new List<uint>();
+    StubProxy.Seen = (name, a) => { if (name == "GetPlayerService" && a is [uint pid]) lock (notified) notified.Add(pid); };
+    Databases.SetRegionDatabase(Stub<IRegionServerDatabase>());
+    mode.Ranking = GameRankingType.Ranked;
+    Check(OnCasual(() => casual.AddBot(sargeHero.Key, TeamType.Team1, out var e) == null && e!.Contains("casual")),
+        "add_bot is refused in a Ranked match");
+    mode.Ranking = GameRankingType.Friendly;
+    Check(casual.IsCasualGame && casual.BotsAllowed && !casual.BotsPlayed && casual.RatedMatch, "a matchmade Friendly game is casual, rated until a bot plays");
+
+    // The spectating admin (no hero in the zone) adds a bot without a team: it joins the smaller team (Team 1 has 1,
+    // Team 2 has 2). Then one with an explicit team.
+    OnCasual(() => { casual.ReceivedDebugCommand(39, "add_bot", [sargeHero.Id!]); return true; });
+    var first = casual.Bots.SingleOrDefault();
+    Check(first != null && first.Team == TeamType.Team1 && casualZone.PlayerUnit(first.PlayerId) != null,
+        $"a spectating admin's add_bot adds a bot to the smaller team ({first?.Team})");
+    OnCasual(() => { casual.ReceivedDebugCommand(39, "add_bot", [sargeHero.Id!, "2"]); return true; });
+    Check(casual.Bots.Count == 2 && casual.Bots.Count(b => b.Team == TeamType.Team2) == 1, "... and with a team given, to that team");
+    Check(casual.BotsPlayed && !casual.RatedMatch, "once a bot plays, the casual match is unrated");
+    lock (notified)
+        Check(new uint[] { 31, 32, 33 }.All(id => notified.Count(n => n == id) == 1) && notified.Count(n => n == 39) == 2 && notified.All(n => !GameZone.IsBotPlayer(n)),
+            $"each human is told once that the match is now unrated, and the admin gets a reply per command ({string.Join(",", notified)})");
+    Check(mm.PlayerCount == 3, $"bots take no matchmaking slot ({mm.PlayerCount} rostered)");
+
+    // Build phase starts with the bots present: they are no match participants (archive, MMR and reputation read
+    // participants; the MMR settlement throws on a player without a profile row).
+    OnCasual(() => { casual.BeginBuildPhase(); return true; });
+    var participation = typeof(GameZone).GetField("_matchParticipation", Any)!.GetValue(casual)!;
+    bool Participant(uint id) => (bool)participation.GetType().GetMethod("HasParticipant")!.Invoke(participation, [id])!;
+    Check(casualPlayers.Keys.Where(id => !GameZone.IsBotPlayer(id)).All(Participant) && casual.Bots.All(b => !Participant(b.PlayerId)),
+        "humans are match participants, bots are not");
+    var ratingMatch = (string)typeof(GameZone).GetProperty("RatingMatchId", Any)!.GetValue(casual)!;
+    Check(MmrQueueGuard.Blocked(31, 0) && casual.Bots.All(b => !MmrQueueGuard.Blocked(b.PlayerId, 0)),
+        "the humans' matchmaking is reserved for the match result, the bots' is not");
+
+    // Anti-AFK: a casual card warns after 120 s still. A human idle that long is warned; a bot never is.
+    mode.AntiAfk = new AfkLogic { AfkWarningSeconds = 120, KickFromMatch = true, AfkPunishSeconds = 600 };
+    var botHero = casualZone.PlayerUnit(first!.PlayerId)!;
+    OnCasual(() =>
+    {
+        humans[31].LastMoveTime = botHero.LastMoveTime = DateTimeOffset.Now.AddSeconds(-300);
+        humans[31].WasAfkWarned = botHero.WasAfkWarned = false;
+        return true;
+    });
+    for (var i = 0; i < 40 && !humans[31].WasAfkWarned; i++) { OnCasual(() => { Tick(casual, (ulong)i + 1); return true; }); Thread.Sleep(5); }
+    Check(humans[31].WasAfkWarned && !botHero.WasAfkWarned, $"an idle human is AFK-warned, an idle bot is not ({humans[31].WasAfkWarned}/{botHero.WasAfkWarned})");
+    mode.AntiAfk = null;
+
+    // Surrender: Team 1 is one human and one bot. Bots never vote, so the threshold counts the human only and
+    // the human's own yes carries it (the card wants 1 vote from a team of 1, 2 from a team of 2).
+    var matchCard = ((ZoneData)typeof(GameZone).GetField("_zoneData", Any)!.GetValue(casual)!).MatchCard;
+    var oldSurrender = matchCard.SurrenderLogic;
+    matchCard.SurrenderLogic = new SurrenderLogic { MinVotes = new Dictionary<int, int> { [1] = 1, [2] = 2, [5] = 4 } };
+    var surrendered = new List<TeamType>();
+    StubProxy.Seen = (name, a) => { if (name == "SendSurrenderEnd" && a is [TeamType t, true]) surrendered.Add(t); };
+    var czd = typeof(GameZone).GetField("_zoneData", Any)!.GetValue(casual)!;
+    ((ZonePhase)czd.GetType().GetField("Phase")!.GetValue(czd)!).PhaseType = ZonePhaseType.Assault;
+    ((bool[])czd.GetType().GetField("IsSurrenderRequest")!.GetValue(czd)!)[(int)TeamType.Team1] = true;
+    OnCasual(() => { casual.ReceivedSurrenderVoteRequest(31, true); return true; });
+    Check(surrendered.Contains(TeamType.Team1), "one human with a bot can surrender: the bot does not count toward the votes needed");
+    matchCard.SurrenderLogic = oldSurrender;
+
+    // The completed-match record: unrated (RatingVersion 0 skips the MMR inbox and ledger), no bot among its
+    // players, and every human's matchmaking reservation released.
+    var record = OnCasual(() => (CompletedMatchRecord)typeof(GameZone).GetMethod("PrepareCompletedMatchRecord", Any)!
+        .Invoke(casual, ["bot-casual-fixture:1", DateTimeOffset.Now.AddMinutes(-10), DateTimeOffset.Now, TeamType.Team2, MatchEndReason.Unknown,
+            new List<CompletedMatchTeam>()])!);
+    Check(record.RatingVersion == 0 && record.Players.Count == 3 && record.Players.All(pl => !GameZone.IsBotPlayer(pl.PlayerId)),
+        $"the record is unrated with only the humans (version {record.RatingVersion}, players {string.Join(",", record.Players.Select(pl => pl.PlayerId))})");
+    Check(casualPlayers.Keys.Where(id => !GameZone.IsBotPlayer(id)).All(id => !MmrQueueGuard.Blocked(id, 0)),
+        $"every human's matchmaking is released ({ratingMatch})");
+    Check(OnCasual(() => casual.RemoveBots()) == 2, "remove_bots clears the casual match's bots");
+}
+
+static void Tick(GameZone z, ulong n) => ((Action)typeof(GameZone).GetMethod("OnTick", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(z, [n])!)();
+
 Console.WriteLine($"ALL {checks} CHECKS PASSED");
 Environment.Exit(0);
 

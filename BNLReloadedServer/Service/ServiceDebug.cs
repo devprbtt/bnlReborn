@@ -118,7 +118,8 @@ public class ServiceDebug(ISender sender) : IServiceDebug
                 GameInstance?.DebugZoneCommand(sender.AssociatedPlayerId.Value, command, inlineArgs);
                 break;
 
-            // Typed in the F10 Debug Console: "add_bot <hero card id> [1|2]" and "remove_bots" (custom games and deathmatch; the team is ignored in deathmatch).
+            // Typed in the F10 Debug Console: "add_bot <hero card id> [1|2]" and "remove_bots" (custom and casual games and
+            // deathmatch, also while spectating; the team is ignored in deathmatch).
             case "add_bot" or "remove_bots":
             {
                 var botArgs = commandParts.Length > 1
@@ -131,12 +132,12 @@ public class ServiceDebug(ISender sender) : IServiceDebug
                 }
                 if (GameInstance is not { } instance)
                 {
-                    SendExecute(rpcId, null, "Join a custom game or deathmatch first");
+                    SendExecute(rpcId, null, "Join or spectate a custom game, casual game or deathmatch first");
                     break;
                 }
                 instance.DebugZoneCommand(sender.AssociatedPlayerId.Value, command, botArgs);
                 SendExecute(rpcId, command == "add_bot"
-                    ? "requested " + string.Join(' ', botArgs) + " (custom games and deathmatch, up to 10 bots)"
+                    ? "requested " + string.Join(' ', botArgs) + " (custom and casual games and deathmatch, up to 10 bots)"
                     : "requested");
                 break;
             }
@@ -216,7 +217,8 @@ public class ServiceDebug(ISender sender) : IServiceDebug
                 GameInstance?.DebugZoneCommand(sender.AssociatedPlayerId.Value, cmd, args);
                 break;
 
-            // Server-played heroes in custom games and deathmatch (GameZoneBots): add_bot <hero card id> [1|2], remove_bots.
+            // Server-played heroes in custom and casual games and deathmatch, also while spectating (GameZoneBots):
+            // add_bot <hero card id> [1|2], remove_bots.
             case "add_bot" when args.Count is 1 or 2:
             case "remove_bots":
                 SendExecuteArgs(rpcId, "success");
