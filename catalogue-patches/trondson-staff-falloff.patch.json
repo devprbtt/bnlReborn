@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "source_sha256": "6703bcf504da2611e6ebca75323f458febf9ead3f0e34cc804e1637698484663",
+  "cards": [
+    {
+      "id": "gear_trondson_sonic_staff",
+      "expected_revision": "30-ade32a12c0198fb4be4afec81a04effe",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "hit_effect",
+            "falloff",
+            "reduction_coeff"
+          ],
+          "before_exists": true,
+          "before": 0.5,
+          "after": 0.15
+        }
+      ]
+    },
+    {
+      "id": "gear_trondson_sonic_staff_echo_location",
+      "expected_revision": "21-f750ba56122b7c2bb2f6459537583bad",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "hit_effect",
+            "falloff",
+            "reduction_coeff"
+          ],
+          "before_exists": true,
+          "before": 0.5,
+          "after": 0.15
+        }
+      ]
+    }
+  ]
+}
