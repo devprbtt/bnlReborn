@@ -355,6 +355,7 @@ public sealed class ReplayCatchUp
         if (from.WeatherStartTime.HasValue) into.WeatherStartTime = from.WeatherStartTime;
         if (from.ActionScoresJson != null) into.ActionScoresJson = from.ActionScoresJson;
         if (from.WeaponSkinsJson != null) into.WeaponSkinsJson = from.WeaponSkinsJson;
+        if (from.BotLoadouts != null) into.BotLoadouts = from.BotLoadouts;
     }
 
     private bool MergeBlocks(byte[] record, int start, int size)

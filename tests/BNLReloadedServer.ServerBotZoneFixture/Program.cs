@@ -47,8 +47,13 @@ var gatling = new CardGear { Id = "gear_cogwheel_gatling_gun", Tools = [
     new ToolSpinup { Range = 50, SpinupTime = 0.6f, Bullet = new ToolBulletHitscan(), Timing = new ToolTiming { AttackTime = 0.15f } },
     new ToolSpinup { Range = 40, SpinupTime = 0.6f, Bullet = new ToolBulletHitscan(), Timing = new ToolTiming { AttackTime = 0.2f } }] };
 var cogHero = Hero("fixture_cogwheel_hero");
+var defensive = new CardPerk { Id = "fixture_bot_defensive", SlotType = PerkSlotType.Defensive };
+var offensive = new CardPerk { Id = "fixture_bot_offensive", SlotType = PerkSlotType.Offensive };
+var eligibleHeroPerk = new CardPerk { Id = "fixture_bot_sarge", SlotType = PerkSlotType.Hero, HeroDependency = Catalogue.Key(sargeHero.Id!) };
+var foreignHeroPerk = new CardPerk { Id = "fixture_bot_hunter", SlotType = PerkSlotType.Hero, HeroDependency = Catalogue.Key(hunterHero.Id!) };
 ((ServerCatalogue)Databases.Catalogue).Replicate([gear, hero, mode, air, stone, pad, slope, m60, rifle, revolver, sargeHero, hunterHero, cannon, gatling, cogHero, new CardGameMode { Id = "game_mode_custom" },
-    new CardMatch { Id = "fixture_match", Data = new MatchDataShieldCapture() }, new CardGlobalLogic { Id = "global_logic" }]);
+    new CardMatch { Id = "fixture_match", Data = new MatchDataShieldCapture() }, new CardGlobalLogic { Id = "global_logic" },
+    defensive, offensive, eligibleHeroPerk, foreignHeroPerk]);
 ((UnitDataPlayer)hero.Data!).Gears = [gear.Key];
 ((UnitDataPlayer)sargeHero.Data!).Gears = [gear.Key, m60.Key];
 ((UnitDataPlayer)hunterHero.Data!).Gears = [gear.Key, rifle.Key, revolver.Key];
@@ -372,6 +377,16 @@ Check(apex > 6f && botUnit.Transform.Position.Y < 1.2f, $"after a {apex - 1:0.0}
     var a = OnArena(() => arena.AddBot(sargeHero.Key, TeamType.Team1, out err1));
     var b = OnArena(() => arena.AddBot(sargeHero.Key, TeamType.Team2, out err2));
     Check(a != null && b != null, $"add_bot works in the deathmatch arena ({err1 ?? err2 ?? "added"})");
+    var loadoutSnapshot = OnArena(() => (ZoneUpdate)typeof(GameZone).GetMethod("GetInitialZoneUpdate", Any)!.Invoke(arena, null)!);
+    using var packet = new MemoryStream();
+    using var writer = new BinaryWriter(packet);
+    loadoutSnapshot.Write(writer);
+    packet.Position = 0;
+    var decoded = ZoneUpdate.ReadRecord(new BinaryReader(packet));
+    Check(decoded.BotLoadouts?.Count == 2 && decoded.BotLoadouts.All(state =>
+        state.Perks is { Count: 3 } && state.Perks.Contains(defensive.Key) && state.Perks.Contains(offensive.Key) &&
+        state.Perks.Contains(eligibleHeroPerk.Key) && !state.Perks.Contains(foreignHeroPerk.Key)),
+        "spawned bots equip eligible perks and publish them in a zone snapshot");
     var ua = arenaZone.PlayerUnit(a!.PlayerId)!; var ub = arenaZone.PlayerUnit(b!.PlayerId)!;
     Check(a.FreeForAll && b.FreeForAll && a.Team == TeamType.Neutral && ub.Team == TeamType.Neutral &&
           ua.FreeForAllTeamId == a.PlayerId && ub.FreeForAllTeamId == b.PlayerId,

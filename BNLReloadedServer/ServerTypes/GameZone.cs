@@ -842,6 +842,7 @@ public partial class GameZone : Updater
             WeatherStartTime = ParadiseWeatherRegistration.StartTime(_zoneData.MapKey, _weatherEpoch),
             BlockOwnersJson = BlockOwnerSnapshot(),
             WeaponSkinsJson = WeaponSkinSnapshot(),
+            BotLoadouts = BotLoadouts(),
             Phase = _zoneData.Phase,
             PlayerInfo = _zoneData.PlayerInfo,
             SpawnPoints = _zoneData.SpawnPoints.Values.ToList(),
@@ -1239,6 +1240,7 @@ public partial class GameZone : Updater
             WeatherStartTime = ParadiseWeatherRegistration.StartTime(_zoneData.MapKey, _weatherEpoch),
             BlockOwnersJson = BlockOwnerSnapshot(),
             WeaponSkinsJson = WeaponSkinSnapshot(),
+            BotLoadouts = BotLoadouts(),
             Phase = _zoneData.Phase,
             SpawnPoints = _zoneData.SpawnPoints.Values.ToList()
         });

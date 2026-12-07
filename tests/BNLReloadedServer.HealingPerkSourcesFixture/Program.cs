@@ -61,6 +61,20 @@ relevant.AddRange(sourceCards.Where(c => c.Id is digPerkBonus or digPerkPenalty 
 var catalogue = (ServerCatalogue)Databases.Catalogue;
 relevant.Add(new CardEffect { Id="fixture_resource_healing", Effect=new ConstEffectBuff { Buffs=new() { [BuffType.MiningHealthRefill]=1, [BuffType.SupplyHealth]=1 } } });
 relevant.Add(new CardEffect { Id="fixture_healing_reduction", Effect=new ConstEffectBuff { Buffs=new() { [BuffType.HealthGain]=-.6f } } });
+var durationTuning = new CardEffect { Id = "effect_perk_debuff_reducer", Effect = new ConstEffectBuff { Buffs = new()
+    { [BuffType.PositiveEffectDurationReduction] = .15f, [BuffType.NegativeEffectDurationReduction] = .35f } } };
+if (args.Length > 1)
+{
+    var draft = System.Text.Json.JsonSerializer.Deserialize<List<Card>>(File.ReadAllText(args[1]), JsonHelper.DefaultSerializerSettings)!;
+    durationTuning = draft.OfType<CardEffect>().Single();
+    var draftPerk = draft.OfType<CardPerk>().Single();
+    Check(draftPerk.PerkMods?.OfType<PerkModEffect>().Single().Constant?.Contains(Catalogue.Key(durationTuning.Id!)) == true,
+        "Debuff Reducer draft equips its duration effect");
+}
+var positiveTimed = new CardEffect { Id = "fixture_positive_timed", Positive = true, Duration = 20, Effect = new ConstEffectBuff() };
+var negativeTimed = new CardEffect { Id = "fixture_negative_timed", Positive = false, Duration = 20, Effect = new ConstEffectBuff() };
+relevant.AddRange([durationTuning, positiveTimed, negativeTimed]);
+relevant.AddRange(sourceCards.Where(card => card.Id == "effect_blockbuster_classic_buff"));
 catalogue.Replicate(catalogue.All.Concat(relevant).ToList());
 var players = new ConcurrentDictionary<uint, PlayerLobbyState>();
 foreach (var (id, team) in new[] { (1u, TeamType.Team1), (2u, TeamType.Team1), (3u, TeamType.Team1) })
@@ -181,6 +195,32 @@ foreach (var (fast, scavenger) in new[] { (false,false), (true,false), (false,tr
     });
 }
 float AmmoPool() => teammate.Gears.Single().Ammo.Single().Pool;
+OnZone(() =>
+{
+    Reset(false, false);
+    teammate.AddEffect(new ConstEffectInfo(durationTuning.Key), TeamType.Team1, teammate.GetSelfSource());
+    var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    var positive = new ConstEffectInfo(positiveTimed.Key, (ulong?)(now + 20000));
+    var negative = new ConstEffectInfo(negativeTimed.Key, (ulong?)(now + 20000));
+    teammate.AddEffect(positive, TeamType.Team1, teammate.GetSelfSource());
+    teammate.AddEffects([negative], TeamType.Team1, healer.GetSelfSource());
+    var timed = teammate.ActiveEffects.ToInfoDictionary();
+    Check(timed[positiveTimed.Key] is { } positiveEnd && positiveEnd - now is >= 16950 and <= 17050,
+        "positive timed effects are 15 percent shorter");
+    Check(timed[negativeTimed.Key] is { } negativeEnd && negativeEnd - now is >= 12950 and <= 13050,
+        "negative timed effects are 35 percent shorter");
+    Check(positive.ExpirationTime == now + 20000 && negative.ExpirationTime == now + 20000 &&
+          timed[durationTuning.Key] == null, "recipient scaling preserves shared input and permanent perk effects");
+    teammate.AddEffect(new ConstEffectInfo(positiveTimed.Key, (ulong?)(now + 15000)), TeamType.Team1, teammate.GetSelfSource());
+    Check(teammate.ActiveEffects.Count(effect => effect.Key == positiveTimed.Key) == 1 &&
+          teammate.ActiveEffects.ToInfoDictionary()[positiveTimed.Key] == timed[positiveTimed.Key],
+        "shorter refresh preserves the later expiration without duplicating the effect");
+    var blockbuster = new ConstEffectInfo(Catalogue.Key("effect_blockbuster_classic_buff"), (ulong?)(now + 20000));
+    teammate.AddEffect(blockbuster, TeamType.Team1, null);
+    Check(teammate.ActiveEffects.ToInfoDictionary()[blockbuster.Key] == blockbuster.TimestampEnd,
+        "shared Conquest Blockbuster deadline is preserved");
+    return true;
+});
 void ResetAmmo(bool fast)
 {
     Reset(fast, false);

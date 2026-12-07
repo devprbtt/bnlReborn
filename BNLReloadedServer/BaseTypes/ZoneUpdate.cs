@@ -8,6 +8,7 @@ public class ZoneUpdate
     // {"playerId": "skin_weapon_*"} for every player wearing a weapon skin. Last field: clients that predate it
     // read their 13 bits and stop, leaving this string unread in the message buffer.
     public string? WeaponSkinsJson { get; set; }
+    public List<PlayerLobbyState>? BotLoadouts { get; set; }
     public long? WeatherStartTime { get; set; }
     public string? ConquestStateJson { get; set; }
     public string? BlockOwnersJson { get; set; }
@@ -34,7 +35,7 @@ public class ZoneUpdate
     {
         new BitField(Phase != null, Statistics != null, SpawnPoints != null, PlayerSpawnPoints != null,
           RespawnInfo != null, PlayerInfo != null, SupplyInfo != null, Objectives != null,
-          ResourceCap.HasValue, ConquestStateJson != null, BlockOwnersJson != null, WeatherStartTime.HasValue, ActionScoresJson != null, WeaponSkinsJson != null).Write(writer);
+          ResourceCap.HasValue, ConquestStateJson != null, BlockOwnersJson != null, WeatherStartTime.HasValue, ActionScoresJson != null, WeaponSkinsJson != null, BotLoadouts != null).Write(writer);
         if (Phase != null)
             ZonePhase.WriteRecord(writer, Phase);
         if (Statistics != null)
@@ -57,11 +58,12 @@ public class ZoneUpdate
         if (WeatherStartTime.HasValue) writer.Write(WeatherStartTime.Value);
         if (ActionScoresJson != null) writer.Write(ActionScoresJson);
         if (WeaponSkinsJson != null) writer.Write(WeaponSkinsJson);
+        if (BotLoadouts != null) writer.WriteList(BotLoadouts, PlayerLobbyState.WriteRecord);
     }
 
     public void Read(BinaryReader reader)
     {
-        var bitField = new BitField(14);
+        var bitField = new BitField(15);
         bitField.Read(reader);
         Phase = bitField[0] ? ZonePhase.ReadRecord(reader) : null;
         Statistics = bitField[1] ? MatchStats.ReadRecord(reader) : null;
@@ -77,6 +79,7 @@ public class ZoneUpdate
         WeatherStartTime = bitField[11] ? reader.ReadInt64() : null;
         ActionScoresJson = bitField[12] ? reader.ReadString() : null;
         WeaponSkinsJson = bitField[13] ? reader.ReadString() : null;
+        BotLoadouts = bitField[14] ? reader.ReadList<PlayerLobbyState, List<PlayerLobbyState>>(PlayerLobbyState.ReadRecord) : null;
     }
 
     public static void WriteRecord(BinaryWriter writer, ZoneUpdate value) => value.Write(writer);

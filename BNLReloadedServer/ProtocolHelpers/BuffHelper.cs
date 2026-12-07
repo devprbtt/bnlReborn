@@ -212,6 +212,8 @@ public static class BuffHelper
               // Can be -Inf -> 1, final multiplier is (1 - buff)
               BuffType.BuildCostReduction or
             BuffType.FallDamageReduction or
+            BuffType.PositiveEffectDurationReduction or
+            BuffType.NegativeEffectDurationReduction or
             BuffType.AbilityCooldownReduction => float.Min(originalValue + addValue, 1),
 
               // Can be -Inf -> 100, final result is (100 - buff) / 100

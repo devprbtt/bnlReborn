@@ -1,0 +1,29 @@
+[
+  {
+    "_id": "effect_perk_debuff_reducer",
+    "category": "effect",
+    "scope": "public",
+    "positive": true,
+    "effect": {
+      "type": "buff",
+      "buffs": {
+        "negative_effect_duration_reduction": 0.35,
+        "positive_effect_duration_reduction": 0.15
+      }
+    }
+  },
+  {
+    "_id": "perk_def_debuff_reducer",
+    "category": "perk",
+    "scope": "public",
+    "icon": "shop_perk_off_health_scavenger",
+    "name": { "text": "Debuff Reducer" },
+    "description": { "text": "Timed negative effects last 35% less time. Timed positive effects last 15% less time." },
+    "label": "debuff_reducer",
+    "slot_type": "defensive",
+    "level": 3,
+    "perk_mods": [
+      { "type": "effect", "constant": ["effect_perk_debuff_reducer"] }
+    ]
+  }
+]
