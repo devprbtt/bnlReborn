@@ -898,6 +898,14 @@ public class MapBinary
         var collidingAttachToUnits = Units?.GetColliding(new BoundingBoxEx(attachTo)) ?? [];
         if (blockCard == null || (!blockCard.CanSwim && location.y <= _liquidPlane)) return dict;
 
+        if (blockCard is { Solid: true, Replaceable: false, IsVisualSlope: false })
+        {
+            // The octree already tests the cell against the latest standing or crouching bounds.
+            // Predicted player cells are still used for slope support, which can change shape.
+            if (collidingUnits.Any(unit => unit.PlayerId.HasValue && !unit.IsDead)) return dict;
+            collidingUnits = collidingUnits.Where(unit => !unit.PlayerId.HasValue).ToArray();
+        }
+
         if (blockCard.Grounded)
         {
             attachTo = location with { y = (short)(location.y - 1) };
