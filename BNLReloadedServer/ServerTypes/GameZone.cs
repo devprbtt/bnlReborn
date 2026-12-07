@@ -1150,6 +1150,7 @@ public partial class GameZone : Updater
             return;
         }
         JoinedInProgressAsParticipant(playerId, lobbyInfo, zoneService);
+        ReturnSeat(playerId, lobbyInfo.Team);
     }
 
     private void SendObserverZoneState(IServiceZone zoneService)
@@ -1368,6 +1369,7 @@ public partial class GameZone : Updater
 
     public bool PlayerLeft(uint playerId, KickReason reason, bool disconnected = false)
     {
+        StandInFor(playerId);
         EndAdminSpectator(playerId);
         _activeHeroEmotes.Remove(playerId);
         _lastHeroEmote.Remove(playerId);

@@ -48,7 +48,10 @@ public partial class GameZone : IBotZone
     // every arena player's, and CreatePlayerUnit gives the bot its own combat side). Bots stay out of the
     // initiator's player list, so they neither keep a game open, take a matchmaking slot nor show in a queue count,
     // and out of match participation, so the archive, MMR and reputation never see them.
-    public ServerBot? AddBot(Key heroKey, TeamType team, out string? error)
+    public ServerBot? AddBot(Key heroKey, TeamType team, out string? error) => AddBot(heroKey, team, out error, standIn: false);
+
+    // standIn: the bot takes over a seat a player left (StandInFor), so a casual match stays rated.
+    public ServerBot? AddBot(Key heroKey, TeamType team, out string? error, bool standIn)
     {
         error = null;
         var freeForAll = BotsFreeForAll;
@@ -103,6 +106,7 @@ public partial class GameZone : IBotZone
         bot.OnEvent = e => Log.Info(LogCat.Match, $"Server bot {name}: {e}");
         _bots[playerId] = bot;
         Log.Info(LogCat.Match, $"Server bot added: {name} ({heroKey}) team={team} player={playerId} unit={unit.Id} zone={DiagnosticName}");
+        if (standIn) return bot;
         if (!_botsPlayed && UsesPersonalMmr)
         {
             Log.Info(LogCat.Match, $"Server bots joined a rated match: it will be saved unrated (zone {DiagnosticName})");
@@ -187,7 +191,9 @@ public partial class GameZone : IBotZone
                     var cls = BotTeamComp.NextBot(humanClasses, botClasses, teamSize);
                     var taken = humans.Concat(bots.Select(b => b.PlayerId))
                         .Select(id => _playerLobbyInfo.TryGetValue(id, out var l) ? l.Hero : Key.None).ToList();
-                    if (BotTeamComp.PickHero(cls, taken, Random.Shared) is not { } hero) return;
+                    // A seat a player just left goes to a bot playing their hero; otherwise the line-up decides.
+                    Key? vacated = _vacatedHeroes.TryGetValue(team, out var queue) && queue.Count > 0 ? queue.Dequeue() : null;
+                    if ((vacated ?? BotTeamComp.PickHero(cls, taken, Random.Shared)) is not { } hero) return;
                     var bot = AddBot(hero, team, out var error);
                     if (bot == null) { Log.Warn(LogCat.Match, $"Fill bots: could not add a {cls} bot to {team}: {error}"); return; }
                     FillAdded++;
@@ -198,8 +204,59 @@ public partial class GameZone : IBotZone
         }
     }
 
+    // Stand-ins: in a casual match, or a custom game with fill bots, a player who leaves the running match is
+    // replaced by a bot on their team playing their hero. A first-time backfill player takes the oldest stand-in's
+    // seat on their team; a player who returns takes back their own. (With fill bots the roster check places and
+    // removes the seat: the leaver's hero is queued for it here.) Stand-ins keep a casual match rated: the seat is
+    // the leaver's, and the MMR leaver penalty still applies to them.
+    private readonly Dictionary<uint, uint> _standIns = new();                 // bot player id -> player it replaced
+    private readonly Dictionary<TeamType, Queue<Key>> _vacatedHeroes = new();
+    private readonly HashSet<uint> _backfillSeated = [];
+    public int StandInsAdded, StandInsReturned;
+    public IReadOnlyDictionary<uint, uint> StandIns => _standIns;
+
+    private bool StandInsEnabled => IsCasualGame || FillBotsEnabled;
+    private bool MatchRunning => !HasEnded && !_zoneData.MatchEnded &&
+                                 _zoneData.Phase.PhaseType is not (ZonePhaseType.Waiting or ZonePhaseType.TutorialInit);
+
+    // Called first in PlayerLeft, on the zone queue.
+    private void StandInFor(uint playerId)
+    {
+        if (IsBotPlayer(playerId) || !StandInsEnabled || !MatchRunning || _gameInitiator.IsPlayerSpectator(playerId)) return;
+        if (!_playerIdToUnitId.ContainsKey(playerId) && !_zoneData.PlayerStats.ContainsKey(playerId)) return;   // already gone
+        if (!_playerLobbyInfo.TryGetValue(playerId, out var lobby) || lobby.Team is not (TeamType.Team1 or TeamType.Team2)) return;
+        if (FillBotsEnabled)
+        {
+            if (!_vacatedHeroes.TryGetValue(lobby.Team, out var queue)) _vacatedHeroes[lobby.Team] = queue = new Queue<Key>();
+            queue.Enqueue(lobby.Hero);
+            return;
+        }
+        var bot = AddBot(lobby.Hero, lobby.Team, out var error, standIn: true);
+        if (bot == null) { Log.Info(LogCat.Match, $"Stand-in for player {playerId} not added: {error}"); return; }
+        _standIns[bot.PlayerId] = playerId;
+        StandInsAdded++;
+        Log.Info(LogCat.Match, $"Stand-in: {bot.Name} takes over player {playerId}'s seat on {lobby.Team} (zone {DiagnosticName})");
+    }
+
+    // Called when a player (not a bot) joins the running match.
+    private void ReturnSeat(uint playerId, TeamType team)
+    {
+        if (IsBotPlayer(playerId) || _standIns.Count == 0) return;
+        uint? seat = _standIns.Where(kv => kv.Value == playerId).Select(kv => (uint?)kv.Key).FirstOrDefault();
+        if (seat == null && _gameInitiator.IsPlayerBackfill(playerId) && _backfillSeated.Add(playerId))
+            seat = _standIns.Keys.Where(id => _bots.TryGetValue(id, out var b) && b.Team == team).OrderBy(id => id).Select(id => (uint?)id).FirstOrDefault();
+        if (seat is not { } botId) return;
+        var replaced = _standIns[botId];
+        _standIns.Remove(botId);
+        var name = _bots.TryGetValue(botId, out var standIn) ? standIn.Name : botId.ToString();
+        RemoveBot(botId);
+        StandInsReturned++;
+        Log.Info(LogCat.Match, $"Stand-in: {name} leaves {team} for player {playerId}{(replaced == playerId ? " (back)" : " (backfill)")} (zone {DiagnosticName})");
+    }
+
     private void RemoveBot(uint id)
     {
+        _standIns.Remove(id);
         if (!_bots.Remove(id)) return;
         _botMotion.Remove(id);
         PlayerLeft(id, KickReason.MatchQuit);
@@ -208,6 +265,7 @@ public partial class GameZone : IBotZone
 
     public int RemoveBots()
     {
+        _standIns.Clear();
         var ids = _bots.Keys.ToList();
         foreach (var id in ids)
         {

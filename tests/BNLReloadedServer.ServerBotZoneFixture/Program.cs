@@ -637,6 +637,107 @@ static void Tick(GameZone z, ulong n) => ((Action)typeof(GameZone).GetMethod("On
     OnFill(() => fz.RemoveBots());
 }
 
+// 15. Stand-ins. Casual: a player who quits the running match is replaced by a bot with their hero on their team; the
+// match stays rated. The player coming back takes their own seat back; a first-time backfill player takes the oldest
+// stand-in's seat; a reconnect by someone who never left, or a later reconnect by that backfiller, takes nothing.
+// Custom with fill bots: the refilled seat plays the leaver's hero.
+{
+    var sp = new ConcurrentDictionary<uint, PlayerLobbyState>();
+    sp[51] = new PlayerLobbyState { PlayerId = 51, Team = TeamType.Team1, Hero = sargeHero.Key, Nickname = "p51" };
+    sp[52] = new PlayerLobbyState { PlayerId = 52, Team = TeamType.Team2, Hero = hunterHero.Key, Nickname = "p52" };
+    sp[53] = new PlayerLobbyState { PlayerId = 53, Team = TeamType.Team2, Hero = cogHero.Key, Nickname = "p53" };
+    foreach (var id in new uint[] { 51, 52, 53, 54 }) dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
+    PlayerQueueData Q(uint id) => new(id, Guid.NewGuid(), new Moserware.Skills.Rating(25, 8), DateTimeOffset.Now, null, mode.Key);
+    mode.Ranking = GameRankingType.Friendly;
+    var mm = new MatchmakerInitiator(mode, [Q(51)], [Q(52), Q(53)], 5) { GameInstanceId = "bot-standin-fixture" };
+    var z = new GameZone(Stub<IServiceZone>(), Stub<IServiceZone>(), Stub<IBuffer>(), Stub<ISender>(), map, mm, sp);
+    T On<T>(Func<T> body)
+    {
+        var done = new TaskCompletionSource<T>();
+        z.EnqueueAction(() => { try { done.SetResult(body()); } catch (Exception e) { done.SetException(e); } });
+        return done.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+    }
+    foreach (var id in new uint[] { 51, 52, 53 })
+        On(() => (Unit)typeof(GameZone).GetMethod("CreatePlayerUnit", Any)!.Invoke(z, [id, new ServiceZone(new NullSender())])!);
+    var zd = typeof(GameZone).GetField("_zoneData", Any)!.GetValue(z)!;
+    void Phase(ZonePhaseType t) => ((ZonePhase)zd.GetType().GetField("Phase")!.GetValue(zd)!).PhaseType = t;
+    On(() => { z.BeginBuildPhase(); return true; });
+    Phase(ZonePhaseType.Assault);
+    var zLobby = (ConcurrentDictionary<uint, PlayerLobbyState>)typeof(GameZone).GetField("_playerLobbyInfo", Any)!.GetValue(z)!;
+    Key HeroOf(uint id) => zLobby[id].Hero;
+    void Join(uint id) => On(() => { z.JoinedInProgress(id, new ServiceZone(new NullSender())); return true; });
+
+    // 52 (Hunter, Team 2) quits.
+    On(() => z.PlayerLeft(52, KickReason.MatchQuit));
+    var standIn = z.Bots.SingleOrDefault();
+    Check(standIn != null && standIn.Team == TeamType.Team2 && HeroOf(standIn.PlayerId) == hunterHero.Key && z.StandIns[standIn.PlayerId] == 52,
+        $"a player who quits is replaced by a bot with their hero on their team ({standIn?.Name}, {standIn?.Team})");
+    Check(z.RatedMatch && !z.BotsPlayed, "a stand-in keeps the casual match rated");
+    // 53 reconnects (never left): nothing changes.
+    Join(53);
+    Check(z.Bots.Count == 1, "a reconnect by a player who never left takes no seat");
+    // 52 comes back: their stand-in leaves.
+    Join(52);
+    Check(z.Bots.Count == 0 && z.StandInsReturned == 1, "the player who quit comes back and takes their seat back");
+
+    // 52 quits again; a backfill player (54, not in the original teams) joins Team 2: the stand-in leaves for them.
+    On(() => z.PlayerLeft(52, KickReason.MatchQuit));
+    Check(z.Bots.Count == 1 && z.StandInsAdded == 2, "quitting again brings the stand-in back");
+    mm.AddPlayer(Q(54), TeamType.Team2);
+    zLobby[54] = new PlayerLobbyState { PlayerId = 54, Team = TeamType.Team2, Hero = hero.Key, Nickname = "p54" };
+    Check(mm.IsPlayerBackfill(54) && !mm.IsPlayerBackfill(52), "54 is a backfill player, 52 is not");
+    Join(54);
+    Check(z.Bots.Count == 0 && z.StandInsReturned == 2, "a backfill player takes the stand-in's seat");
+    // 53 quits; the backfiller reconnects later: it does not take a second seat.
+    On(() => z.PlayerLeft(53, KickReason.MatchQuit));
+    Check(z.Bots.Count == 1 && HeroOf(z.Bots.Single().PlayerId) == cogHero.Key, "53's stand-in plays 53's hero");
+    Join(54);
+    Check(z.Bots.Count == 1, "a backfiller's reconnect takes no second seat");
+    // Before the match runs (waiting for players), or once it has ended, nobody is replaced.
+    On(() => z.RemoveBots());
+    Phase(ZonePhaseType.Waiting);
+    On(() => z.PlayerLeft(51, KickReason.MatchQuit));
+    Check(z.Bots.Count == 0, "no stand-in before the match runs");
+
+    // Custom with fill bots: owner 61 (Sarge) and 62 (Hunter) on Team 1. 62 quits the match and the lobby: the seat
+    // is refilled with a Hunter bot, not a line-up pick.
+    var fp = new ConcurrentDictionary<uint, PlayerLobbyState>();
+    fp[61] = new PlayerLobbyState { PlayerId = 61, Team = TeamType.Team1, Hero = sargeHero.Key, Nickname = "owner" };
+    fp[62] = new PlayerLobbyState { PlayerId = 62, Team = TeamType.Team1, Hero = hunterHero.Key, Nickname = "p62" };
+    foreach (var id in new uint[] { 61, 62 }) dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
+    var custom = new CustomGamePlayerGroup(Stub<IServiceMatchmaker>())
+    {
+        Password = "", ChatRoom = new ChatRoom(new RoomIdCustomGame { CustomGameId = 78 }, Stub<ISender>()),
+        GameInfo = new CustomGameInfo { Id = 78, GameName = "standin", MaxPlayers = 10, Status = CustomGameStatus.Preparing, FillBots = true }
+    };
+    custom.AddPlayer(61, true, new ProfileData { Nickname = "owner" });
+    custom.AddPlayer(62, false, new ProfileData { Nickname = "p62" });
+    ((List<CustomGamePlayer>)typeof(CustomGamePlayerGroup).GetField("_players", Any)!.GetValue(custom)!).First(pl => pl.Id == 62).Team = TeamType.Team1;
+    var cz = new GameZone(Stub<IServiceZone>(), Stub<IServiceZone>(), Stub<IBuffer>(), Stub<ISender>(), map, custom, fp);
+    T OnC<T>(Func<T> body)
+    {
+        var done = new TaskCompletionSource<T>();
+        cz.EnqueueAction(() => { try { done.SetResult(body()); } catch (Exception e) { done.SetException(e); } });
+        return done.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+    }
+    foreach (var id in new uint[] { 61, 62 })
+        OnC(() => (Unit)typeof(GameZone).GetMethod("CreatePlayerUnit", Any)!.Invoke(cz, [id, new ServiceZone(new NullSender())])!);
+    var czd = typeof(GameZone).GetField("_zoneData", Any)!.GetValue(cz)!;
+    ((ZonePhase)czd.GetType().GetField("Phase")!.GetValue(czd)!).PhaseType = ZonePhaseType.Assault;
+    OnC(() => { cz.ReconcileFillBots(); return true; });
+    var czLobby = (ConcurrentDictionary<uint, PlayerLobbyState>)typeof(GameZone).GetField("_playerLobbyInfo", Any)!.GetValue(cz)!;
+    Check(cz.Bots.Count(b => b.Team == TeamType.Team1) == 3, $"the fill-bots custom starts with 3 bots beside its 2 players on Team 1 ({cz.Bots.Count(b => b.Team == TeamType.Team1)})");
+    var hunters = cz.Bots.Count(b => b.Team == TeamType.Team1 && czLobby[b.PlayerId].Hero == hunterHero.Key);
+    OnC(() => cz.PlayerLeft(62, KickReason.MatchQuit));
+    custom.RemovePlayer(62);
+    OnC(() => { cz.ReconcileFillBots(); return true; });
+    var newest = cz.Bots.Where(b => b.Team == TeamType.Team1).OrderBy(b => b.PlayerId).Last();
+    Check(cz.Bots.Count(b => b.Team == TeamType.Team1) == 4 && czLobby[newest.PlayerId].Hero == hunterHero.Key &&
+          cz.Bots.Count(b => b.Team == TeamType.Team1 && czLobby[b.PlayerId].Hero == hunterHero.Key) == hunters + 1,
+        $"the refilled seat plays the leaver's Hunter ({newest.Name})");
+    OnC(() => cz.RemoveBots());
+}
+
 Console.WriteLine($"ALL {checks} CHECKS PASSED");
 Environment.Exit(0);
 
