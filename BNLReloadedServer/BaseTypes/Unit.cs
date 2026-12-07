@@ -395,6 +395,7 @@ public partial class Unit
 
         if (!DoesConstantEffectApply(effect, sourceTeam, source) || IsImmune(effect)) return;
 
+        effect = ScaleTimedEffect(effect, source);
         if (IsDead && source is PersistOnDeathSource persistOnDeathSource)
         {
             _returnOnRevive?.TryAdd(effect, persistOnDeathSource);
@@ -415,7 +416,7 @@ public partial class Unit
             {
                 _effectSources.Add(effect.Key, [source]);
             }
-            else if (existing?.TimestampEnd is not null && existing.TimestampEnd < effect.TimestampEnd)
+            else if (existing?.ExpirationTime is { } end && end < effect.TimestampEnd)
             {
                 existing.UpdateDuration(effect.TimestampEnd.Value);
                 _effectSources.Remove(effect.Key);
@@ -430,6 +431,10 @@ public partial class Unit
                     Effects = ActiveEffects.ToInfoDictionary()
                 });
                 ReconcilePull();
+                return;
+            }
+            else if (existing is not null)
+            {
                 return;
             }
         }
@@ -475,6 +480,9 @@ public partial class Unit
         var appliedEffects = effects.Where(e => DoesConstantEffectApply(e, sourceTeam, source, targetSelf) && !IsImmune(e)).ToList();
         if (appliedEffects.Count == 0) return;
 
+        for (var i = 0; i < appliedEffects.Count; i++)
+            appliedEffects[i] = ScaleTimedEffect(appliedEffects[i], source);
+
         if (IsDead && source is PersistOnDeathSource persistOnDeathSource)
         {
             foreach (var effect in appliedEffects)
@@ -510,7 +518,7 @@ public partial class Unit
                         _effectSources.Add(effect.Key, [source]);
                     }
                 }
-                else if (existing?.TimestampEnd is not null && existing.TimestampEnd < effect.TimestampEnd)
+                else if (existing?.ExpirationTime is { } end && end < effect.TimestampEnd)
                 {
                     existing.UpdateDuration(effect.TimestampEnd.Value);
                     _effectSources.Remove(effect.Key);
@@ -582,6 +590,22 @@ public partial class Unit
             Buffs = _buffs,
             Effects = ActiveEffects.ToInfoDictionary()
         });
+    }
+
+    private ConstEffectInfo ScaleTimedEffect(ConstEffectInfo effect, EffectSource? source)
+    {
+        if (!PlayerId.HasValue || !effect.HasDuration || effect.TimestampEnd is not { } end) return effect;
+        var card = effect.Card;
+        // Conquest controls the whole team's boost with a shared phase deadline.
+        if (source == null && (card.Id?.StartsWith("effect_blockbuster_", StringComparison.Ordinal) == true ||
+                               card.Id == "effect_status_shielded_bb")) return effect;
+        var type = card.Positive ? BuffType.PositiveEffectDurationReduction : BuffType.NegativeEffectDurationReduction;
+        var reduction = IsDead && source is PersistOnDeathSource
+            ? ExtractBuffs(InitialEffects.Keys).GetValueOrDefault(type)
+            : GetBuff(type);
+        if (reduction <= 0) return effect;
+        var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        return end <= now ? effect : new ConstEffectInfo(effect.Key, (ulong?)(now + (ulong)((end - now) * (1 - reduction))));
     }
 
     public void RemoveEffect(ConstEffectInfo effect, TeamType sourceTeam, EffectSource? source, bool clearAll = false)

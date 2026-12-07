@@ -69,5 +69,7 @@ public enum BuffType
     AdminHideNameplate = 60,
     AdminStormEpochHigh = 61,
     AdminStormEpochLow = 62,
-    AdminInvisible = 63
+    AdminInvisible = 63,
+    PositiveEffectDurationReduction = 64,
+    NegativeEffectDurationReduction = 65
 }

@@ -86,7 +86,11 @@ public partial class GameZone : IBotZone
         var lobby = new PlayerLobbyState
         {
             PlayerId = playerId, SteamId = null, Nickname = name, SquadId = null, Role = PlayerRoleType.None, PlayerLevel = 1,
-            SelectedBadges = new Dictionary<BadgeType, List<Key>>(), Team = team, Hero = heroKey, Devices = devices, Perks = [],
+            SelectedBadges = new Dictionary<BadgeType, List<Key>>(), Team = team, Hero = heroKey, Devices = devices,
+            Perks = Databases.Catalogue.All.OfType<CardPerk>()
+                .Where(perk => perk.Scope == ScopeType.Public && LoadoutRules.CanUsePerk(heroKey, perk.Key))
+                .GroupBy(perk => perk.SlotType)
+                .Select(slot => Random.Shared.GetItems(slot.Select(perk => perk.Key).ToArray(), 1)[0]).ToList(),
             RestrictedHeroes = [], SkinKey = data.Skins is { Count: > 0 } skins ? skins[0] : Key.None, Ready = true, CanLoadout = true,
             Status = LobbyStatus.Online, LookingForFriends = false, DeviceLevels = deviceLevels
         };
@@ -105,6 +109,7 @@ public partial class GameZone : IBotZone
         bot.Builder.OnEvent = e => Log.Info(LogCat.Match, $"Server bot {name} build: {e}");
         bot.OnEvent = e => Log.Info(LogCat.Match, $"Server bot {name}: {e}");
         _bots[playerId] = bot;
+        PublishBotLoadouts();
         Log.Info(LogCat.Match, $"Server bot added: {name} ({heroKey}) team={team} player={playerId} unit={unit.Id} zone={DiagnosticName}");
         if (standIn) return bot;
         if (!_botsPlayed && UsesPersonalMmr)
@@ -261,6 +266,7 @@ public partial class GameZone : IBotZone
         _botMotion.Remove(id);
         PlayerLeft(id, KickReason.MatchQuit);
         _playerLobbyInfo.TryRemove(id, out _);
+        PublishBotLoadouts();
     }
 
     public int RemoveBots()
@@ -274,8 +280,13 @@ public partial class GameZone : IBotZone
             PlayerLeft(id, KickReason.MatchQuit);
             _playerLobbyInfo.TryRemove(id, out _);
         }
+        if (ids.Count > 0) PublishBotLoadouts();
         return ids.Count;
     }
+
+    private List<PlayerLobbyState> BotLoadouts() => _bots.Keys.Select(id => _playerLobbyInfo[id]).ToList();
+
+    private void PublishBotLoadouts() => _serviceZone.SendUpdateZone(new ZoneUpdate { BotLoadouts = BotLoadouts() });
 
     // Called on the zone queue after each game tick.
     private void TickBots()
