@@ -290,6 +290,18 @@ public class CustomGamePlayerGroup(IServiceMatchmaker matchService) : IGameIniti
         }
     }
 
+    // The owner, while the lobby prepares: bots fill both teams in the match.
+    public bool UpdateFillBots(uint playerId, bool enabled)
+    {
+        lock (_lock)
+        {
+            if (GameInfo.Status != CustomGameStatus.Preparing || !_players.Any(p => p.Id == playerId && p.Owner)) return false;
+            GameInfo.FillBots = enabled;
+            Send(BuildUpdate());
+            return true;
+        }
+    }
+
     public bool UpdateTestDummies(uint playerId, bool enabled)
     {
         lock (_lock)
@@ -466,7 +478,8 @@ public class CustomGamePlayerGroup(IServiceMatchmaker matchService) : IGameIniti
                 TeamCombat = GameInfo.TeamCombat,
                 TeamKilling = GameInfo.TeamKilling,
                 TeamSwitching = GameInfo.TeamSwitching,
-                TestDummies = GameInfo.TestDummies
+                TestDummies = GameInfo.TestDummies,
+                FillBots = GameInfo.FillBots
             };
         }
     }
@@ -508,6 +521,7 @@ public class CustomGamePlayerGroup(IServiceMatchmaker matchService) : IGameIniti
     {
         if (update == null) return;
         update.TestDummies = GameInfo.TestDummies;
+        update.FillBots = GameInfo.FillBots;
         update.TeamCombat = GameInfo.TeamCombat;
         update.TeamKilling = GameInfo.TeamKilling;
         update.TeamSwitching = GameInfo.TeamSwitching;

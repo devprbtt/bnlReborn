@@ -47,7 +47,8 @@ public class ServiceMatchmaker(ISender sender) : IServiceMatchmaker
         MessageSetCustomTestDummies = 33,
         MessageSpawnCustomTestDummy = 34,
         MessageStartTimeTrialCourse = 35,
-        MessageSetMapPreferences = 36
+        MessageSetMapPreferences = 36,
+        MessageSetCustomFillBots = 37
     }
 
     private readonly IRegionServerDatabase _serverDatabase = Databases.RegionServerDatabase;
@@ -319,7 +320,11 @@ public class ServiceMatchmaker(ISender sender) : IServiceMatchmaker
             writer.Write(update.TeamCombat.Value);
             if (update.TeamKilling.HasValue && update.TeamSwitching.HasValue) {
                 writer.Write(0x54434D32u); writer.Write(update.TeamKilling.Value); writer.Write(update.TeamSwitching.Value);
-                if (update.TestDummies.HasValue) { writer.Write(0x44554D31u); writer.Write(update.TestDummies.Value); }
+                if (update.TestDummies.HasValue)
+                {
+                    writer.Write(0x44554D31u); writer.Write(update.TestDummies.Value);
+                    if (update.FillBots.HasValue) { writer.Write(0x424F5431u); writer.Write(update.FillBots.Value); }   // BOT1
+                }
             }
         }
         sender.Send(writer);
@@ -485,6 +490,10 @@ public class ServiceMatchmaker(ISender sender) : IServiceMatchmaker
             case ServiceMatchmakerId.MessageSetCustomTestDummies:
                 var dummiesEnabled = reader.ReadBoolean();
                 if (sender.AssociatedPlayerId is { } ownerId) _serverDatabase.UpdateCustomTestDummies(ownerId, dummiesEnabled);
+                break;
+            case ServiceMatchmakerId.MessageSetCustomFillBots:
+                var fillBots = reader.ReadBoolean();
+                if (sender.AssociatedPlayerId is { } fillOwnerId) _serverDatabase.UpdateCustomFillBots(fillOwnerId, fillBots);
                 break;
             case ServiceMatchmakerId.MessageSpawnCustomTestDummy:
                 var dummyHealth = reader.ReadInt32();

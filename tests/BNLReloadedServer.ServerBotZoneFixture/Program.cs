@@ -11,6 +11,7 @@ using BNLReloadedServer.ServerTypes;
 using BNLReloadedServer.Servers;
 using BNLReloadedServer.Service;
 using MatchType = BNLReloadedServer.BaseTypes.MatchType;
+using C = BNLReloadedServer.Bots.BotTeamComp.HeroClass;
 
 const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
 int checks = 0;
@@ -521,6 +522,121 @@ Check(apex > 6f && botUnit.Transform.Position.Y < 1.2f, $"after a {apex - 1:0.0}
 
 static void Tick(GameZone z, ulong n) => ((Action)typeof(GameZone).GetMethod("OnTick", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(z, [n])!)();
 
+// 14. Fill bots (custom game setting). The line-up rule first (pure), then the owner-only lobby setting and its
+// message tail, then a real custom zone: both teams filled to five in the line-up, a joining player takes a bot's
+// seat, a leaving player's seat is refilled.
+{
+    string Comp(IEnumerable<C?> cs) { var l = cs.ToList(); return $"{l.Count(c => c == C.Brains)}/{l.Count(c => c == C.Skills)}/{l.Count(c => c == C.Brawn)}"; }
+    List<C?> Fill(List<C?> players, int size = 5)
+    {
+        var bots = new List<C?>();
+        while (players.Count + bots.Count < size) bots.Add(BotTeamComp.NextBot(players, bots, size));
+        return bots;
+    }
+    Check(Comp(Fill([])) == "2/1/2", $"an empty team fills 2 brains / 1 skill / 2 brawn ({Comp(Fill([]))})");
+    Check(Comp(Fill([C.Skills, C.Skills]).Concat([C.Skills, C.Skills])) == "2/2/1",
+        $"two skill players: bots make it 2/2/1 ({Comp(Fill([C.Skills, C.Skills]).Concat([C.Skills, C.Skills]))})");
+    List<C?> twoSkillTwoBrawn = [C.Skills, C.Skills, C.Brawn, C.Brawn];
+    Check(Comp(Fill(twoSkillTwoBrawn).Concat(twoSkillTwoBrawn)) == "1/2/2",
+        $"two skill and two brawn players: the bot is a brain, 1/2/2 ({Comp(Fill(twoSkillTwoBrawn).Concat(twoSkillTwoBrawn))})");
+    List<C?> threeBrawn = [C.Brawn, C.Brawn, C.Brawn];
+    Check(Comp(Fill(threeBrawn).Concat(threeBrawn)) == "1/1/3", $"three brawn players: bots fill one brain and one skill ({Comp(Fill(threeBrawn).Concat(threeBrawn))})");
+    // A full bot team 2/1/2; a skill player joins: the skill bot leaves (2/1/2 kept). A brawn player joins: a brawn bot.
+    List<C?> fullBots = [C.Brains, C.Brawn, C.Skills, C.Brains, C.Brawn];
+    Check(fullBots[BotTeamComp.BotToRemove([C.Skills], fullBots, 5)] == C.Skills, "a skill player takes the skill bot's seat");
+    Check(fullBots[BotTeamComp.BotToRemove([C.Brawn], fullBots, 5)] == C.Brawn && BotTeamComp.BotToRemove([C.Brawn], fullBots, 5) == 4,
+        "a brawn player takes a brawn bot's seat (the newest)");
+    List<C?> twoSkills = [C.Skills, C.Skills];
+    Check(BotTeamComp.LineUp(twoSkills, 5).SequenceEqual(new double[] { 2, 2, 1 }) && BotTeamComp.LineUp([], 5).SequenceEqual(new double[] { 2, 1, 2 }),
+        "the line-up preference is 2/1/2, then 2/2/1, then 1/2/2");
+
+    // Hero classes for the fixture heroes and the global hero list the picker reads.
+    ((UnitDataPlayer)hero.Data!).Class = CatalogueHelper.BrainsClassKey;
+    ((UnitDataPlayer)cogHero.Data!).Class = CatalogueHelper.BrainsClassKey;
+    ((UnitDataPlayer)hunterHero.Data!).Class = CatalogueHelper.SkillsClassKey;
+    ((UnitDataPlayer)sargeHero.Data!).Class = CatalogueHelper.BrawnClassKey;
+    CatalogueHelper.GlobalLogic.AvailableHeroes = [hero.Key, cogHero.Key, hunterHero.Key, sargeHero.Key];
+
+    // The lobby: owner 41 (Team 1). Only the owner may switch it, and only while preparing.
+    var custom = new CustomGamePlayerGroup(Stub<IServiceMatchmaker>())
+    {
+        Password = "", ChatRoom = new ChatRoom(new RoomIdCustomGame { CustomGameId = 77 }, Stub<ISender>()),
+        GameInfo = new CustomGameInfo { Id = 77, GameName = "fill", MaxPlayers = 10, Status = CustomGameStatus.Preparing }
+    };
+    foreach (var id in new uint[] { 41, 42, 43 }) dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
+    custom.AddPlayer(41, true, new ProfileData { Nickname = "owner" });
+    custom.AddPlayer(43, false, new ProfileData { Nickname = "guest" });   // Team 2
+    Check(!custom.UpdateFillBots(43, true) && !custom.GameInfo.FillBots && custom.UpdateFillBots(41, true) && custom.GameInfo.FillBots,
+        "only the lobby owner turns fill bots on");
+    custom.RemovePlayer(43);
+
+    // The update's message tail: older clients stop after the test-dummies flag; newer ones read BOT1 and the flag.
+    var capture = new CaptureSender();
+    new ServiceMatchmaker(capture).SendUpdateCustomGame(new CustomGameUpdate
+        { TeamCombat = false, TeamKilling = false, TeamSwitching = false, TestDummies = false, FillBots = true });
+    var tail = capture.Last!;
+    Check(tail.Length >= 10 && BitConverter.ToUInt32(tail, tail.Length - 5) == 0x424F5431u && tail[^1] == 1 &&
+          BitConverter.ToUInt32(tail, tail.Length - 10) == 0x44554D31u,
+        "the custom game update carries fill bots after the test-dummies flag (BOT1)");
+
+    // The match: owner 41 plays Sarge (brawn) on Team 1.
+    var fillPlayers = new ConcurrentDictionary<uint, PlayerLobbyState>();
+    fillPlayers[41] = new PlayerLobbyState { PlayerId = 41, Team = TeamType.Team1, Hero = sargeHero.Key, Nickname = "owner" };
+    var fz = new GameZone(Stub<IServiceZone>(), Stub<IServiceZone>(), Stub<IBuffer>(), Stub<ISender>(), map, custom, fillPlayers);
+    T OnFill<T>(Func<T> body)
+    {
+        var done = new TaskCompletionSource<T>();
+        fz.EnqueueAction(() => { try { done.SetResult(body()); } catch (Exception e) { done.SetException(e); } });
+        return done.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+    }
+    OnFill(() => (Unit)typeof(GameZone).GetMethod("CreatePlayerUnit", Any)!.Invoke(fz, [41u, new ServiceZone(new NullSender())])!);
+    var fzd = typeof(GameZone).GetField("_zoneData", Any)!.GetValue(fz)!;
+    var fzLobby = (ConcurrentDictionary<uint, PlayerLobbyState>)typeof(GameZone).GetField("_playerLobbyInfo", Any)!.GetValue(fz)!;
+    string TeamComp(TeamType team) => Comp(fz.Bots.Where(b => b.Team == team).Select(b => BotTeamComp.ClassOf(fzLobby[b.PlayerId].Hero))
+        .Concat(fillPlayers.Values.Where(pl => pl.Team == team && !GameZone.IsBotPlayer(pl.PlayerId)).Select(pl => BotTeamComp.ClassOf(pl.Hero))));
+    OnFill(() => { fz.ReconcileFillBots(); return true; });
+    Check(fz.Bots.Count(b => b.Team == TeamType.Team1) == 4 && fz.Bots.Count(b => b.Team == TeamType.Team2) == 5,
+        $"bots fill both teams to five: Team 1 {fz.Bots.Count(b => b.Team == TeamType.Team1)} bots + the owner, Team 2 {fz.Bots.Count(b => b.Team == TeamType.Team2)}");
+    Check(TeamComp(TeamType.Team1) == "2/1/2" && TeamComp(TeamType.Team2) == "2/1/2",
+        $"both line-ups are 2 brains / 1 skill / 2 brawn (Team 1 {TeamComp(TeamType.Team1)} with the owner's Sarge, Team 2 {TeamComp(TeamType.Team2)})");
+    var team1Heroes = fz.Bots.Where(b => b.Team == TeamType.Team1).Select(b => fzLobby[b.PlayerId].Hero).Append(sargeHero.Key).ToList();
+    Check(team1Heroes.Count(h => h == hunterHero.Key) == 1 && team1Heroes.Count(h => h == hero.Key) == 1 && team1Heroes.Count(h => h == cogHero.Key) == 1,
+        "bots take heroes nobody on the team plays while the class has one free");
+
+    // Steady: nothing changes on a second pass.
+    var before = fz.Bots.Select(b => b.PlayerId).ToHashSet();
+    OnFill(() => { fz.ReconcileFillBots(); return true; });
+    Check(fz.Bots.Select(b => b.PlayerId).ToHashSet().SetEquals(before), "a full match is left alone");
+
+    // A player joins the lobby mid-match (Team 2, the team with fewer players): a Team 2 bot leaves for them.
+    custom.AddPlayer(42, false, new ProfileData { Nickname = "joiner" });
+    OnFill(() => { fz.ReconcileFillBots(); return true; });
+    Check(fz.Bots.Count(b => b.Team == TeamType.Team2) == 4 && fz.Bots.Count(b => b.Team == TeamType.Team1) == 4 && fz.FillRemoved == 1,
+        $"a joining player takes one bot's seat on their team (Team 2 bots {fz.Bots.Count(b => b.Team == TeamType.Team2)}, removed {fz.FillRemoved})");
+    // They leave again: the seat is refilled.
+    custom.RemovePlayer(42);
+    OnFill(() => { fz.ReconcileFillBots(); return true; });
+    Check(fz.Bots.Count(b => b.Team == TeamType.Team2) == 5, "a player who leaves is replaced by a bot");
+
+    // Off: the zone neither adds nor removes.
+    custom.GameInfo.FillBots = false;
+    custom.AddPlayer(42, false, new ProfileData { Nickname = "joiner" });
+    var count = fz.Bots.Count;
+    ((ZonePhase)fzd.GetType().GetField("Phase")!.GetValue(fzd)!).PhaseType = ZonePhaseType.Build;
+    OnFill(() => { typeof(GameZone).GetMethod("TickFillBots", Any)!.Invoke(fz, []); return true; });
+    Check(fz.Bots.Count == count, "with fill bots off, nothing changes");
+    custom.GameInfo.FillBots = true;
+    // On, through the zone's own per-tick check during the build phase.
+    OnFill(() => { typeof(GameZone).GetMethod("TickFillBots", Any)!.Invoke(fz, []); return true; });
+    Check(fz.Bots.Count(b => b.Team == TeamType.Team2) == 4, "the per-tick check in the build phase applies it");
+    ((ZonePhase)fzd.GetType().GetField("Phase")!.GetValue(fzd)!).PhaseType = ZonePhaseType.Waiting;
+    custom.RemovePlayer(42);
+    typeof(GameZone).GetField("_lastFillCheck", Any)!.SetValue(fz, 0L);
+    OnFill(() => { typeof(GameZone).GetMethod("TickFillBots", Any)!.Invoke(fz, []); return true; });
+    Check(fz.Bots.Count(b => b.Team == TeamType.Team2) == 4, "before the build phase (waiting for players to load) it waits");
+    OnFill(() => fz.RemoveBots());
+}
+
 Console.WriteLine($"ALL {checks} CHECKS PASSED");
 Environment.Exit(0);
 
@@ -545,6 +661,19 @@ public class StubProxy : DispatchProxy
         if (type == typeof(bool)) return method.Name is "UsesPhaseBarriers" or "AllowsTeamCommunication";
         return type.IsValueType ? Activator.CreateInstance(type) : null;
     }
+}
+
+public sealed class CaptureSender : ISender
+{
+    public byte[]? Last;
+    public uint? AssociatedPlayerId { get; set; }
+    public int SenderCount => 1;
+    public void Send(BinaryWriter writer) { writer.Flush(); Last = ((MemoryStream)writer.BaseStream).ToArray(); }
+    public void Send(byte[] buffer) { Last = buffer; }
+    public void SendExcept(BinaryWriter writer, List<Guid> excluded) { }
+    public void Subscribe(Guid id) { }
+    public void Unsubscribe(Guid id) { }
+    public void UnsubscribeAll() { }
 }
 
 public sealed class NullSender : ISender

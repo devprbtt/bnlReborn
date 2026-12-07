@@ -906,6 +906,13 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
         return true;
     }
 
+    public bool UpdateCustomFillBots(uint playerId, bool enabled)
+    {
+        if (!UserConnected(playerId, out var playerInfo) || !playerInfo.CustomGameId.HasValue) return false;
+        if (!TryGetCustomGame(playerInfo.CustomGameId.Value, out var customGame)) return false;
+        return customGame.custom.UpdateFillBots(playerId, enabled);
+    }
+
     public bool UpdateCustomTestDummies(uint playerId, bool enabled)
     {
         if (!UserConnected(playerId, out var playerInfo) || !playerInfo.CustomGameId.HasValue) return false;

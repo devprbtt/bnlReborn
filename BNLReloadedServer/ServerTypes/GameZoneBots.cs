@@ -141,9 +141,67 @@ public partial class GameZone : IBotZone
         Databases.RegionServerDatabase.GetPlayerService(playerId)?.SendNotification(new NotificationZeus { Text = text });
     }
 
+    // Fill bots (custom game setting): once the build phase starts, each team is kept at the lobby's team size with
+    // bots, checked every second against the lobby roster. A player who joins a team takes a bot's seat (the bot of
+    // the class furthest above the team's line-up leaves); a player who leaves the lobby is replaced by a bot of the
+    // class furthest below it (BotTeamComp). Players' classes come from the heroes they play here.
+    public bool FillBotsEnabled => _gameInitiator is CustomGamePlayerGroup { GameInfo.FillBots: true };
+    private long _lastFillCheck;
+    public int FillAdded, FillRemoved;
+
+    private void TickFillBots()
+    {
+        if (!FillBotsEnabled || HasEnded || _zoneData.MatchEnded ||
+            _zoneData.Phase.PhaseType is ZonePhaseType.Waiting or ZonePhaseType.TutorialInit) return;
+        var now = Stopwatch.GetTimestamp();
+        if (_lastFillCheck != 0 && Stopwatch.GetElapsedTime(_lastFillCheck, now).TotalSeconds < 1) return;
+        _lastFillCheck = now;
+        ReconcileFillBots();
+    }
+
+    public void ReconcileFillBots()
+    {
+        if (_gameInitiator is not CustomGamePlayerGroup custom) return;
+        var teamSize = Math.Max(1, custom.GameInfo.MaxPlayers / 2);
+        var roster = custom.PlayersSnapshot();
+        BotTeamComp.HeroClass? ClassOf(uint id) => _playerLobbyInfo.TryGetValue(id, out var lobby) ? BotTeamComp.ClassOf(lobby.Hero) : null;
+        foreach (var team in new[] { TeamType.Team1, TeamType.Team2 })
+        {
+            // A player's team in the match (team switching may have moved them), else the lobby's.
+            var humans = roster.Where(p => (_playerLobbyInfo.TryGetValue(p.Id, out var l) ? l.Team : p.Team) == team).Select(p => p.Id).ToList();
+            var humanClasses = humans.Select(ClassOf).ToList();
+            var want = Math.Max(0, teamSize - humans.Count);
+            for (var guard = 0; guard < 10; guard++)
+            {
+                var bots = _bots.Values.Where(b => b.Team == team).OrderBy(b => b.PlayerId).ToList();
+                var botClasses = bots.Select(b => ClassOf(b.PlayerId)).ToList();
+                if (bots.Count > want)
+                {
+                    var leaving = bots[BotTeamComp.BotToRemove(humanClasses, botClasses, teamSize)];
+                    RemoveBot(leaving.PlayerId);
+                    FillRemoved++;
+                    Log.Info(LogCat.Match, $"Fill bots: {leaving.Name} leaves {team} for a player ({humans.Count} players, {bots.Count - 1} bots, zone {DiagnosticName})");
+                }
+                else if (bots.Count < want && _bots.Count < 10)
+                {
+                    var cls = BotTeamComp.NextBot(humanClasses, botClasses, teamSize);
+                    var taken = humans.Concat(bots.Select(b => b.PlayerId))
+                        .Select(id => _playerLobbyInfo.TryGetValue(id, out var l) ? l.Hero : Key.None).ToList();
+                    if (BotTeamComp.PickHero(cls, taken, Random.Shared) is not { } hero) return;
+                    var bot = AddBot(hero, team, out var error);
+                    if (bot == null) { Log.Warn(LogCat.Match, $"Fill bots: could not add a {cls} bot to {team}: {error}"); return; }
+                    FillAdded++;
+                    Log.Info(LogCat.Match, $"Fill bots: {bot.Name} ({cls}) joins {team} ({humans.Count} players, {bots.Count + 1} bots, zone {DiagnosticName})");
+                }
+                else break;
+            }
+        }
+    }
+
     private void RemoveBot(uint id)
     {
         if (!_bots.Remove(id)) return;
+        _botMotion.Remove(id);
         PlayerLeft(id, KickReason.MatchQuit);
         _playerLobbyInfo.TryRemove(id, out _);
     }
@@ -164,6 +222,7 @@ public partial class GameZone : IBotZone
     // Called on the zone queue after each game tick.
     private void TickBots()
     {
+        TickFillBots();
         if (!HasEnded && !_zoneData.MatchEnded) TickBotDeviceFalls();   // also after the bots that built them left
         if (_bots.Count == 0) { _lastBotTick = 0; return; }
         var now = Stopwatch.GetTimestamp();

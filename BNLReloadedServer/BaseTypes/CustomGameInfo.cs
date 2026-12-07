@@ -7,6 +7,8 @@ public class CustomGameInfo
     // Session setting replicated through CustomGameUpdate, not the legacy browser record.
     public bool RandomHeroes { get; set; }
     public bool TestDummies { get; set; }
+    // Server bots keep both teams full (GameZone.TickFillBots); a player who joins takes a bot's seat.
+    public bool FillBots { get; set; }
     public bool TeamKilling { get; set; }
     public bool TeamSwitching { get; set; }
     // Compatibility for clients with the original combined control.
