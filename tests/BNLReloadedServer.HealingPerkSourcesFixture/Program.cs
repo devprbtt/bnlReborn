@@ -54,6 +54,10 @@ var mode = new CardGameMode { Id = "game_mode_friendly" };
 
 var sourceCards = System.Text.Json.JsonSerializer.Deserialize<List<Card>>(File.ReadAllText(args[0]), JsonHelper.DefaultSerializerSettings)!;
 var relevant = sourceCards.Where(c => c.Id is "effect_perk_fast_restock_pos" or "effect_perk_fast_restock_neg" or "effect_perk_health_scavenger_pos" or "effect_perk_health_scavenger_neg" or "perk_def_fast_restock" or "shop_item_perk_def_fast_restock").ToList();
+const string digPerkBonus = "effect_perk_dig_that_health_and_ammo_pos";
+const string digPerkPenalty = "effect_perk_dig_that_health_and_ammo_neg";
+const string heighHoBuff = "effect_hero_trondson_heigh_ho_buff";
+relevant.AddRange(sourceCards.Where(c => c.Id is digPerkBonus or digPerkPenalty or heighHoBuff));
 var catalogue = (ServerCatalogue)Databases.Catalogue;
 relevant.Add(new CardEffect { Id="fixture_resource_healing", Effect=new ConstEffectBuff { Buffs=new() { [BuffType.MiningHealthRefill]=1, [BuffType.SupplyHealth]=1 } } });
 relevant.Add(new CardEffect { Id="fixture_healing_reduction", Effect=new ConstEffectBuff { Buffs=new() { [BuffType.HealthGain]=-.6f } } });
@@ -70,7 +74,8 @@ var map = new MapData
 };
 var service = Stub<IServiceZone>();
 var zone = new GameZone(service, Stub<IServiceZone>(), Stub<IBuffer>(), Stub<ISender>(), map,
-    Stub<IGameInitiator>(new() { ["GetGameMode"] = mode.Key, ["get_GameInstanceId"] = "fixture" }), players);
+    Stub<IGameInitiator>(new() { ["GetGameMode"] = mode.Key, ["GetResourceCap"] = 15000f,
+        ["get_GameInstanceId"] = "fixture" }), players);
 object? Call(string name, params object?[] args) => typeof(GameZone).GetMethod(name, Any)!.Invoke(zone, args);
 T OnZone<T>(Func<T> body)
 {
@@ -181,6 +186,55 @@ void ResetAmmo(bool fast)
     Reset(fast, false);
     teammate.UpdateData(new UnitUpdate { Ammo = new() { [gear.Key] = [new Ammo { Index = 0, Mag = 0, Pool = 20 }] } });
 }
+OnZone(() =>
+{
+    void ApplyDigPerk() => teammate.AddEffects(
+        [new ConstEffectInfo(Catalogue.Key(digPerkBonus)), new ConstEffectInfo(Catalogue.Key(digPerkPenalty))],
+        TeamType.Team1, teammate.GetSelfSource());
+    void ApplyHeighHo() => teammate.AddEffects([new ConstEffectInfo(Catalogue.Key(heighHoBuff))],
+        TeamType.Team1, healer.GetSelfSource());
+
+    ResetAmmo(false);
+    teammate.UpdateData(new UnitUpdate { Resource = 0 });
+    ApplyDigPerk();
+    teammate.AddResource(250, ResourceType.Mining);
+    Check(Near(HP(teammate), 55), "Dig That Health and Ammo caps a 40 HP mining heal at 35 HP");
+    Check(Near(teammate.Resource, 200), "mining heal cap preserves brick reward");
+    Check(AmmoPool() > 20, "mining heal cap preserves ammo refill");
+    teammate.AddResource(250, ResourceType.Mining);
+    Check(Near(HP(teammate), 90), "each mining reward can heal up to 35 HP");
+    teammate.AddResource(250, ResourceType.Mining);
+    Check(Near(HP(teammate), 100), "mining heal respects missing health");
+
+    Reset(false, false);
+    ApplyHeighHo();
+    teammate.AddResource(800, ResourceType.Mining);
+    Check(Near(HP(teammate), 55), "Heigh-Ho alone caps mining heals at 35 HP");
+
+    Reset(false, false);
+    ApplyDigPerk();
+    ApplyHeighHo();
+    teammate.AddResource(200, ResourceType.Mining);
+    Check(Near(HP(teammate), 55), "perk and Heigh-Ho share one cap");
+
+    Reset(false, true);
+    ApplyDigPerk();
+    teammate.AddResource(200, ResourceType.Mining);
+    Check(Near(HP(teammate), 55), "health gain bonuses apply before the mining cap");
+
+    Reset(false, false);
+    ApplyDigPerk();
+    teammate.AddEffects([new ConstEffectInfo(Catalogue.Key("fixture_healing_reduction"))],
+        TeamType.Team1, teammate.GetSelfSource());
+    teammate.AddResource(250, ResourceType.Mining);
+    Check(Near(HP(teammate), 36), "healing reduction still applies below the mining cap");
+    Reset(false, false);
+    teammate.AddEffects([new ConstEffectInfo(Catalogue.Key("fixture_resource_healing"))],
+        TeamType.Team1, teammate.GetSelfSource());
+    teammate.AddSupplies(50);
+    Check(Near(HP(teammate), 70), "supply healing can still exceed 35 HP");
+    return true;
+});
 foreach (var fast in new[] { false, true })
     OnZone(() => {
         foreach (var (name, source, isStation) in sources)

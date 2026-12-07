@@ -8,6 +8,8 @@ namespace BNLReloadedServer.BaseTypes;
 
 public partial class Unit
 {
+    private const float MaxMiningInstantHeal = 35f;
+
     public ImpactData CreateImpactDataExact(Vector3? insidePoint = null, Vector3? shotPos = null, Vector3s? normal = null,
         bool crit = false, Key? sourceKey = null, uint? casterId = null, uint? casterPlayerId = null) =>
         new()
@@ -385,7 +387,8 @@ public partial class Unit
             var digHpBuff = buffedAmount * GetBuff(BuffType.MiningHealthRefill);
             if (digHpBuff > 0.0f)
             {
-                UpdateStat(ScoreType.MiningHealthRestored, AddHealth(digHpBuff, update));
+                var restored = AddHealth(digHpBuff, update, out _, maxHeal: MaxMiningInstantHeal);
+                UpdateStat(ScoreType.MiningHealthRestored, restored);
             }
 
             var digAmmoBuff = buffedAmount * GetBuff(BuffType.MiningAmmoRefill);
@@ -433,13 +436,15 @@ public partial class Unit
 
     private float AddHealth(float amount, UnitUpdate update) => AddHealth(amount, update, out _);
 
-    private float AddHealth(float amount, UnitUpdate update, out float repairCredit, float stationShare = 0)
+    private float AddHealth(float amount, UnitUpdate update, out float repairCredit, float stationShare = 0,
+        float maxHeal = float.PositiveInfinity)
     {
         repairCredit = 0;
         var currHealth = update.Health ?? _health;
         if (amount <= 0 || UnitCard?.Health?.Health is not { } health || currHealth >= this.UnitMaxHealth(health.MaxHealth)) return 0;
 
-        var newHealth = MathF.Min(currHealth + this.HealthGainAmount(amount, stationShare), this.UnitMaxHealth(health.MaxHealth));
+        var healing = MathF.Min(this.HealthGainAmount(amount, stationShare), maxHeal);
+        var newHealth = MathF.Min(currHealth + healing, this.UnitMaxHealth(health.MaxHealth));
         update.Health = newHealth;
         repairCredit = repairDamageCredit.Consume(newHealth - currHealth, Team);
         return newHealth - currHealth;
