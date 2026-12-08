@@ -91,7 +91,10 @@ public partial class GameZone
         foreach (var id in _botTurrets.Keys.Where(id => !_units.TryGetValue(id, out var u) || u.IsDead).ToList()) _botTurrets.Remove(id);
         foreach (var id in _botTeslas.Keys.Where(id => !_units.TryGetValue(id, out var u) || u.IsDead).ToList()) _botTeslas.Remove(id);
         foreach (var id in _drillTiming.Keys.Where(id => !_units.TryGetValue(id, out var unit) || unit.IsDead).ToList())
+        {
             _drillTiming.Remove(id);
+            _drillBudget.Remove(id);
+        }
         for (var i = _pendingMortars.Count - 1; i >= 0; i--)
         {
             if (_deviceClock < _pendingMortars[i].At) continue;
@@ -205,7 +208,7 @@ public partial class GameZone
             if (point is { } p)
             {
                 shots.Add(new ShotData { ShotId = shotId, TargetPos = p });
-                hits[shotId] = new HitData { InsidePoint = p + d * 0.05f, OutsideShift = BlockShift.None, Normal = ZoneTransformHelper.ToVector3s(-d), TargetId = unit?.Id, Crit = false };
+                hits[shotId] = new HitData { InsidePoint = p + d * 0.05f, OutsideShift = BlockShift.None, Normal = Vector3s.Zero, TargetId = unit?.Id, Crit = false };
             }
             else shots.Add(new ShotData { ShotId = null, TargetPos = end });
         }
@@ -312,10 +315,20 @@ public partial class GameZone
         var dir = s.Velocity.LengthSquared() > 1e-6f ? Vector3.Normalize(s.Velocity) : Vector3.UnitY;
         ReceivedHit((ulong)DateTimeOffset.Now.ToUnixTimeMilliseconds(), new Dictionary<ulong, HitData>
         {
-            [s.ShotId] = new HitData { InsidePoint = point + dir * 0.05f, OutsideShift = BlockShift.None, Normal = ZoneTransformHelper.ToVector3s(-dir),
+            [s.ShotId] = new HitData { InsidePoint = point + dir * 0.05f, OutsideShift = BlockShift.None, Normal = Vector3s.Zero,
                 TargetId = unit?.Id, Crit = false }
         });
     }
+
+    // DrillLogic.FixedUpdate, at the client's 50 Hz physics step: each step either hits what is within 1 m ahead
+    // along the drill's -up (DrillAttack plus a Hit) or moves move_speed * step forward. The client never read
+    // hit_interval, so a torpedo tore through blocks at 50 hits a second until hits_limit (230) ended it; the
+    // server copy must too. A raycast hit's normal is PointOutside - PointInside (0.02 m), which packs to zero on
+    // the wire: the damage lands on InsidePoint. A unit-length normal moved it a whole cell back into the air in
+    // front of the wall, so server torpedoes hit stone forever without breaking it (2026-12-08 owner report).
+    internal const float DrillStep = 0.02f;
+    private const int MaxDrillStepsPerTick = 15;
+    private readonly Dictionary<uint, float> _drillBudget = [];
 
     private void TickDeviceDrill(Unit drill, UnitDataDrill data, BotGrid grid, float dt)
     {
@@ -327,34 +340,57 @@ public partial class GameZone
         }
         if (_deviceClock < timing.Start) return;
 
+        var budget = MathF.Min(_drillBudget.GetValueOrDefault(drill.Id) + dt, DrillStep * MaxDrillStepsPerTick);
         var transform = drill.Transform;
         var direction = Vector3.Transform(-Vector3.UnitY, ZoneTransformHelper.ToQuaternion(transform.Rotation));
-        var (point, target) = FirstHit(drill.Team, drill, transform.Position, transform.Position + direction, .05f, grid);
-        if (point is { } hit)
+        var position = transform.Position;
+        var moved = false;
+        for (; budget >= DrillStep && !drill.IsDead; budget -= DrillStep)
         {
-            if (_deviceClock < timing.NextHit) return;
-            _drillTiming[drill.Id] = (timing.Start, _deviceClock + Math.Max(data.HitInterval, .02f));
-            var time = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var shotId = BotShotIds.Next();
-            ReceivedDrillAttack(drill.Id, transform.Position, [new ShotData { ShotId = shotId, TargetPos = hit }], serverDriven: true);
-            ReceivedHit(time, new Dictionary<ulong, HitData>
+            var (point, target) = DrillAhead(drill, position, direction, grid);
+            if (point is { } hit)
             {
-                [shotId] = new HitData
+                var shotId = BotShotIds.Next();
+                ReceivedDrillAttack(drill.Id, position, [new ShotData { ShotId = shotId, TargetPos = hit }], serverDriven: true);
+                ReceivedHit((ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new Dictionary<ulong, HitData>
                 {
-                    InsidePoint = hit + direction * .05f, OutsideShift = BlockShift.None,
-                    Normal = ZoneTransformHelper.ToVector3s(-direction), TargetId = target?.Id
-                }
-            });
-        }
-        else if (data.MoveSpeed > 0)
-        {
-            ReceivedMoveRequest(drill.Id, (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new ZoneTransform
+                    [shotId] = new HitData
+                    {
+                        InsidePoint = hit + direction * .01f, OutsideShift = BlockShift.None,
+                        Normal = Vector3s.Zero, TargetId = target?.Id
+                    }
+                });
+            }
+            else if (data.MoveSpeed > 0)
             {
-                Position = transform.Position + direction * data.MoveSpeed * dt,
-                Rotation = transform.Rotation,
-                LocalVelocity = transform.LocalVelocity
-            });
+                position += direction * data.MoveSpeed * DrillStep;
+                moved = true;
+            }
         }
+        _drillBudget[drill.Id] = budget;
+        // A move stamped with the previous move's millisecond is dropped as stale, and the drill loses that step.
+        if (moved && !drill.IsDead)
+            ReceivedMoveRequest(drill.Id, Math.Max((ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), drill.LastMoveUpdateTime + 1), new ZoneTransform
+            {
+                Position = position, Rotation = transform.Rotation, LocalVelocity = transform.LocalVelocity
+            });
+    }
+
+    // RaycastDrillMovement: the first unit (an opponent's hero, device or cube) or block within 1 m ahead.
+    private (Vector3? Point, Unit? Unit) DrillAhead(Unit drill, Vector3 from, Vector3 direction, BotGrid grid)
+    {
+        var to = from + direction;
+        Unit? best = null; var bestPoint = Vector3.Zero; var bestDistance = float.MaxValue;
+        foreach (var u in _units.Values)
+        {
+            if (u.IsDead || !u.IsActive || u.Id == drill.Id || u.ProjectileUnitData != null || !AreOpponents(u, drill)) continue;
+            if (u.PlayerId == null && !u.IsCombatPracticeTarget && u.UnitCard?.Health?.Health?.HealthType is not (HealthType.World or HealthType.Objective)) continue;
+            if (!ServerBot.HitsUnit(u, from, to, 0.45f, out var p)) continue;
+            var d = Vector3.Distance(from, p);
+            if (d < bestDistance) { best = u; bestPoint = p; bestDistance = d; }
+        }
+        if (grid.FirstDrillStop(from, best != null ? bestPoint : to) is { } wall) return (wall, null);
+        return best != null ? (bestPoint, best) : (null, null);
     }
 
     // Mortars --------------------------------------------------------------------------------------------------

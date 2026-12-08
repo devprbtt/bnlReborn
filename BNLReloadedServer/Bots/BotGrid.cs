@@ -263,6 +263,46 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         return card.Id is "block_force_gate" or "block_force_gate_disco";
     }
 
+    // Whether a shot passes the point p. ShotClear decides a whole cell; a slope cell with cut corners is only open
+    // outside the hull of its remaining corners, where the client's collider is (SlopeSolid). Treating every cut
+    // slope as open let turrets and bots shoot through terrain whose edges are slopes (2026-12-08 owner report).
+    public bool ShotClearAt(Vector3 p)
+    {
+        int x = (int)MathF.Floor(p.X), y = (int)MathF.Floor(p.Y), z = (int)MathF.Floor(p.Z);
+        if (!Inside(x, y, z)) return ShotClear(x, y, z);
+        var block = map[x, y, z];
+        if (block.IsAir || !block.IsSolid || !block.Card.IsVisualSlope || block.VData == 0) return ShotClear(x, y, z);
+        var card = block.Card;
+        if (card.Replaceable || card.Visual?.CanBePassedByShot == true) return true;
+        return !SlopeSolid.Contains(block.VData, new Vector3(x, y, z), p);
+    }
+
+    // Whether a drilling device is stopped at p: DrillLogic's RaycastDrillMovement stops on any chunk collider, so
+    // every solid block counts (replaceable and shot-passable ones too, and the drill's own team's), and a slope
+    // only inside its hull.
+    public bool DrillStopsAt(Vector3 p)
+    {
+        int x = (int)MathF.Floor(p.X), y = (int)MathF.Floor(p.Y), z = (int)MathF.Floor(p.Z);
+        if (!Inside(x, y, z)) return y >= 0 && y < map.SizeY;   // the map's sides and floor; open sky above
+        var block = map[x, y, z];
+        if (block.IsAir || !block.IsSolid) return false;
+        if (block.Card.IsVisualSlope && block.VData != 0) return SlopeSolid.Contains(block.VData, new Vector3(x, y, z), p);
+        return true;
+    }
+
+    // The first point along a..b where a drill stops (sampled every 0.05 m), or null.
+    public Vector3? FirstDrillStop(Vector3 a, Vector3 b)
+    {
+        var d = b - a;
+        var steps = Math.Max(1, (int)MathF.Ceiling(d.Length() / 0.05f));
+        for (var i = 1; i <= steps; i++)
+        {
+            var p = a + d * (i / (float)steps);
+            if (DrillStopsAt(p)) return p;
+        }
+        return null;
+    }
+
     // Objective cubes are units, not blocks, but they stop shots like walls: every cube blocks sight; the bot's own
     // team's cubes, and anything else that is not an objective of another team (a destroyed generator's debris), also
     // stop its shots (an enemy cube is a target, resolved with the other shot targets). A unit whose card blocks
@@ -342,7 +382,7 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         {
             var p = a + d * (i / (float)steps);
             if ((b - p).LengthSquared() < 1f) break;
-            if (!ShotClear((int)MathF.Floor(p.X), (int)MathF.Floor(p.Y), (int)MathF.Floor(p.Z))) return false;
+            if (!ShotClearAt(p)) return false;
         }
         foreach (var c in _cubes)
             if (BotAim.SegmentHitsBox(a, b, c.Centre, c.Half, out var at) && (b - at).LengthSquared() >= 1f && (at - a).LengthSquared() > 0.01f)
@@ -354,7 +394,7 @@ public sealed class BotGrid(MapBinary map, TeamType team)
     // or null.
     public Vector3? FirstBlocked(Vector3 a, Vector3 b)
     {
-        var stop = FirstStop(a, b, ShotClear);
+        var stop = FirstShotStop(a, b);
         var best = stop.HasValue ? Vector3.Distance(a, stop.Value) : float.MaxValue;
         foreach (var c in _cubes)
         {
@@ -367,6 +407,18 @@ public sealed class BotGrid(MapBinary map, TeamType team)
 
     // The first cell along a segment that stops the hero's body (dashes), or null: allied force fields let it through.
     public Vector3? FirstBlockedBody(Vector3 a, Vector3 b) => FirstStop(a, b, Clear);
+
+    private Vector3? FirstShotStop(Vector3 a, Vector3 b)
+    {
+        var d = b - a;
+        var steps = Math.Max(1, (int)MathF.Ceiling(d.Length() / 0.1f));
+        for (var i = 1; i <= steps; i++)
+        {
+            var p = a + d * (i / (float)steps);
+            if (!ShotClearAt(p)) return p;
+        }
+        return null;
+    }
 
     private static Vector3? FirstStop(Vector3 a, Vector3 b, Func<int, int, int, bool> open)
     {

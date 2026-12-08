@@ -816,6 +816,9 @@ public class MapBinary
         IBoundingShape bounds;
         float chance;
         Key blockKey;
+        // A block-placing hit beyond the map's edge (2026-12-08 live: 224 ArgumentOutOfRangeException in 23 s from
+        // one match's projectile drops) places nothing.
+        if (!ContainsBlock((Vector3s)location)) return [];
         if (!this[(Vector3s)location].IsReplaceable)
         {
             location += shift switch

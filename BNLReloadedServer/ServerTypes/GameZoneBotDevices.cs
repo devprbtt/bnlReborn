@@ -28,6 +28,9 @@ public partial class GameZone
     {
         if (unit.PlayerId != null || unit.OwnerPlayerId is not { } owner || !IsBotPlayer(owner) && !HasServerDeviceWeapons(unit)) return;
         if (unit.UnitCard?.Movement is not UnitMovementFalling falling) return;
+        // A drill bores along its own axis (DrillLogic keeps it kinematic). Breaking the block it was placed on must
+        // not drop a wall-placed torpedo out of the air cell in front of the wall.
+        if (unit.DrillUnitData != null) return;
         var pos = unit.Transform.Position;
         // Built units stand at their cell's centre; a floor-attached one rests on top of the block below it.
         var bottom = attachedTo is { } at && at.y < pos.Y - 0.01f ? pos.Y - (at.y + 1) : 0.5f;
