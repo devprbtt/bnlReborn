@@ -16,6 +16,13 @@ public class RespawnLogic
 
     public bool BreakProtectionOnAction { get; set; }
 
+    // Reborn, server-only (read from the catalogue as sync_team_respawns / sync_max_extra_seconds and never written
+    // to clients, whose RespawnLogic record has no such fields). When a player dies, every teammate still waiting
+    // has their timer moved out to the new one, so they spawn together. Extra wait beyond a player's own timer is
+    // capped at SyncMaxExtraSeconds (null: no cap).
+    public bool SyncTeamRespawns { get; set; }
+    public float? SyncMaxExtraSeconds { get; set; }
+
     public void Write(BinaryWriter writer)
     {
         new BitField(true, IncrementSequence != null, IncrementRepeatSequence != null, IncrementRepeatLimit.HasValue, true, true).Write(writer);

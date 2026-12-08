@@ -462,6 +462,47 @@ OnZone(() =>
 Kill(u[12], u[6]);
 Check(At(u[13].RespawnTime, reduced.AddSeconds(5)), "CDB respawn reduction percent is used live");
 
+// ---- Team respawn sync (RespawnLogic.sync_team_respawns, server-only CDB) ----
+// A teammate's death moves every waiting teammate's timer out to the new one; sync_max_extra_seconds caps the
+// added wait past a player's own timer; off, timers stay their own.
+var respawnLogic = zoneData.MatchCard.RespawnLogic ??= new RespawnLogic { BaseRespawnTime = 10 };
+void SetClock(DateTimeOffset at) => typeof(GameZone).GetField("_respawnClock", Any)!.SetValue(zone, (Func<DateTimeOffset>)(() => at));
+(DateTimeOffset First, DateTimeOffset Second) TwoDeaths(bool sync, float? cap)
+{
+    respawnLogic.SyncTeamRespawns = sync; respawnLogic.SyncMaxExtraSeconds = cap;
+    OnZone(() => { SetClock(reduced); return true; });
+    Kill(u[5], u[14]);
+    OnZone(() => { u[14].IsDead = true; return true; });   // Unit.Killed sets it right after the kill callback Kill() calls
+    var first = u[14].RespawnTime!.Value;
+    OnZone(() => { SetClock(reduced.AddSeconds(4)); return true; });
+    Kill(u[5], u[6]);
+    return (u[14].RespawnTime!.Value, u[6].RespawnTime!.Value);
+}
+var (syncedFirst, syncedSecond) = TwoDeaths(true, null);
+Check(syncedFirst == syncedSecond && syncedSecond > reduced.AddSeconds(4),
+    $"with sync on, a teammate's death resets a waiting player's timer to match ({syncedFirst:ss.fff} = {syncedSecond:ss.fff})");
+Check(zoneData.RespawnInfo[u[14].PlayerId!.Value] == (ulong)syncedSecond.ToUnixTimeMilliseconds(), "the synced timer is published to clients");
+var length = (syncedSecond - reduced.AddSeconds(4)).TotalSeconds;
+var (cappedFirst, cappedSecond) = TwoDeaths(true, 2f);
+Check(At(cappedFirst, reduced.AddSeconds(length + 2)) && cappedSecond > cappedFirst,
+    $"sync_max_extra_seconds 2 caps the added wait at 2 s ({(cappedFirst - reduced).TotalSeconds:0.0} s of own {length:0.0} s)");
+var (offFirst, offSecond) = TwoDeaths(false, null);
+Check(At(offFirst, reduced.AddSeconds(length)) && offSecond > offFirst, "with sync off, each player keeps their own timer");
+OnZone(() =>
+{
+    respawnLogic.SyncTeamRespawns = true; respawnLogic.SyncMaxExtraSeconds = null;
+    SetClock(reduced); u[13].IsDead = true; u[13].RespawnTime = reduced.AddSeconds(2);
+    return true;
+});
+Kill(u[5], u[6]);
+Check(At(u[13].RespawnTime, reduced.AddSeconds(2)), "sync leaves the other team's timers alone");
+respawnLogic.SyncTeamRespawns = false;
+var wire = new MemoryStream(); using (var w = new BinaryWriter(wire, System.Text.Encoding.UTF8, true)) { respawnLogic.SyncTeamRespawns = true; respawnLogic.SyncMaxExtraSeconds = 5; respawnLogic.Write(w); }
+var plain = new MemoryStream(); using (var w = new BinaryWriter(plain, System.Text.Encoding.UTF8, true)) { respawnLogic.SyncTeamRespawns = false; respawnLogic.SyncMaxExtraSeconds = null; respawnLogic.Write(w); }
+Check(wire.ToArray().SequenceEqual(plain.ToArray()), "the sync fields are never written to clients");
+var parsed = System.Text.Json.JsonSerializer.Deserialize<RespawnLogic>("{\"base_respawn_time\":15,\"sync_team_respawns\":true,\"sync_max_extra_seconds\":8}", JsonHelper.DefaultSerializerSettings)!;
+Check(parsed is { BaseRespawnTime: 15, SyncTeamRespawns: true, SyncMaxExtraSeconds: 8 }, "the CDB names sync_team_respawns and sync_max_extra_seconds are read");
+
 zone.Stop();
 Console.WriteLine($"BNL_CLASS_PERKS_EXPANDED_FIXTURE_OK checks={checks}");
 

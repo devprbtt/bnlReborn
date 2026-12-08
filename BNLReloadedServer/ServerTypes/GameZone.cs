@@ -762,8 +762,38 @@ public partial class GameZone : Updater
                 GetDefaultOrRandomSpawn(unit.Team, previousSpawn));
         }
         var respLength = GetRespawnLength();
-        unit.RespawnTime = DateTimeOffset.Now.AddSeconds(respLength);
+        unit.RespawnTime = _respawnClock().AddSeconds(respLength);
+        _ownRespawnAt[unit.Id] = unit.RespawnTime.Value;
         _zoneData.UpdateSpawnTime(unit.PlayerId.Value, (ulong)unit.RespawnTime.Value.ToUnixTimeMilliseconds());
+        SyncTeamRespawns(unit);
+    }
+
+    // Each player's own respawn time from their latest death: the base a synced wait is capped from.
+    private readonly Dictionary<uint, DateTimeOffset> _ownRespawnAt = new();
+
+    // RespawnLogic.SyncTeamRespawns (CDB): a death moves every waiting teammate's timer out to the new one, so the
+    // team comes back together; no one waits more than SyncMaxExtraSeconds past their own timer.
+    private void SyncTeamRespawns(Unit died)
+    {
+        if (_zoneData.MatchCard.RespawnLogic is not { SyncTeamRespawns: true } logic || died.RespawnTime is not { } until ||
+            died.FreeForAllPlayer || died.Team is not (TeamType.Team1 or TeamType.Team2) || _gameInitiator.GetRespawnTimeOverride() != null)
+            return;
+        var now = _respawnClock();
+        foreach (var mate in _playerUnits.Values)
+        {
+            if (mate.Id == died.Id || mate.PlayerId is not { } playerId || !mate.IsDead || mate.FreeForAllPlayer ||
+                mate.Team != died.Team || mate.RespawnTime is not { } at || at <= now || at >= until)
+                continue;
+            var target = until;
+            if (logic.SyncMaxExtraSeconds is { } extra && _ownRespawnAt.TryGetValue(mate.Id, out var own))
+            {
+                var cap = own.AddSeconds(Math.Max(0f, extra));
+                if (cap < target) target = cap;
+            }
+            if (target <= at) continue;
+            mate.RespawnTime = target;
+            _zoneData.UpdateSpawnTime(playerId, (ulong)target.ToUnixTimeMilliseconds());
+        }
     }
 
     private void SetUpObjectives()
