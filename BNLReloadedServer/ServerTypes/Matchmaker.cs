@@ -999,6 +999,8 @@ public class Matchmaker(AsyncTaskTcpServer server)
                             }
                         });
 
+                        Databases.RegionServerDatabase.StartGameFromMatchmaker(matchGameMode, queue.Team1.ToList(),
+                            queue.Team2.ToList(), matchTeamSize);
                         foreach (var p in queue.Team1.Union(queue.Team2))
                         {
                             RemovePlayer(p.PlayerId, null);
@@ -1006,8 +1008,6 @@ public class Matchmaker(AsyncTaskTcpServer server)
 
                         queue.AcceptVotes1.Clear();
                         queue.MatchSender1.UnsubscribeAll();
-                        Databases.RegionServerDatabase.StartGameFromMatchmaker(matchGameMode, queue.Team1.ToList(),
-                            queue.Team2.ToList(), matchTeamSize);
                         queue.Team1.Clear();
                         queue.Team2.Clear();
                         queue.Team1 = null;
@@ -1056,10 +1056,10 @@ public class Matchmaker(AsyncTaskTcpServer server)
                 else if (queue.ActiveBackfillInfo?.GameInstanceId is not null)
                 {
                     var doBackfilling = queue.DoBackfilling.GetValueOrDefault(player.PlayerId);
+                    var transferred = Databases.RegionServerDatabase.BackfillMatchmakerGame(player,
+                        inTeam1 ? TeamType.Team1 : TeamType.Team2, queue.ActiveBackfillInfo.GameInstanceId);
                     RemovePlayer(player.PlayerId, serviceMatchmaker);
-                    if (!Databases.RegionServerDatabase.BackfillMatchmakerGame(player,
-                            inTeam1 ? TeamType.Team1 : TeamType.Team2, queue.ActiveBackfillInfo.GameInstanceId) &&
-                        serviceMatchmaker is not null)
+                    if (!transferred && serviceMatchmaker is not null)
                     {
                         AddPlayer(queue.GameModeKey, player.PlayerId, player.PlayerGuid, player.Rating, player.SquadId,
                             serviceMatchmaker, player.RequestedGameModeKey);
