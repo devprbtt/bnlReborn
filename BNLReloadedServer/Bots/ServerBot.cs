@@ -80,6 +80,10 @@ public sealed class ServerBot
     // client's own cone, bloom and scatter).
     public const float ReactionSeconds = 0.35f;
     private const float Gravity = 9.81f, JumpSpeed = 6f, FallSpeed = 12f, MinReplan = 0.5f;
+    private int _routeFailures;
+    private float _routeFailedUntil;
+    private Vector3 _routeFailedGoal;
+    public int RouteBackoffs;
     private const int MaxProjectileSteps = 400;
 
     public uint PlayerId { get; }
@@ -1111,21 +1115,28 @@ public sealed class ServerBot
         _working = false;
         if (goal.HasValue)
         {
-            if (_clock - _lastPlan >= MinReplan && (_clock >= _nextPlan || Vector3.Distance(goal.Value, _pathGoal) > 3f || _wp >= _path.Count))
+            // A goal no route reached is not searched again at once: a failed search runs its whole budget (walking
+            // and then with work, ~90k expansions, ~300 ms on the live VPS), and an empty path asked for a new one
+            // every MinReplan, which lagged the zone (2026-12-08, a wall cell out of reach). The partial route is
+            // walked meanwhile.
+            var backingOff = _clock < _routeFailedUntil && Vector3.Distance(goal.Value, _routeFailedGoal) <= 3f;
+            if (!backingOff && _clock - _lastPlan >= MinReplan && (_clock >= _nextPlan || Vector3.Distance(goal.Value, _pathGoal) > 3f || _wp >= _path.Count))
             {
                 _lastPlan = _clock;
+                var reached = true;
                 if (mode == "strafe") _path = grid.FindPath(pos, goal.Value, goalRadius, 0f, 400);
                 else
                 {
                     _path = grid.FindPath(pos, goal.Value, goalRadius, sight);
                     // No walking route (or stuck on one): plan again with digging and crate steps, not while fighting.
                     var walkReached = grid.LastPathReached;
+                    reached = walkReached;
                     if ((!walkReached || _planWork) && !firing && WorkMode(mode) && DigTool(me).Reach > 0f)
                     {
                         var work = grid.FindPath(pos, goal.Value, goalRadius, sight, 30000, dig: true, build: BotBuilder.CrateSlot(me) > 0);
                         if (grid.LastPathReached && work.Any(w => w.Action != BotGrid.PathAction.None))
                         {
-                            _path = work; WorkPlans++;
+                            _path = work; WorkPlans++; reached = true;
                             OnEvent?.Invoke($"route with work ({mode}): {work.Count(w => w.Action == BotGrid.PathAction.Dig)} digs, " +
                                             $"{work.Count(w => w.Action == BotGrid.PathAction.Build)} crate steps");
                         }
@@ -1133,6 +1144,13 @@ public sealed class ServerBot
                     _planWork = false;
                 }
                 _wp = 0; _pathGoal = goal.Value; _nextPlan = _clock + ReplanEvery; Plans++;
+                if (reached) _routeFailures = 0;
+                else
+                {
+                    _routeFailures = Math.Min(_routeFailures + 1, 3);
+                    _routeFailedGoal = goal.Value; _routeFailedUntil = _clock + (1 << _routeFailures);   // 2, 4, then 8 s
+                    RouteBackoffs++;
+                }
             }
             while (_wp < _path.Count && Horizontal(_path[_wp].Position - pos) < 0.35f && MathF.Abs(_path[_wp].Position.Y - pos.Y) < 1.2f) _wp++;
             if (_wp < _path.Count)

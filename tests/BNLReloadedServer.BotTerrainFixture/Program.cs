@@ -1647,6 +1647,15 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
                 Console.WriteLine($"ping: heard {heard}, {start:0.0} -> {end:0.0} m, reached {b.PingsReached}, goal {b.PingGoal}, mode {b.LastMode}");
                 Check(heard == 1 && b.PingsHeard == 1 && b.PingsReached == 1 && end <= ServerBot.PingArrive + 0.5f && b.PingGoal == null,
                     $"a bot goes to a team ping ({start:0.0} -> {end:0.0} m) and drops it on arrival");
+                // A goal no route reaches (a ping in mid-air) is not searched for again every half second: each failed
+                // search runs its whole budget (2026-12-08: ~300 ms each on the live VPS, the zone lagged).
+                var plans0 = b.Plans; var backoffs0 = b.RouteBackoffs;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                OnZone(() => { b.HearPing(at + new Vector3(0f, 30f, 0f)); return true; });
+                for (var t = 0f; t < 6f; t += 0.05f) { OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+                var plans = b.Plans - plans0;
+                Console.WriteLine($"unreachable ping: {plans} route searches in 6 s, {b.RouteBackoffs - backoffs0} backoffs, {sw.ElapsedMilliseconds} ms wall, mode {b.LastMode}");
+                Check(plans <= 4 && b.RouteBackoffs > backoffs0, $"an unreachable goal is searched {plans} times in 6 s (every 0.5 s would be 12)");
                 OnZone(() => { rival.IsDead = rivalWasDead; return true; });
             }
             // A metal fence is passable on its card but a wall on the client: the bot grid neither walks into it nor
