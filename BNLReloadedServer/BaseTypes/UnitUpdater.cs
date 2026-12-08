@@ -49,5 +49,6 @@ public record UnitUpdater(
     GetPlayerFromPlayerId GetPlayerFromPlayerId,
     EnqueueAction EnqueueAction)
 {
+    public Action<uint, Key?, string?, float>? OnPlayerHealing { get; init; }
     public Action<Unit, string, float, Vector3, uint?>? OnActionScore { get; init; }
 }

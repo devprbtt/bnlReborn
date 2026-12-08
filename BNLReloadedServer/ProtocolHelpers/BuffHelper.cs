@@ -178,6 +178,7 @@ public static class BuffHelper
             BuffType.WeaponMagazine or
             BuffType.WeaponPool or
             BuffType.WeaponReload or
+            BuffType.WeaponFireRate or
             BuffType.WeaponSwitch or
             BuffType.CofBonus or
             BuffType.HealthGain or

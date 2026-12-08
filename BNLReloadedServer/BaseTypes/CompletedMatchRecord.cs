@@ -50,6 +50,7 @@ public sealed class CompletedMatchPlayer
     public int BestStreak { get; set; }
     public double? EffectiveAllyHealing { get; set; }
     public Dictionary<string,int>? ScoreBreakdown { get; set; }
+    public Dictionary<string,float>? HealingBreakdown { get; set; }
     public int TotalScore { get; set; }
     public List<CompletedMatchPresence> Presences { get; set; } = [];
 }
@@ -167,6 +168,11 @@ public sealed class CompletedMatchRecord
         writer.WriteList(Players.Where(p => p.ScoreBreakdown != null).ToList(), (w,p) => {
             w.Write(p.PlayerId); w.WriteMap(p.ScoreBreakdown!, w.Write, w.Write);
         });
+        writer.Write((byte)4);
+        writer.WriteList(Players.Where(p => p.HealingBreakdown != null).ToList(), (w,p) =>
+        {
+            w.Write(p.PlayerId); w.WriteMap(p.HealingBreakdown!, w.Write, w.Write);
+        });
     }
 
     public static CompletedMatchRecord ReadRecord(BinaryReader reader)
@@ -278,6 +284,10 @@ public sealed class CompletedMatchRecord
             foreach(var entry in reader.ReadList<(uint id,Dictionary<string,int> reasons),List<(uint id,Dictionary<string,int> reasons)>>(
                 () => (reader.ReadUInt32(),reader.ReadMap<string,int,Dictionary<string,int>>(reader.ReadString,reader.ReadInt32))))
                 if(result.Players.FirstOrDefault(p=>p.PlayerId==entry.id) is {} p) p.ScoreBreakdown=entry.reasons;
+        if (reader.BaseStream.Position < reader.BaseStream.Length && reader.ReadByte() == 4)
+            foreach (var entry in reader.ReadList<(uint id, Dictionary<string,float> sources), List<(uint id, Dictionary<string,float> sources)>>(
+                () => (reader.ReadUInt32(), reader.ReadMap<string,float,Dictionary<string,float>>(reader.ReadString, reader.ReadSingle))))
+                if (result.Players.FirstOrDefault(p => p.PlayerId == entry.id) is { } player) player.HealingBreakdown = entry.sources;
         return result;
     }
 }

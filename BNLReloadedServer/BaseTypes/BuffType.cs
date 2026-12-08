@@ -71,5 +71,6 @@ public enum BuffType
     AdminStormEpochLow = 62,
     AdminInvisible = 63,
     PositiveEffectDurationReduction = 64,
-    NegativeEffectDurationReduction = 65
+    NegativeEffectDurationReduction = 65,
+    WeaponFireRate = 66
 }

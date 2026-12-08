@@ -864,7 +864,11 @@ public partial class GameInstance : IGameInstance
     }
 
     public void UnitMoved(uint unitId, ulong moveTime, ZoneTransform transform) =>
-        Zone?.EnqueueAction(() => Zone?.ReceivedMoveRequest(unitId, moveTime, transform));
+        Zone?.EnqueueAction(() =>
+        {
+            if (Zone is { } zone && !zone.ServerControlsDevice(unitId))
+                zone.ReceivedMoveRequest(unitId, moveTime, transform);
+        });
 
     public void BuildRequest(ushort rpcId, uint playerId, BuildInfo buildInfo, IServiceZone builderService) =>
         Zone?.EnqueueAction(() =>
@@ -895,14 +899,26 @@ public partial class GameInstance : IGameInstance
         Zone?.EnqueueAction(() => Zone?.ReceivedReloadCancelRequest(playerId));
 
     public void CreateProj(uint playerId, ulong shotId, ProjectileInfo projInfo) =>
-        Zone?.EnqueueAction(() => Zone?.ReceivedProjCreateRequest(shotId, projInfo,
-            _connectedUsers.TryGetValue(playerId, out var value) ? value.Guid : null));
+        Zone?.EnqueueAction(() =>
+        {
+            if (Zone is not { } zone || zone.ServerControlsDevice(projInfo.OwnerUnitId) || zone.ServerControlsDeviceShot(shotId)) return;
+            zone.ReceivedProjCreateRequest(shotId, projInfo,
+                _connectedUsers.TryGetValue(playerId, out var value) ? value.Guid : null);
+        });
 
     public void MoveProj(ulong shotId, ulong time, ZoneTransform transform) =>
-        Zone?.EnqueueAction(() => Zone?.ReceivedProjMoveRequest(shotId, time, transform));
+        Zone?.EnqueueAction(() =>
+        {
+            if (Zone is { } zone && !zone.ServerControlsDeviceShot(shotId))
+                zone.ReceivedProjMoveRequest(shotId, time, transform);
+        });
 
     public void DropProj(ulong shotId) =>
-        Zone?.EnqueueAction(() => Zone?.ReceivedProjDropRequest(shotId));
+        Zone?.EnqueueAction(() =>
+        {
+            if (Zone is { } zone && !zone.ServerControlsDeviceShot(shotId))
+                zone.ReceivedProjDropRequest(shotId);
+        });
 
     public void CreateChannel(ushort rpcId, uint playerId, ChannelData channelData, IServiceZone channelService) =>
         Zone?.EnqueueAction(() => Zone?.ReceivedCreateChannelRequest(rpcId, playerId, channelData, channelService));
@@ -947,7 +963,12 @@ public partial class GameInstance : IGameInstance
         Zone?.EnqueueAction(() => Zone?.ReceivedCastRequest(playerId, castData));
 
     public void Hit(ulong time, Dictionary<ulong, HitData> hits) =>
-        Zone?.EnqueueAction(() => Zone?.ReceivedHit(time, hits));
+        Zone?.EnqueueAction(() =>
+        {
+            if (Zone is not { } zone) return;
+            foreach (var id in hits.Keys.Where(zone.ServerControlsDeviceShot).ToArray()) hits.Remove(id);
+            if (hits.Count > 0) zone.ReceivedHit(time, hits);
+        });
 
     public void Fall(uint playerId, uint unitId, float height, bool force) =>
         Zone?.EnqueueAction(() => Zone?.ReceivedFall(playerId, unitId, height, force));
@@ -971,7 +992,11 @@ public partial class GameInstance : IGameInstance
         Zone?.EnqueueAction(() => Zone?.ReceivedDrillAttack(drillId, shotPos, shots));
 
     public void UpdateTesla(uint teslaId, uint? targetId, List<uint> teslasInRange) =>
-        Zone?.EnqueueAction(() => Zone?.ReceivedUpdateTesla(teslaId, targetId, teslasInRange));
+        Zone?.EnqueueAction(() =>
+        {
+            if (Zone is { } zone && !zone.ServerControlsDevice(teslaId))
+                zone.ReceivedUpdateTesla(teslaId, targetId, teslasInRange);
+        });
 
     public void PlayerCommand(uint playerId, Key command) =>
         Zone?.EnqueueAction(() => Zone?.ReceivedPlayerCommand(playerId, command));

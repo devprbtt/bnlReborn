@@ -186,7 +186,7 @@ public partial class GameZone : Updater
             OnDisarmed,
             ChangeId,
             GetPlayerFromPlayerId,
-            EnqueueAction) { OnActionScore = AwardAction };
+            EnqueueAction) { OnActionScore = AwardAction, OnPlayerHealing = RecordHealing };
 
         var spawns = new Dictionary<uint, SpawnPoint>();
 
@@ -383,7 +383,7 @@ public partial class GameZone : Updater
         zoneService.SendUpdateBarriers(GetBarriersForPhase(_zoneData.Phase.PhaseType));
         foreach (var unit in _units.Where(u => u.Value.PlayerId is null && !u.Value.IsDead))
         {
-            if (unit.Value.OwnerPlayerId == playerId)
+            if (unit.Value.OwnerPlayerId == playerId && !HasServerDeviceWeapons(unit.Value))
             {
                 var init = unit.Value.GetInitData();
                 init.Controlled = true;
@@ -1896,7 +1896,7 @@ public partial class GameZone : Updater
             .ToDictionary(p => p.PlayerId!.Value, p => new Dictionary<ScoreType, float>(p.Stats!));
         _unbufferedZone.SendUpdateZone(new ZoneUpdate
         {
-            ActionScoresJson = ActionScores.Snapshot(false, includeBreakdown: true, matchStats: _resultStatCounters)
+            ActionScoresJson = ActionScores.Snapshot(false, includeBreakdown: true, matchStats: _resultStatCounters, healingSources: _healingSources)
         });
         _actionScores!.Published();
         _unbufferedZone.SendEndMatch(winner);
@@ -2253,7 +2253,11 @@ public partial class GameZone : Updater
     private List<CompletedMatchPlayer> CompleteRatingParticipants(DateTimeOffset endedAt, TeamType winner)
     {
         var players = _matchParticipation.Complete(endedAt);
-        foreach(var player in players) player.ScoreBreakdown = ActionScores.Breakdown(player.PlayerId);
+        foreach (var player in players)
+        {
+            player.ScoreBreakdown = ActionScores.Breakdown(player.PlayerId);
+            player.HealingBreakdown = _healingSources.GetValueOrDefault(player.PlayerId);
+        }
         if(UsesPersonalMmr)
             foreach(var p in players) p.IsWinner = winner != TeamType.Neutral && p.Presences.LastOrDefault()?.Team == winner;
         return players;
@@ -2534,6 +2538,7 @@ public partial class GameZone : Updater
                                     Ammo = new Dictionary<Key, List<Ammo>> { { unit.CurrentGear.Key, [ammoUpdate] } }
                                 });
                             }
+                            unit.TicksPerChannel = ChannelFireRateTicks(unit, channel);
                             unit.NextChannelPulseTick = GetNextChannelPulseTick(tickNumber, unit.TicksPerChannel);
                         }
                         else if (unit.PlayerId.HasValue)

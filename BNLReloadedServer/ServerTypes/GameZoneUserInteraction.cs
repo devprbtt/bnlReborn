@@ -1,4 +1,4 @@
-﻿using System.Numerics;
+using System.Numerics;
 using System.Globalization;
 using BNLReloadedServer.BaseTypes;
 using BNLReloadedServer.Database;
@@ -151,6 +151,8 @@ public partial class GameZone
 
     public void ReceivedEventBroadcast(uint playerId, ZoneEvent zoneEvent)
     {
+        if (zoneEvent is ZoneEventTurretFire fire && ServerControlsDevice(fire.TurretId)) return;
+        if (zoneEvent is ZoneEventUnitCommonLand land && ServerControlsDevice(land.UnitId)) return;
         if (zoneEvent is ZoneEventForceFall forceFall &&
             _playerIdToUnitId.TryGetValue(playerId, out var forceFallUnitId) &&
             forceFall.UnitId == forceFallUnitId)
@@ -519,7 +521,7 @@ public partial class GameZone
             if (player.CurrentChannelData != null) ReceivedEndChannelRequest(playerId);
             MarkClassPerkCombat(player);
             player.CurrentChannelData = channelData;
-            player.TicksPerChannel = GetChannelIntervalTicks(channel.Interval, SecondsPerTick);
+            player.TicksPerChannel = ChannelFireRateTicks(player, channel);
             player.NextChannelPulseTick = GetNextChannelPulseTick(_tickNumber, player.TicksPerChannel);
             if (player.IsRecall)
             {
@@ -648,7 +650,8 @@ public partial class GameZone
 
         if (player.CurrentGear?.Tools[toolIndex].Tool is ToolCharge)
         {
-            chargeService.SendToolEndChargeSuccess(rpcId, true, player.LengthOfCharge);
+            player.LastCompletedChargeLength = player.LengthOfCharge;
+            chargeService.SendToolEndChargeSuccess(rpcId, true, player.LastCompletedChargeLength);
             _unbufferedZone.SendDoToolEndCharge(playerUnitId, toolIndex);
         }
         else
@@ -1031,9 +1034,14 @@ public partial class GameZone
             if (castData.Shots is not { Count: > 0 } burst || !VanderBallLightning.TryCost(tool!, burst, out int cost)) return;
             burstCost = cost;
         }
-        _serviceZone.SendCast(playerUnitId, castData);
-        if (castData.Shots is not { Count: > 0 } shots) return;
+        if (castData.Shots is not { Count: > 0 } shots)
+        {
+            _serviceZone.SendCast(playerUnitId, castData);
+            return;
+        }
         if (burstCost == null && (!tool?.IsEnoughAmmoToUse() ?? false)) return;
+        if (tool?.Tool is { } weapon && !AcceptRateModifiedCast(player, castData.ToolIndex, weapon)) return;
+        _serviceZone.SendCast(playerUnitId, castData);
         if (tool != null && tool.Tool is not ToolBuild) MarkClassPerkCombat(player);
 
         var pelletCount = tool?.Tool switch
@@ -1306,6 +1314,7 @@ public partial class GameZone
 
     public void ReceivedFall(uint playerId, uint unitId, float height, bool force)
     {
+        if (ServerControlsDevice(unitId)) return;
         if (!_units.TryGetValue(unitId, out var unit) || unit.IsTestDummy || unit.AdminFunnyMode || unit.AdminFunnyHeld)
         {
             return;
@@ -1391,6 +1400,7 @@ public partial class GameZone
 
     public void ReceivedTurretTarget(uint playerId, uint turretId, uint targetId)
     {
+        if (ServerControlsDevice(turretId)) return;
         if (!_units.TryGetValue(turretId, out var turret) || turret.TurretUnitData is null ||
             !_playerIdToUnitId.TryGetValue(playerId, out var playerUnitId) ||
             !_playerUnits.TryGetValue(playerUnitId, out var player) ||
@@ -1410,6 +1420,7 @@ public partial class GameZone
 
     public void ReceivedTurretAttack(uint playerId, uint turretId, Vector3 shotPos, List<ShotData> shots)
     {
+        if (ServerControlsDevice(turretId)) return;
         if (!_units.TryGetValue(turretId, out var turret) || turret.TurretUnitData is not { } turretData ||
             !_playerIdToUnitId.TryGetValue(playerId, out var playerUnitId) ||
             !_playerUnits.TryGetValue(playerUnitId, out var player))
@@ -1454,8 +1465,9 @@ public partial class GameZone
         });
     }
 
-    public void ReceivedMortarAttack(uint mortarId, Vector3 shotPos, List<ShotData> shots)
+    public void ReceivedMortarAttack(uint mortarId, Vector3 shotPos, List<ShotData> shots, bool serverDriven = false)
     {
+        if (!serverDriven && ServerControlsDevice(mortarId)) return;
         if (!_units.TryGetValue(mortarId, out var mortar) || mortar.MortarUnitData is null)
         {
             return;
@@ -1474,8 +1486,9 @@ public partial class GameZone
         });
     }
 
-    public void ReceivedDrillAttack(uint drillId, Vector3 shotPos, List<ShotData> shots)
+    public void ReceivedDrillAttack(uint drillId, Vector3 shotPos, List<ShotData> shots, bool serverDriven = false)
     {
+        if (!serverDriven && ServerControlsDevice(drillId)) return;
         if (!_units.TryGetValue(drillId, out var drill) || drill.DrillUnitData is null)
         {
             return;

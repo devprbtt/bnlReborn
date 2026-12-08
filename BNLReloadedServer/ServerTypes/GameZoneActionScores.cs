@@ -164,10 +164,24 @@ public partial class GameZone
             AwardAction(killer, "Device destroyed", Math.Max(1, target.UnitCard?.BaseCost ?? 0), position, target.Id);
     }
     private Dictionary<uint, Dictionary<ScoreType, float>>? _resultStatCounters;
+    private readonly Dictionary<uint, Dictionary<string, float>> _healingSources = [];
+
+    private void RecordHealing(uint player, Key? source, string? label, float amount)
+    {
+        if (!float.IsFinite(amount) || amount <= 0 || _matchResultsFinalized != 0) return;
+        var id = Unit.ScoreSourceId(source);
+        label ??= id.StartsWith("ability_eliza_miracle_cure", StringComparison.Ordinal) ? "Miracle Cure" :
+            source?.GetCard<CardGear>()?.Name?.Text ?? source?.GetCard<CardUnit>()?.Name?.Text;
+        if (string.IsNullOrWhiteSpace(label))
+            label = id.Length == 0 ? "Other healing" : id.Replace('_', ' ');
+        if (!_healingSources.TryGetValue(player, out var healing))
+            _healingSources[player] = healing = new Dictionary<string, float>(StringComparer.Ordinal);
+        healing[label] = healing.GetValueOrDefault(label) + amount;
+    }
     private string ScoreSnapshot()
     {
         foreach (var id in _zoneData.PlayerStats.Keys) ActionScores.Ensure(id);
-        return ActionScores.Snapshot(true, matchStats: _resultStatCounters);
+        return ActionScores.Snapshot(true, matchStats: _resultStatCounters, healingSources: _resultStatCounters == null ? null : _healingSources);
     }
     private void PublishActionScores()
     {

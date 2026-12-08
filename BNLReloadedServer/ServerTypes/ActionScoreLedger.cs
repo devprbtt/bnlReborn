@@ -83,10 +83,16 @@ public sealed class ActionScoreLedger(ActionScoreRules rules)
         Dirty = true;
     }
     public string Snapshot(bool baseline, bool includeBreakdown = false,
-        IReadOnlyDictionary<uint, Dictionary<ScoreType, float>>? matchStats = null) => JsonSerializer.Serialize(new {
+        IReadOnlyDictionary<uint, Dictionary<ScoreType, float>>? matchStats = null,
+        IReadOnlyDictionary<uint, Dictionary<string, float>>? healingSources = null) => JsonSerializer.Serialize(new {
         match = MatchId, baseline, sequence,
         players = totals.Select(p => new { player = p.Key, total = p.Value, reasons = baseline || includeBreakdown ? Breakdown(p.Key).Select(r => new { reason = r.Key, points = r.Value }).ToArray() : null }).ToArray(),
         awards = baseline ? Array.Empty<Award>() : events.ToArray(),
+        healing = healingSources?.Select(p => new
+        {
+            player = p.Key,
+            counters = p.Value.Select(s => new { key = s.Key, value = s.Value }).ToArray()
+        }),
         stats = matchStats?.Select(p => new
         {
             player = p.Key,

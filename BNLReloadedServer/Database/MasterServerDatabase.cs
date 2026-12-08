@@ -454,6 +454,8 @@ public class MasterServerDatabase : IMasterServerDatabase
             await _playerDb.ExecuteAsync("ALTER TABLE MatchPlayers ADD COLUMN accolades BLOB");
         if (!playerColumns.Any(column => column.Name.Equals("score_breakdown", StringComparison.OrdinalIgnoreCase)))
             await _playerDb.ExecuteAsync("ALTER TABLE MatchPlayers ADD COLUMN score_breakdown TEXT");
+        if (!playerColumns.Any(column => column.Name.Equals("healing_breakdown", StringComparison.OrdinalIgnoreCase)))
+            await _playerDb.ExecuteAsync("ALTER TABLE MatchPlayers ADD COLUMN healing_breakdown TEXT");
         var presenceColumns = await _playerDb.QueryAsync<SchemaColumn>("PRAGMA table_info(MatchPresences)");
         if (!presenceColumns.Any(column => column.Name.Equals("team_slot", StringComparison.OrdinalIgnoreCase)))
             await _playerDb.ExecuteAsync("ALTER TABLE MatchPresences ADD COLUMN team_slot INTEGER NOT NULL DEFAULT 0");
@@ -569,6 +571,7 @@ public class MasterServerDatabase : IMasterServerDatabase
                         TotalScore = player.TotalScore,
                         Stats = statStream.ToArray(),
                         ScoreBreakdown = player.ScoreBreakdown == null ? null : System.Text.Json.JsonSerializer.Serialize(player.ScoreBreakdown),
+                        HealingBreakdown = player.HealingBreakdown == null ? null : System.Text.Json.JsonSerializer.Serialize(player.HealingBreakdown),
                         RawStats = rawStatStream.ToArray(),
                         Accolades = ArchivedAccolades.Write(player.Accolades, player.BestStreak)
                     });

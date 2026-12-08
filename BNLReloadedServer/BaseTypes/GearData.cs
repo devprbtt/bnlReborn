@@ -10,6 +10,9 @@ public class GearData
     public List<ToolLogic> Tools = [];
     public Unit Unit;
     public float LastShotEndTime;
+    internal long RateModifiedCastReadyAt;
+    internal byte? RateModifiedBurstTool;
+    internal int RateModifiedBurstShots;
 
     public GearData(Unit unit, Key key, int index)
     {

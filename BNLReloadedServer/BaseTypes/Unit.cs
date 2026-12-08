@@ -143,6 +143,8 @@ public partial class Unit
         UnitCard.Labels?.Contains(UnitLabel.SupplyBlockbuster) == true && _expirationTime.HasValue
         ? (ulong)_expirationTime.Value.ToUnixTimeMilliseconds() : null;
 
+    internal float LastCompletedChargeLength;
+
     public float LengthOfCharge =>
         StartChargeTime is null ? 0.0f : (float)(DateTimeOffset.Now - StartChargeTime.Value).TotalSeconds;
 

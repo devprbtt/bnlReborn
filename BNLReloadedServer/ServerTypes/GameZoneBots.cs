@@ -348,7 +348,11 @@ public partial class GameZone : IBotZone
     private void TickBots()
     {
         TickFillBots();
-        if (!HasEnded && !_zoneData.MatchEnded) { TickBotDeviceFalls(); TickBotDeviceWeapons(); }   // also after the bots that built them left
+        if (!HasEnded && !_zoneData.MatchEnded)
+        {
+            TickBotDeviceFalls();
+            TickBotDeviceWeapons();
+        }
         if (_bots.Count == 0) { _lastBotTick = 0; return; }
         var now = Stopwatch.GetTimestamp();
         var dt = _lastBotTick == 0 ? TickRate / 1000f : (float)Stopwatch.GetElapsedTime(_lastBotTick, now).TotalSeconds;

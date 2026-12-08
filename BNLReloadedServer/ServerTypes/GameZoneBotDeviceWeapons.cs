@@ -6,13 +6,7 @@ using BNLReloadedServer.ProtocolHelpers;
 
 namespace BNLReloadedServer.ServerTypes;
 
-// Weapons of devices owned by server bots. A built device is handed to its owner's client (the create with
-// Controlled), and that client aims and fires it: TurretLogic picks the nearest visible enemy hero, sends the
-// target, then fires on the card's spin-up / pre-attack / attack cycle (TurretAttack plus its hits or projectile);
-// TeslaLogic reports the nearest target and the team's coils in range (UpdateTesla), and the zone zaps; MortarLogic
-// answers the zone's FireMortar with a ballistic shell (MortarAttack plus the projectile). A bot has no client, so
-// its turrets, tikis, coils and mortars stood idle. This runs the same logic on the server for units owned by a bot
-// player id, and flies the projectiles to their hits.
+// Server-controlled targeting, cadence and projectile flight for player-owned combat devices.
 public partial class GameZone
 {
     private sealed class BotTurret
@@ -46,13 +40,22 @@ public partial class GameZone
     private readonly Dictionary<uint, BotTurret> _botTurrets = new();
     private readonly Dictionary<uint, BotTesla> _botTeslas = new();
     private readonly List<DeviceShot> _deviceShots = [];
+    private readonly Dictionary<uint, (float Start, float NextHit)> _drillTiming = [];
     private readonly List<PendingMortar> _pendingMortars = [];
     private float _deviceClock;
     private long _lastDeviceTick;
 
     internal int BotDeviceShots, BotDeviceHits, BotTeslaReports, BotMortarShells;
 
-    private bool BotOwned(Unit u) => u.OwnerPlayerId is { } owner && IsBotPlayer(owner) && u.PlayerId == null && !u.IsDead;
+    private static bool HasServerDeviceWeapons(Unit unit) =>
+        unit.OwnerPlayerId.HasValue && unit.PlayerId == null &&
+        (unit.TurretUnitData != null || unit.TeslaUnitData != null || unit.MortarUnitData != null || unit.DrillUnitData != null);
+
+    internal bool ServerControlsDevice(uint id) => _units.TryGetValue(id, out var unit) && HasServerDeviceWeapons(unit);
+
+    internal bool ServerControlsDeviceShot(ulong id) =>
+        _shotInfo.TryGetValue(id, out var shot) && HasServerDeviceWeapons(shot.Caster) ||
+        _deviceShots.Any(shot => shot.ShotId == id);
 
     private void TickBotDeviceWeapons()
     {
@@ -65,21 +68,30 @@ public partial class GameZone
     internal void StepBotDeviceWeapons(float dt)
     {
         _deviceClock += dt;
-        if (_zoneData.Phase.PhaseType is ZonePhaseType.Build or ZonePhaseType.Build2 || HasEnded || _zoneData.MatchEnded)
+        if (HasEnded || _zoneData.MatchEnded)
         {
-            _deviceShots.Clear(); _pendingMortars.Clear();
+            foreach (var shot in _deviceShots) ReceivedProjDropRequest(shot.ShotId);
+            _deviceShots.Clear();
+            _pendingMortars.Clear();
             return;
         }
         var grids = new Dictionary<TeamType, BotGrid>();
         BotGrid Grid(TeamType team) => grids.TryGetValue(team, out var g) ? g
             : grids[team] = new BotGrid(MapBinary, team).WithCubes(_units.Values.Where(u => !u.IsDead && u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective));
-        foreach (var unit in _units.Values.Where(BotOwned).ToList())
+        var buildPhase = _zoneData.Phase.PhaseType is ZonePhaseType.Build or ZonePhaseType.Build2;
+        foreach (var unit in _units.Values.Where(u => !u.IsDead && HasServerDeviceWeapons(u)).ToList())
         {
-            if (unit.TurretUnitData is { RequiresTarget: true } turret) TickBotTurret(unit, turret, Grid(unit.Team), dt);
+            // Bot defenses already stay idle during build. Player devices can still
+            // react to targets allowed in that phase, including practice dummies.
+            if (buildPhase && unit.OwnerPlayerId is { } owner && IsBotPlayer(owner)) continue;
+            if (unit.TurretUnitData is { } turret) TickBotTurret(unit, turret, Grid(unit.Team), dt);
             else if (unit.TeslaUnitData is { } tesla) TickBotTesla(unit, tesla, Grid(unit.Team));
+            else if (unit.DrillUnitData is { } drill) TickDeviceDrill(unit, drill, Grid(unit.Team), dt);
         }
         foreach (var id in _botTurrets.Keys.Where(id => !_units.TryGetValue(id, out var u) || u.IsDead).ToList()) _botTurrets.Remove(id);
         foreach (var id in _botTeslas.Keys.Where(id => !_units.TryGetValue(id, out var u) || u.IsDead).ToList()) _botTeslas.Remove(id);
+        foreach (var id in _drillTiming.Keys.Where(id => !_units.TryGetValue(id, out var unit) || unit.IsDead).ToList())
+            _drillTiming.Remove(id);
         for (var i = _pendingMortars.Count - 1; i >= 0; i--)
         {
             if (_deviceClock < _pendingMortars[i].At) continue;
@@ -138,7 +150,7 @@ public partial class GameZone
             var disabled = turret.IsBuff(BuffType.Disabled);
             if (disabled || target is not null && (target.IsDead || !target.IsActive || !AreOpponents(target, turret) || !TurretSees(turret, data, target, grid, out _)))
                 target = null;
-            if (target == null && !disabled)
+            if (data.RequiresTarget && target == null && !disabled)
                 target = TurretCandidates(turret).OrderBy(u => Vector3.DistanceSquared(u.Transform.Position, turret.Transform.Position))
                     .FirstOrDefault(u => TurretSees(turret, data, u, grid, out _));
             if (target?.Id != state.Target)
@@ -148,8 +160,10 @@ public partial class GameZone
                 state.SpinLeft = data.SpinupTime; state.CycleStart = -1f;
             }
         }
-        if (target == null) return;
-        if (state.SpinLeft > 0f) { state.SpinLeft -= dt; return; }
+        if (!turret.IsActive || turret.IsBuff(BuffType.Disabled) ||
+            data.RequiresTarget && (target is not { IsDead: false, IsActive: true } || !AreOpponents(target, turret)))
+            return;
+        if (data.RequiresTarget && state.SpinLeft > 0f) { state.SpinLeft -= dt; return; }
         // DoAttackTargetProcess: the fire event at the start of each cycle, the shot after the pre-attack time, the
         // next cycle after the attack time.
         if (state.CycleStart < 0f || _deviceClock >= state.CycleStart + data.PreAttackTime + MathF.Max(data.AttackTime, 0.05f))
@@ -159,7 +173,11 @@ public partial class GameZone
         }
         if (state.Fired || _deviceClock < state.CycleStart + data.PreAttackTime) return;
         state.Fired = true;
-        if (!TurretSees(turret, data, target, grid, out var aim)) aim = target.Transform.Position + Vector3.UnitY;
+        Vector3 aim;
+        if (target == null)
+            aim = Muzzle(turret) + Vector3.Transform(Vector3.UnitZ, ZoneTransformHelper.ToQuaternion(turret.Transform.Rotation));
+        else if (!TurretSees(turret, data, target, grid, out aim))
+            return;
         FireBotTurret(turret, data, aim, grid);
     }
 
@@ -249,6 +267,11 @@ public partial class GameZone
         for (var i = _deviceShots.Count - 1; i >= 0; i--)
         {
             var s = _deviceShots[i];
+            if (!_keepShotAlive.Contains(s.ShotId))
+            {
+                _deviceShots.RemoveAt(i);
+                continue;
+            }
             if (!_units.TryGetValue(s.DeviceId, out var device))
             {
                 ReceivedProjDropRequest(s.ShotId); _deviceShots.RemoveAt(i); continue;
@@ -294,12 +317,52 @@ public partial class GameZone
         });
     }
 
+    private void TickDeviceDrill(Unit drill, UnitDataDrill data, BotGrid grid, float dt)
+    {
+        if (!drill.IsActive || drill.IsBuff(BuffType.Disabled)) return;
+        if (!_drillTiming.TryGetValue(drill.Id, out var timing))
+        {
+            var start = _deviceClock + Math.Max(0f, data.StartDelay);
+            _drillTiming.Add(drill.Id, timing = (start, start));
+        }
+        if (_deviceClock < timing.Start) return;
+
+        var transform = drill.Transform;
+        var direction = Vector3.Transform(-Vector3.UnitY, ZoneTransformHelper.ToQuaternion(transform.Rotation));
+        var (point, target) = FirstHit(drill.Team, drill, transform.Position, transform.Position + direction, .05f, grid);
+        if (point is { } hit)
+        {
+            if (_deviceClock < timing.NextHit) return;
+            _drillTiming[drill.Id] = (timing.Start, _deviceClock + Math.Max(data.HitInterval, .02f));
+            var time = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var shotId = BotShotIds.Next();
+            ReceivedDrillAttack(drill.Id, transform.Position, [new ShotData { ShotId = shotId, TargetPos = hit }], serverDriven: true);
+            ReceivedHit(time, new Dictionary<ulong, HitData>
+            {
+                [shotId] = new HitData
+                {
+                    InsidePoint = hit + direction * .05f, OutsideShift = BlockShift.None,
+                    Normal = ZoneTransformHelper.ToVector3s(-direction), TargetId = target?.Id
+                }
+            });
+        }
+        else if (data.MoveSpeed > 0)
+        {
+            ReceivedMoveRequest(drill.Id, (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new ZoneTransform
+            {
+                Position = transform.Position + direction * data.MoveSpeed * dt,
+                Rotation = transform.Rotation,
+                LocalVelocity = transform.LocalVelocity
+            });
+        }
+    }
+
     // Mortars --------------------------------------------------------------------------------------------------
 
-    // From the FireMortars effect, as the zone sends FireMortar: a bot's mortar answers after MortarLogic's delay.
+    // Use the same half-second windup as the original mortar client.
     private void QueueBotMortar(Unit mortar, Vector3 target)
     {
-        if (BotOwned(mortar)) _pendingMortars.Add(new PendingMortar(mortar.Id, target, _deviceClock + MortarFireDelay));
+        if (HasServerDeviceWeapons(mortar) && !mortar.IsDead) _pendingMortars.Add(new PendingMortar(mortar.Id, target, _deviceClock + MortarFireDelay));
     }
 
     private void FireBotMortar(Unit mortar, Vector3 target)
@@ -307,10 +370,10 @@ public partial class GameZone
         if (mortar.MortarUnitData is not { } data) return;
         var muzzle = mortar.Transform.Position + Vector3.UnitY * MathF.Max(0.5f, (mortar.UnitCard?.Size?.y ?? 1) - 0.5f);
         var velocity = BallisticStartVelocity(muzzle, target, data.Angle);
-        if (!float.IsFinite(velocity.X) || velocity.LengthSquared() < 1e-4f) return;
+        if (!float.IsFinite(velocity.LengthSquared()) || velocity.LengthSquared() < 1e-4f) return;
         var shotId = BotShotIds.Next();
         BotMortarShells++;
-        ReceivedMortarAttack(mortar.Id, muzzle, [new ShotData { ShotId = shotId, TargetPos = muzzle + velocity }]);
+        ReceivedMortarAttack(mortar.Id, muzzle, [new ShotData { ShotId = shotId, TargetPos = muzzle + velocity }], serverDriven: true);
         LaunchDeviceShot(mortar, data.ProjectileKey, shotId, muzzle, velocity);
     }
 
@@ -347,7 +410,7 @@ public partial class GameZone
         state.NextScan = _deviceClock + DeviceScanEvery;
         var pos = coil.Transform.Position;
         bool Ready(Unit u) => !u.IsDead && u.IsActive && !u.IsBuff(BuffType.Disabled);
-        var coils = _units.Values.Where(u => u.Id != coil.Id && u.TeslaUnitData != null && Ready(u) && u.Team == coil.Team &&
+        var coils = _units.Values.Where(u => u.Id != coil.Id && u.TeslaUnitData != null && Ready(u) && RelationshipApplies(u, coil, coil.Team, RelativeTeamType.Friendly) &&
                                              Vector3.Distance(pos, u.Transform.Position) <= data.PropagationRange && TeslaSees(coil, u, grid))
             .Select(u => u.Id).OrderBy(id => id).ToList();
         Unit? target = null;

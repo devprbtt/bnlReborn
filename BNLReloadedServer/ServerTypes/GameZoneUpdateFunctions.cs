@@ -48,7 +48,12 @@ public partial class GameZone
         }
 
         if (_sessionsSender.SenderCount == 0 && unit.PlayerId == null) return;
-        if (unitInit.Controlled || unit.IsTestDummy)
+        if (HasServerDeviceWeapons(unit))
+        {
+            unitInit.Controlled = false;
+            _unbufferedZone.SendUnitCreate(unit.Id, unitInit);
+        }
+        else if (unitInit.Controlled || unit.IsTestDummy)
         {
             _serviceZone.SendUnitCreate(unit.Id, unitInit);
         }
@@ -961,7 +966,7 @@ public partial class GameZone
                         EnqueueAction(() =>
                         {
                             _serviceZone.SendFireMortar(mortar.Id, newShotPos);
-                            QueueBotMortar(mortar, newShotPos);   // a bot's mortar has no client to answer
+                            QueueBotMortar(mortar, newShotPos);
                             if (instEffectFireMortars.MortarFireEffect is null) return;
 
                             var mortarImpact = mortar.CreateImpactData();

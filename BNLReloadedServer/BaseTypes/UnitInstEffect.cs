@@ -67,9 +67,11 @@ public partial class Unit
     public static bool IsHealAttribution(EffectSource? source, Unit? healerPlayer, Unit healed) =>
         HealCredit(source, healerPlayer, healed) is not null;
 
-    public void SendHealAttribution(Unit credit, float amount, Key? sourceKey, float? scoreAmount = null)
+    public void SendHealAttribution(Unit credit, float amount, Key? sourceKey, float? scoreAmount = null, string? healingReason = null)
     {
         if (amount <= 0) return;
+        if (PlayerId != null && credit.PlayerId is { } creditId)
+            _updater.OnPlayerHealing?.Invoke(creditId, sourceKey ?? credit.Key, healingReason, amount);
         if (credit.PlayerId != null && PlayerId != null && credit.PlayerId != PlayerId &&
             credit.Team == Team && Team != TeamType.Neutral)
             credit.ReportActionScore(ScoreSourceId(sourceKey).StartsWith("ability_eliza_miracle_cure", StringComparison.Ordinal) ? "Miracle cure" : "Healing", scoreAmount ?? amount, GetMidpoint(), Id);
@@ -88,13 +90,17 @@ public partial class Unit
         if (total <= 0) return;
         foreach (var (source, weight) in shares)
         {
-            if (source is null) continue;
-            var healer = source.Impact?.CasterPlayerId is { } playerId ? _updater.GetPlayerFromPlayerId(playerId) : null;
-            if (HealCredit(source, healer, this) is { } credit)
+            var share = healAmount * weight / total;
+            var healer = source?.Impact?.CasterPlayerId is { } playerId ? _updater.GetPlayerFromPlayerId(playerId) : null;
+            var credit = HealCredit(source, healer, this);
+            Healed(share, source, credit, enemyDamageCredit * weight / total);
+            if (source != null && credit != null)
             {
-                CreditEffectiveAllyHealing(healAmount * weight / total, credit, enemyDamageCredit * weight / total);
-                SendHealAttribution(credit, healAmount * weight / total, source.Impact?.SourceKey, enemyDamageCredit * weight / total);
-                ApplyBrainsRecovery(healAmount * weight / total, source, healer ?? credit);
+                var sourceKey = source.Impact?.SourceKey;
+                if (sourceKey == null || sourceKey == CatalogueHelper.DefaultSource)
+                    sourceKey = (source as UnitSource)?.Unit.Key;
+                SendHealAttribution(credit, share, sourceKey, enemyDamageCredit * weight / total);
+                ApplyBrainsRecovery(share, source, healer ?? credit);
             }
         }
     }
@@ -166,6 +172,13 @@ public partial class Unit
 
                     if (healAmount > 0)
                     {
+                        if (PlayerId is not null)
+                        {
+                            AttributeRegen(buffKey, healAmount, repairCredit);
+                            hasUpdate = hasUpdate || unitUpdate.Health != null;
+                            break;
+                        }
+
                         var healSource = ActiveEffects.Find(e =>
                         {
                             var eCard = e.Card;
@@ -186,10 +199,6 @@ public partial class Unit
                             }
                         }
 
-                        if (PlayerId is not null)
-                        {
-                            AttributeRegen(buffKey, healAmount, repairCredit);
-                        }
                     }
                     hasUpdate = hasUpdate || unitUpdate.Health != null;
                     break;
@@ -389,6 +398,8 @@ public partial class Unit
             {
                 var restored = AddHealth(digHpBuff, update, out _, maxHeal: MaxMiningInstantHeal);
                 UpdateStat(ScoreType.MiningHealthRestored, restored);
+                if (restored > 0 && PlayerId is { } miner)
+                    _updater.OnPlayerHealing?.Invoke(miner, null, "Health restored by mining", restored);
             }
 
             var digAmmoBuff = buffedAmount * GetBuff(BuffType.MiningAmmoRefill);

@@ -595,6 +595,7 @@ public sealed class ControlPanelServer : IDisposable
                 total_score = player.TotalScore,
                 stats = ReadStats(player.Stats).ToDictionary(pair => pair.Key.ToString(), pair => pair.Value),
                 score_breakdown = player.ScoreBreakdown == null ? null : System.Text.Json.JsonSerializer.Deserialize<Dictionary<string,int>>(player.ScoreBreakdown),
+                healing_breakdown = player.HealingBreakdown == null ? null : System.Text.Json.JsonSerializer.Deserialize<Dictionary<string,float>>(player.HealingBreakdown),
                 raw_stats = ReadRawStats(player.RawStats).ToDictionary(pair => pair.Key.ToString(), pair => pair.Value),
                 device_stats = detail.PlayerDevices.Where(row => row.PlayerId == player.PlayerId).Select(row => new
                 {

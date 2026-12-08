@@ -26,7 +26,7 @@ public partial class GameZone
     // From OnDetached, before AttachedTo is cleared.
     private void StartBotDeviceFall(Unit unit, Vector3s? attachedTo)
     {
-        if (unit.OwnerPlayerId is not { } owner || !IsBotPlayer(owner) || unit.PlayerId != null) return;
+        if (unit.PlayerId != null || unit.OwnerPlayerId is not { } owner || !IsBotPlayer(owner) && !HasServerDeviceWeapons(unit)) return;
         if (unit.UnitCard?.Movement is not UnitMovementFalling falling) return;
         var pos = unit.Transform.Position;
         // Built units stand at their cell's centre; a floor-attached one rests on top of the block below it.

@@ -8,6 +8,20 @@ using BNLReloadedServer.ProtocolHelpers;
 int checks = 0;
 void Check(bool pass, string name) { if (!pass) throw new Exception("FAIL " + name); checks++; Console.WriteLine("PASS " + name); }
 
+var fireRate = "{\"type\":\"buff\",\"buffs\":{\"weapon_fire_rate\":0.25}}".Deserialize<ConstEffect>() as ConstEffectBuff;
+Check(fireRate?.Buffs?.GetValueOrDefault(BuffType.WeaponFireRate) == .25f, "fire-rate effect can be authored in the catalogue");
+var zoneType = typeof(BNLReloadedServer.ServerTypes.GameZone);
+var rateMethod = zoneType.GetMethod("WeaponRate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+float Rate(float value) => (float)rateMethod.Invoke(null, [value])!;
+Check(Rate(.25f) == 1.25f && Rate(-.2f) == .8f, "positive and negative buffs scale attacks per second");
+Check(Rate(float.NaN) == 1f && Rate(-1f) == .1f, "non-finite and near-zero multipliers are safe");
+var intervalMethod = zoneType.GetMethod("WeaponCastInterval", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+float Cadence(Tool tool, float seconds = 0) => (float)intervalMethod.Invoke(null, [tool, seconds])!;
+Check(Cadence(new ToolShot { Timing = new ToolTiming { PreAttackTime = .2f, AttackTime = .3f } }) == .5f,
+    "shot cadence includes wind-up and recovery");
+Check(Cadence(new ToolCharge { MaxChargeTime = 1f, MinOptions = new() { AttackTime = .5f }, MaxOptions = new() { AttackTime = .75f } }, 1f) == .75f,
+    "charged shots use the recovery of the selected charge tier");
+
 const string Caulk = """
 { "type": "channel", "ammo": { "rate": 1, "ammo_index": 0 }, "auto_switch": true, "range": 6,
   "interval_effects": [], "interval": 0.3, "constant_effects": [], "block_ammo_rate": 0.5 }

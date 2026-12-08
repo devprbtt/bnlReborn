@@ -32,7 +32,11 @@ public partial class Unit
 
         // AddHealth applies the normal cap/healing modifiers without invoking another heal effect.
         var gained = healer.AddHealth(restored * ClassPerkCatalogue.Balance(ClassPerkCatalogue.BrainsId).HealingReturnPercent / 100f);
-        if (gained > 0) healer.SendHealAttribution(healer, gained, healer.Key);
+        if (gained > 0)
+        {
+            healer.Healed(gained, healer.GetSelfSource(), healer);
+            healer.SendHealAttribution(healer, gained, healer.Key, healingReason: "Shared Recovery");
+        }
     }
 
     // Brains II: Supply Line. Called whenever this hero's healing lands on the ally, including at full health,

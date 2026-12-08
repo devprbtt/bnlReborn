@@ -17,7 +17,7 @@ const BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic | Bindin
 int checks = 0;
 void Check(bool pass, string name) { if (!pass) throw new Exception("FAIL " + name); checks++; Console.WriteLine("PASS " + name); }
 
-var gear = new CardGear { Id = "fixture_ha_gear" };
+var gear = new CardGear { Id = "fixture_ha_gear", Name = new LocalizedString { Text = "Healing gun", Data = [] } };
 var hero = new CardUnit
 {
     Id = "fixture_ha_hero", Data = new UnitDataPlayer(), Size = new Vector3s(1, 2, 1), PivotType = UnitPivotType.CenterBottom,
@@ -25,9 +25,25 @@ var hero = new CardUnit
 };
 var orb = new CardUnit
 {
-    Id = "fixture_ha_orb", Size = new Vector3s(1, 1, 1), PivotType = UnitPivotType.Center, Lifetime = 60,
+    Id = "fixture_ha_orb", Name = new LocalizedString { Text = "Healing orb", Data = [] }, Size = new Vector3s(1, 1, 1), PivotType = UnitPivotType.Center, Lifetime = 60,
     Health = new UnitHealth { Health = new Health { MaxHealth = 50, HealthType = HealthType.World } },
     Data = new UnitDataProjectile { MaxSpeed = 0, Acceleration = 0, TriggerRadius = 0.1f, CollideWith = RelativeTeamType.Friendly }
+};
+var turretCard = new CardUnit
+{
+    Id = "fixture_ha_turret", Size = new Vector3s(1, 1, 1), Lifetime = 60,
+    Data = new UnitDataTurret
+    {
+        AttackRange = 8f, AzimuthAngle = 90f, ZenithAngle = 90f, PreAttackTime = .1f, AttackTime = .3f,
+        HitEffect = new InstEffectDamage { Damage = new Damage { PlayerDamage = 10f } }
+    },
+    Health = new UnitHealth { Health = new Health { MaxHealth = 50, HealthType = HealthType.World } }
+};
+var drillCard = new CardUnit
+{
+    Id = "fixture_ha_drill", Lifetime = 60,
+    Data = new UnitDataDrill { StartDelay = .1f, MoveSpeed = 6f, HitInterval = .5f, HitsLimit = 3 },
+    Health = new UnitHealth { Health = new Health { MaxHealth = 50, HealthType = HealthType.World } }
 };
 var sprayImpact = new CardImpact { Id = "fixture_ha_spray" };
 CardEffect Regen(string id, float rate) => new()
@@ -39,7 +55,7 @@ var stationRegen = Regen("fixture_ha_station_regen", 10f);
 var staffRegen = Regen("fixture_ha_staff_regen", 5f);
 var mode = new CardGameMode { Id = "game_mode_friendly" };
 ((ServerCatalogue)Databases.Catalogue).Replicate([
-    gear, hero, orb, sprayImpact, stationRegen, staffRegen, mode, new CardGameMode { Id = "game_mode_custom" },
+    gear, hero, orb, turretCard, drillCard, sprayImpact, stationRegen, staffRegen, mode, new CardGameMode { Id = "game_mode_custom" },
     new CardMatch { Id = "fixture_ha_match", Data = new MatchDataShieldCapture() },
     new CardBlock { Id = "fixture_air", BlockId = 0, Passable = BlockPassableType.Any, Transparent = true, LightTransparent = true, SkylightTransparent = true },
     new CardGlobalLogic { Id = "global_logic" }
@@ -92,6 +108,8 @@ var direct = Heal(new UnitSource(healer), teammate, 10);
 Check(direct.Count == 1 && IsAttribution(direct[0], healer), "a hero's own heal on a hurt teammate sends one card-less attribution impact");
 Check(Near(direct[0].ShotPos.X, 10f), "the attribution carries the amount healed (10)");
 Check(direct[0].SourceKey == gear.Key, "the attribution carries the heal's source gear");
+var sources = (Dictionary<uint, Dictionary<string, float>>)typeof(GameZone).GetField("_healingSources", Any)!.GetValue(zone)!;
+Check(Near(sources[1]["Healing gun"], 10f), "the match breakdown records named healing as HP");
 
 Check(Heal(new UnitSource(healer), teammate, 10, startHealth: 100f).Count == 0, "no attribution when the teammate is at full health");
 // Healing yourself (Miracle Cure's self heal, lifesteal perks) names you, so your own portrait shows.
@@ -149,6 +167,16 @@ var fromStaff = regenImpacts.Where(i => IsAttribution(i, thirdHealer)).Sum(i => 
 Check(gained > 0 && regenImpacts.Count == 2, $"one regen tick healed {gained:0.##} and sent one attribution per healer");
 Check(Near(fromStation + fromStaff, gained), "the regen attributions add up to the health gained");
 Check(Near(fromStation, 2f * fromStaff), "the split follows each healer's regen rate (10 vs 5)");
+Check(Near(sources[1]["Healing orb"], fromStation) && Near(sources[3]["Healing orb"], fromStaff),
+    "the match breakdown gives each owner exactly their share of regeneration");
+using (var wire = new MemoryStream())
+{
+    var record = new CompletedMatchRecord { MatchId = "healing", Players = [new CompletedMatchPlayer { PlayerId = 1, HealingBreakdown = sources[1] }] };
+    record.Write(new BinaryWriter(wire));
+    wire.Position = 0;
+    var copy = CompletedMatchRecord.ReadRecord(new BinaryReader(wire));
+    Check(Near(copy.Players[0].HealingBreakdown!["Healing orb"], fromStation), "the archive round trips named fractional healing");
+}
 Check(Near(healer.Stats!.GetValueOrDefault(ScoreType.EffectiveAllyHealing)-effectiveBefore,fromStation) &&
     Near(thirdHealer.Stats!.GetValueOrDefault(ScoreType.EffectiveAllyHealing)-thirdBefore,fromStaff),
     "MMR effective regeneration is split between healers, not all given to the first aura");
@@ -225,6 +253,33 @@ OnZone(() =>
     healer.UpdateData(new UnitUpdate{Health=20});debt.Invoke(healer,[30f,TeamType.Team2]);
     gain=healer.AddHealth(20,out credit);healer.Healed(gain,healer.GetSelfSource(),healer,credit);
     Check(Near(healer.Stats!.GetValueOrDefault(ScoreType.EffectiveAllyHealing)-before,30),"MMR self healing grants no utility");
+    return true;
+});
+
+OnZone(() =>
+{
+    var zoneData = (ZoneData)typeof(GameZone).GetField("_zoneData", Any)!.GetValue(zone)!;
+    zoneData.Phase.PhaseType = ZonePhaseType.Assault;
+    var devicePosition = new Vector3(8, 8, 8);
+    var turret = (Unit)Call("CreateUnit", turretCard, new ZoneTransform { Position = devicePosition },
+        healer, null, false, false)!;
+    thirdHealer.UpdateData(new UnitUpdate { Team = TeamType.Team2, Health = 100 });
+    var target = new ZoneTransform { Position = devicePosition + Vector3.UnitZ * 4 };
+    Call("ReceivedMoveRequest", thirdHealer.Id, (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), target);
+    var targetBefore = turret.TurretTargetId;
+    Call("ReceivedTurretTarget", healer.PlayerId!.Value, turret.Id, thirdHealer.Id);
+    Check(turret.TurretTargetId == targetBefore, "server-owned turrets ignore the legacy owner targeting message");
+    Call("StepBotDeviceWeapons", .1f);
+    Check(turret.TurretTargetId == thirdHealer.Id, "the server targets an opponent for a human-owned turret");
+    Call("StepBotDeviceWeapons", .2f);
+    Check(thirdHealer.HealthPercentage < 1f, "the human-owned turret damages its target with no controlling client");
+    var spawn = new ZoneTransform { Position = new Vector3(10, 12, 10) };
+    var drill = (Unit)Call("CreateUnit", drillCard, spawn, healer, null, false, false)!;
+    Check((bool)Call("ServerControlsDevice", drill.Id)!, "the server owns a human player's torpedo movement and drilling");
+    Call("StepBotDeviceWeapons", .05f);
+    Check(drill.Transform.Position.Y == 12, "server torpedo honors its start delay");
+    Call("StepBotDeviceWeapons", .2f);
+    Check(drill.Transform.Position.Y < 12, "server torpedo advances with no controlling client");
     return true;
 });
 

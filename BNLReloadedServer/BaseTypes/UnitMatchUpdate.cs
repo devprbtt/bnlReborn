@@ -137,7 +137,12 @@ public partial class Unit
             _lifeStealReadyAt = now + LifeStealCooldownMilliseconds;
         }
         var gained = AddHealth(this.LifeStealAmount(damage));
-        if (gained > 0) Healed(gained, GetSelfSource(), this);
+        if (gained > 0)
+        {
+            Healed(gained, GetSelfSource(), this);
+            if (PlayerId is { } player)
+                _updater.OnPlayerHealing?.Invoke(player, null, "Life steal", gained);
+        }
         return gained;
     }
 

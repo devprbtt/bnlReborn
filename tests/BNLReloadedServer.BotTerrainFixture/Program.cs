@@ -1502,9 +1502,7 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
             UndoBuilds(log, 0, cogKeep, TeamType.Team1);
         }
 
-        // H. Devices of a bot fire (2026-12-08 owner: bot-built turrets and tikis shot nothing). A device is driven by its
-        //    owner's client, and a bot has none: the zone aims and fires them (GameZoneBotDeviceWeapons). An Engineer
-        //    turret, a Hunter tiki and a tesla coil of a bot's, and Cogwheel's volley from a bot's mortar, at an enemy hero.
+        // H. The zone aims and fires turrets, tikis, Tesla coils and mortars without a client controlling them.
         {
             phaseObj.PhaseType = ZonePhaseType.Assault;
             int Counter(string name) => (int)typeof(GameZone).GetField(name, Any)!.GetValue(zone)!;
@@ -1553,6 +1551,22 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
                     Fire(device, rival, at + new Vector3(0f, 0f, -away), 2f);
                     Check(Counter("BotDeviceShots") == behind, $"a bot's {deviceId} ignores an enemy behind its {td.AzimuthAngle:0} degree arc");
                 }
+                Remove(device);
+            }
+            {
+                var ownerId = 12000u + nextId++;
+                var hero = Catalogue.Key("unit_hero_engineer");
+                players[ownerId] = new PlayerLobbyState { PlayerId = ownerId, Team = TeamType.Team1, Hero = hero, Nickname = "human engineer", Devices = [], DeviceLevels = [], Perks = [] };
+                dbPlayers[ownerId] = new PlayerData { PlayerId = ownerId, Role = PlayerRole.User };
+                var owner = OnZone(() => (Unit)Call("CreatePlayerUnit", ownerId, new ServiceZone(new NullSender()))!);
+                Stage((owner, at + new Vector3(-4f, 0f, -4f)));
+                var device = Device("unit_device_engineer_turret", owner, at);
+                var targetBefore = device.TurretTargetId;
+                OnZone(() => { Call("ReceivedTurretTarget", ownerId, device.Id, rival.Id); return true; });
+                Check(device.TurretTargetId == targetBefore, "a human-owned turret ignores the old owner targeting packet");
+                var shotsBefore = Counter("BotDeviceShots");
+                var lost = Fire(device, rival, at + new Vector3(0f, 0f, 7f), 3f);
+                Check(Counter("BotDeviceShots") > shotsBefore && lost > 0, "the zone drives an unattended human-owned turret");
                 Remove(device);
             }
             {
