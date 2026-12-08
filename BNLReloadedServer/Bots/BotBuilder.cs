@@ -14,7 +14,10 @@ namespace BNLReloadedServer.Bots;
 // block goes where it does its job (DeviceRole): turrets and tesla coils at both ends of the wall, landmine traps
 // (gravity wells, acid, toxic waste) in front of it, the first portal at home; the second portal and drills go
 // forward once the build barrier is down (PlanForward), bombs are for walls in the bot's way (ServerBot's breach).
-// Nothing is planned beyond a standing barrier. Movement blocks are left for the match; 25% of the resource is kept
+// With the wall rows done and build time left, the bot improves the base (Improve) instead of standing still: what its
+// hero is best at first (Cogwheel's mortars, a healer's heal + ammo sets, turrets, traps), then radars spread over the
+// team's half, more stations, and blocks armouring the team's cube. Mid-match Cogwheel rebuilds mortars when he has
+// none (PlanForward). Nothing is planned beyond a standing barrier. Movement blocks are left for the match; 25% of the resource is kept
 // in reserve.
 //
 // A placement is made the way a client makes one (ToolLogicBuild + BuildGhostController.Place): the cell is checked
@@ -59,7 +62,7 @@ public sealed class BotBuilder
     public Action<string>? OnEvent { get; set; }
     public string LastEvent { get => _lastEvent; private set { _lastEvent = value; OnEvent?.Invoke(value); } }
 
-    public void Reset() { _planned = false; _tasks.Clear(); _index = 0; _knownUnits.Clear(); _stage = Stage.Approach; }
+    public void Reset() { _keepReserve = false; _badSpots.Clear(); _planned = false; _tasks.Clear(); _index = 0; _knownUnits.Clear(); _stage = Stage.Approach; }
 
     // The wall this build phase's plan laid out, which Extend thickens row by row.
     private bool _hasWall;
@@ -286,10 +289,11 @@ public sealed class BotBuilder
     }
 
     // What a hero block is for, from the unit it places.
-    public enum Role { Block, Support, Defence, Trap, Bomb, Portal, Drill }
+    public enum Role { Block, Support, Defence, Trap, Bomb, Portal, Drill, Artillery }
 
     public static Role DeviceRole(Card? placed) => placed switch
     {
+        CardUnit { Data: UnitDataMortar } => Role.Artillery,
         CardUnit { Data: UnitDataBomb } => Role.Bomb,
         CardUnit { Data: UnitDataLandmine } => Role.Trap,
         CardUnit { Data: UnitDataTurret or UnitDataTeslaCoil } => Role.Defence,
@@ -318,7 +322,7 @@ public sealed class BotBuilder
         return (0, 0f);
     }
 
-    private static (float WorldDamage, float Radius)? SplashOf(InstEffect? effect) => effect switch
+    public static (float WorldDamage, float Radius)? SplashOf(InstEffect? effect) => effect switch
     {
         InstEffectSplashDamage s => (s.Damage?.WorldDamage ?? 0f, s.Radius),
         InstEffectBunch b => b.Instant?.Select(SplashOf).FirstOrDefault(x => x != null),
@@ -341,6 +345,14 @@ public sealed class BotBuilder
         var near = (int)MathF.Floor(mid.Y + 0.1f);
         var owned = zone.OwnedUnits(playerId).ToList();
         var lane = LaneOffset(zone, me);
+        // Cogwheel with no mortar standing has no volley: two new ones beside him, a step back toward home, first.
+        var mortarSlot = SlotsOf(me, p => DeviceRole(p) == Role.Artillery).FirstOrDefault();
+        if (mortarSlot > 0 && !owned.Any(u => !u.IsDead && IsMortar(u.UnitCard)))
+        {
+            var here = (int)MathF.Floor(pos.Y + 0.1f);
+            foreach (var side in new[] { 1.5f, -1.5f })
+                AddGroundTask(grid, me, Kind.Support, mortarSlot, pos - toward * 2f + right * side, -toward, here);
+        }
         foreach (var (slot, data) in me.Devices.OrderBy(kv => kv.Key))
         {
             var device = Databases.Catalogue.GetCard<CardDevice>(data.DeviceKey);
@@ -357,7 +369,7 @@ public sealed class BotBuilder
             }
         }
         foreach (var u in owned) _knownUnits.Add(u.Id);
-        if (_tasks.Count > 0) LastEvent = $"forward: {_tasks.Count} task(s) at {mid}, resource {me.Resource}";
+        if (_tasks.Count > 0) LastEvent = $"forward: {_tasks.Count} task(s) ({_tasks.Count(t => IsMortar(Databases.Catalogue.GetCard(t.Placed)))} mortars) at {mid}, resource {me.Resource}";
         return _tasks.Count > 0;
     }
 
@@ -373,6 +385,20 @@ public sealed class BotBuilder
 
     public static float LaneOffset(int rank) => (rank % 2 == 1 ? 1 : -1) * ((rank + 1) / 2) * (WallHalfWidth * 2 + 2);
 
+    // A turret that only turns within a narrow arc (a tiki head) is placed facing the nearest enemy objective; anything
+    // else faces away from the bot, as a player's placement does.
+    private static Direction2D PlaceFacing(IBotZone zone, Unit me, Card? placed, Vector3 eye, Vector3 centre)
+    {
+        if (placed is CardUnit { Data: UnitDataTurret { AzimuthAngle: > 0f and < 180f } } &&
+            zone.Objectives().Where(o => o.Team != me.Team && o.Team != TeamType.Neutral)
+                .OrderBy(o => Vector3.Distance(o.Transform.Position, centre)).FirstOrDefault() is { } enemy)
+        {
+            var to = FootprintCentre(enemy) - centre; to.Y = 0f;
+            if (to.LengthSquared() > 0.01f) return Direction2dHelper.Calc(to);
+        }
+        return Direction2dHelper.Calc(eye, centre);
+    }
+
     // Where the bot waits once the plan is done: on its own side of its wall, facing the enemy cube.
     public Vector3? ReadyAt { get; private set; }
     public Vector3? ReadyFace { get; private set; }
@@ -381,7 +407,7 @@ public sealed class BotBuilder
     {
         _planned = true;
         _startResource = me.Resource;
-        _hasWall = false; _rows = 0;
+        _hasWall = false; _rows = 0; JobsPlanned.Clear(); _badSpots.Clear(); _mortarRetries = 0;
         var pos = me.Transform.Position;
         var (own, enemy) = FrontCubes(zone, me.Team, pos);
         var (origin, toward, right) = Frame(own, enemy, pos);
@@ -410,8 +436,11 @@ public sealed class BotBuilder
                 case Role.Defence: defence.Add(slot); break;
                 case Role.Support: support.Add(slot); break;
                 case Role.Portal: support.Add(slot); break;   // the first one at home; the second goes forward later
+                case Role.Artillery: support.Add(slot); break;   // the first mortar now; Improve adds the rest
             }
         }
+        _frame = new BaseFrame(origin, toward, right, lane, near, behind, wallCentre, own, healerIndex, healers);
+        _jobs = null;
 
         // A healer builds paired heal + ammo stations at its team's station sites first; its other support devices,
         // and everyone else's, go behind the cube.
@@ -468,18 +497,20 @@ public sealed class BotBuilder
         return key == null ? null : Databases.Catalogue.GetCard(key.Value);
     }
 
-    private void AddGroundTask(BotGrid grid, Unit me, Kind kind, int slot, Vector3 at, Vector3 standDir, int near, bool station = false)
+    private bool AddGroundTask(BotGrid grid, Unit me, Kind kind, int slot, Vector3 at, Vector3 standDir, int near, bool station = false)
     {
         if (station) StationTasks++;
         var device = Databases.Catalogue.GetCard<CardDevice>(me.Devices[slot].DeviceKey)!;
         var placed = Placed(me, device);
-        if (placed == null) return;
+        if (placed == null) return false;
         int x = (int)MathF.Floor(at.X), z = (int)MathF.Floor(at.Z);
-        if (!GroundAt(grid, x, z, near, GroundSearch, out var y)) return;
+        if (!GroundAt(grid, x, z, near, GroundSearch, out var y)) return false;
         var height = placed is CardUnit { Size: { } size } ? Math.Max(1, (int)size.y) : 1;
-        for (var h = 0; h < height; h++) if (!grid.Clear(x, y + h, z)) return;
+        for (var h = 0; h < height; h++) if (!grid.Clear(x, y + h, z)) return false;
+        if (_tasks.Any(t => t.X == x && t.Z == z && Math.Abs(t.Y - y) < height) || _badSpots.Contains((x, z))) return false;
         _tasks.Add(new Task { Kind = kind, Slot = slot, Device = device.Key, Placed = placed.Key, IsUnit = placed is CardUnit, Height = height,
             X = x, Y = y, Z = z, Stand = new Vector3(x + 0.5f, y, z + 0.5f) + Vector3.Normalize(standDir) * StandOff });
+        return true;
     }
 
     // Waiting spot: two cells back from the wall's last row on the bot's own side, on the ground.
@@ -535,6 +566,278 @@ public sealed class BotBuilder
             return true;
         }
         return false;
+    }
+
+    // Improving the base ----------------------------------------------------------------------------------------
+
+    // What this build phase's plan was laid out from, for the improvement jobs.
+    private sealed record BaseFrame(Vector3 Origin, Vector3 Toward, Vector3 Right, float Lane, int Near, float Behind,
+        Vector3 WallCentre, Unit? Own, int HealerIndex, int Healers);
+    private BaseFrame? _frame;
+
+    // After the plan and the wall rows, while the build phase lasts and resource is above the reserve, the bot works
+    // through improvement jobs instead of standing still: what its hero is best at first, then the rest.
+    public enum Job { Mortars, Stations, Defence, Traps, Radars, CubeShell }
+    private Queue<Job>? _jobs;
+    private bool _keepReserve;
+    private int _mortarRetries;
+    // Columns where a device could not be placed this build phase (unreachable, refused): later jobs try elsewhere.
+    private readonly HashSet<(int X, int Z)> _badSpots = [];
+    public List<Job> JobsPlanned { get; } = [];
+
+    public const int MortarTarget = 3, RadarsPerJob = 3, TrapsPerJob = 6, DefencePerJob = 2, StationSitesPerJob = 2;
+    public const float RadarSpacing = 10f, TrapSpacing = 2f, DefenceSpacing = 3f;
+
+    public static bool IsRadar(Card? placed) => placed is CardUnit { Id: { } id } && id.Contains("radar");
+
+    private static IEnumerable<(int Slot, Card Placed)> PlacedDevices(Unit me)
+    {
+        foreach (var (slot, data) in me.Devices.OrderBy(kv => kv.Key))
+        {
+            var device = Databases.Catalogue.GetCard<CardDevice>(data.DeviceKey);
+            if (device?.Id == null || device.Id.Contains("bounce") || device.Id.Contains("fast_movement")) continue;
+            if (Placed(me, device) is { } placed) yield return (slot, placed);
+        }
+    }
+
+    private static List<int> SlotsOf(Unit me, Func<Card, bool> what) => PlacedDevices(me).Where(d => what(d.Placed)).Select(d => d.Slot).ToList();
+
+    // Floor traps: landmine units (gravity well, acid, toxic waste, fire trap) and walk-through trap blocks.
+    private static List<int> TrapSlots(Unit me) => SlotsOf(me, p => DeviceRole(p) == Role.Trap ||
+        p is CardBlock b && !(b.Solid && b.Visual?.Type == BlockVisualType.Cube) && FloorDevice(me, p));
+
+    private static bool FloorDevice(Unit me, Card placed) =>
+        me.Devices.Values.Select(d => Databases.Catalogue.GetCard<CardDevice>(d.DeviceKey))
+            .Any(d => d != null && d.AttachFloor && Placed(me, d)?.Key == placed.Key);
+
+    // The order this bot improves its base in: Cogwheel's mortars, a healer's stations, an engineer's turrets or
+    // coils, a trapper's traps first; then radars, traps, turrets and stations; last, blocks around the team's cube.
+    public static List<Job> JobOrder(Unit me, bool healer)
+    {
+        var roles = PlacedDevices(me).Select(d => DeviceRole(d.Placed)).ToHashSet();
+        var (heal, ammo) = StationSlots(me);
+        bool traps = TrapSlots(me).Count > 0, radar = SlotsOf(me, IsRadar).Count > 0;
+        var order = new List<Job>();
+        if (roles.Contains(Role.Artillery)) order.Add(Job.Mortars);
+        if (healer && heal > 0 && ammo > 0) order.Add(Job.Stations);
+        if (roles.Contains(Role.Defence)) order.Add(Job.Defence);
+        if (traps) order.Add(Job.Traps);
+        if (radar) order.Add(Job.Radars);
+        if (heal > 0 || ammo > 0) order.Add(Job.Stations);
+        if (WallSlot(me) > 0) order.Add(Job.CubeShell);
+        return order.Distinct().ToList();
+    }
+
+    // The plan and its wall rows are done: the next improvement job with work in it. True when there is work.
+    public bool Improve(IBotZone zone, Unit me, BotGrid grid, uint playerId)
+    {
+        if (_frame == null || !Done || me.Resource < _startResource * Reserve) return false;
+        _jobs ??= new Queue<Job>(JobOrder(me, _frame.HealerIndex >= 0));
+        var pos = me.Transform.Position;
+        while (_jobs.Count > 0 || MortarsShort(zone, me, playerId))
+        {
+            // Mortars are what his volley needs: a spot that failed is retried elsewhere (twice) before moving on.
+            Job job;
+            if (JobsPlanned.LastOrDefault() == Job.Mortars && MortarsShort(zone, me, playerId)) { job = Job.Mortars; _mortarRetries++; }
+            else if (_jobs.Count > 0) job = _jobs.Dequeue();
+            else return false;
+            _tasks.Clear(); _index = 0; _stage = Stage.Approach; _keepReserve = true;
+            PlanJob(zone, me, grid, playerId, job);
+            _tasks.RemoveAll(t => !grid.SameSide(pos, new Vector3(t.X + 0.5f, t.Y, t.Z + 0.5f)) || !grid.SameSide(pos, t.Stand));
+            if (_tasks.Count == 0) continue;
+            foreach (var u in zone.OwnedUnits(playerId)) _knownUnits.Add(u.Id);
+            JobsPlanned.Add(job);
+            LastEvent = $"improve: {job}, {_tasks.Count} task(s), resource {me.Resource}";
+            return true;
+        }
+        return false;
+    }
+
+    private bool MortarsShort(IBotZone zone, Unit me, uint playerId) =>
+        JobsPlanned.LastOrDefault() == Job.Mortars && _mortarRetries < 2 && SlotsOf(me, p => DeviceRole(p) == Role.Artillery).Count > 0 &&
+        zone.OwnedUnits(playerId).Count(u => !u.IsDead && IsMortar(u.UnitCard)) < MortarTarget;
+
+    private static Vector3 Centre(Task t) => new(t.X + 0.5f, t.Y, t.Z + 0.5f);
+
+    // A unit of this kind of the team's, or one this job already planned, stands within `spacing` of the spot.
+    private bool Crowded(IEnumerable<Unit> units, Func<Card?, bool> kind, Vector3 at, float spacing) =>
+        units.Any(u => !u.IsDead && kind(u.UnitCard) && Horizontal(u.Transform.Position - at) < spacing) ||
+        _tasks.Any(t => t.Kind != Kind.Wall && Horizontal(Centre(t) - at) < spacing && kind(Databases.Catalogue.GetCard(t.Placed)));
+
+    private static bool IsMortar(Card? c) => c is CardUnit { Data: UnitDataMortar };
+    private static bool HealCard(Card? c) => c?.Id?.Contains("heal_station") == true;
+    private static bool AmmoCard(Card? c) => c?.Id?.Contains("ammo_resupply") == true;
+
+    private void PlanJob(IBotZone zone, Unit me, BotGrid grid, uint playerId, Job job)
+    {
+        var f = _frame!;
+        var team = zone.TeamDevices(me.Team).ToList();
+        var (rank, bots) = BotRank(zone, me);
+        var front = Math.Max(6f, f.Behind + 4f);
+        switch (job)
+        {
+            case Job.Mortars:
+            {
+                // Up to MortarTarget of his own behind the cube, for his volley (each costs more than the last).
+                var slot = SlotsOf(me, p => DeviceRole(p) == Role.Artillery).FirstOrDefault();
+                if (slot == 0) return;
+                var have = zone.OwnedUnits(playerId).Count(u => !u.IsDead && u.UnitCard?.Data is UnitDataMortar);
+                foreach (var side in new[] { 1.5f, -1.5f, 3f, -3f, 4.5f, -4.5f })
+                {
+                    if (have >= MortarTarget) break;
+                    var at = f.Origin - f.Toward * (f.Behind + 1.5f) + f.Right * (f.Lane + side);
+                    if (Crowded(team, IsMortar, at, 1.5f)) continue;
+                    if (AddGroundTask(grid, me, Kind.Support, slot, at, -f.Toward, f.Near)) have++;
+                }
+                return;
+            }
+            case Job.Stations:
+            {
+                if (f.HealerIndex >= 0) AddStationTasks(zone, me, grid, f.HealerIndex, f.Healers);
+                var (heal, ammo) = StationSlots(me);
+                // Behind this bot's wall segment, and out on the flank of its lane.
+                Vector3[] sites = [f.WallCentre - f.Toward * (WallRows + 2), f.Origin + f.Right * (f.Lane + (f.Lane >= 0 ? 7f : -7f)) - f.Toward * f.Behind];
+                foreach (var site in sites.Take(StationSitesPerJob))
+                {
+                    if (heal > 0 && !Crowded(team, HealCard, site, SiteRadius))
+                        AddGroundTask(grid, me, Kind.Support, heal, site - f.Right * 0.75f, -f.Toward, f.Near, station: true);
+                    if (ammo > 0 && !Crowded(team, AmmoCard, site, SiteRadius))
+                        AddGroundTask(grid, me, Kind.Support, ammo, site + f.Right * 0.75f, -f.Toward, f.Near, station: true);
+                }
+                return;
+            }
+            case Job.Defence:
+            {
+                // Covering the team's cube from its flanks, and the doors either side of this bot's segment.
+                var slots = SlotsOf(me, p => DeviceRole(p) == Role.Defence);
+                if (slots.Count == 0) return;
+                var half = CubeHalf(f.Own);
+                Vector3[] sites =
+                [
+                    f.WallCentre + f.Right * (WallHalfWidth + 1) - f.Toward * (WallRows + 1),
+                    f.WallCentre - f.Right * (WallHalfWidth + 1) - f.Toward * (WallRows + 1),
+                    f.Origin + f.Right * (half + 2f) + f.Toward, f.Origin - f.Right * (half + 2f) + f.Toward
+                ];
+                var n = 0;
+                foreach (var at in Rotate(sites, rank))
+                {
+                    if (n >= DefencePerJob) break;
+                    if (Crowded(team, c => DeviceRole(c) == Role.Defence, at, DefenceSpacing)) continue;
+                    if (AddGroundTask(grid, me, Kind.Support, slots[n % slots.Count], at, -f.Toward, f.Near)) n++;
+                }
+                return;
+            }
+            case Job.Traps:
+            {
+                // In front of the doors beside this bot's segment, then in a ring around the team's cube.
+                var slots = TrapSlots(me);
+                if (slots.Count == 0) return;
+                var sites = new List<Vector3>();
+                foreach (var door in new[] { -1f, 1f })
+                foreach (var ahead in new[] { 1.5f, 3f })
+                    sites.Add(f.WallCentre + f.Right * (door * (WallHalfWidth + 1)) + f.Toward * ahead);
+                sites.AddRange(Rotate(CubeRing(f.Own, 2), rank * 3));
+                var n = 0;
+                foreach (var at in sites)
+                {
+                    if (n >= TrapsPerJob) break;
+                    if (Crowded(team, c => DeviceRole(c) == Role.Trap, at, TrapSpacing)) continue;
+                    if (AddGroundTask(grid, me, Kind.Trap, slots[n % slots.Count], at, -f.Toward, f.Near)) n++;
+                }
+                return;
+            }
+            case Job.Radars:
+            {
+                // Spread over the team's half: ahead of the wall, at the ends of the segment, out on the flanks and
+                // behind the cube, none within RadarSpacing of another of the team's.
+                var slot = SlotsOf(me, IsRadar).FirstOrDefault();
+                if (slot == 0) return;
+                Vector3[] sites =
+                [
+                    f.Origin + f.Toward * (front + 6f) + f.Right * f.Lane,
+                    f.WallCentre + f.Right * (WallHalfWidth + 3) - f.Toward * 2f,
+                    f.WallCentre - f.Right * (WallHalfWidth + 3) - f.Toward * 2f,
+                    f.Origin + f.Right * (f.Lane + (f.Lane >= 0 ? 10f : -10f)),
+                    f.Origin - f.Toward * (f.Behind + 6f) + f.Right * f.Lane
+                ];
+                var n = 0;
+                foreach (var at in sites)
+                {
+                    if (n >= RadarsPerJob) break;
+                    if (Crowded(team, IsRadar, at, RadarSpacing)) continue;
+                    if (AddGroundTask(grid, me, Kind.Support, slot, at, -f.Toward, f.Near)) n++;
+                }
+                return;
+            }
+            case Job.CubeShell:
+                AddCubeShell(zone, grid, me, f.Own, rank, bots);
+                return;
+        }
+    }
+
+    // The bot's rank among its team's bots and how many there are (the same order as its lane).
+    private static (int Rank, int Count) BotRank(IBotZone zone, Unit me)
+    {
+        var bots = zone.LivingHeroes().Where(u => u.Team == me.Team && u.PlayerId is { } id && BNLReloadedServer.ServerTypes.GameZone.IsBotPlayer(id))
+            .Select(u => u.Id).Append(me.Id).Distinct().OrderBy(id => id).ToList();
+        return (bots.IndexOf(me.Id), bots.Count);
+    }
+
+    private static IEnumerable<T> Rotate<T>(IReadOnlyList<T> items, int by) =>
+        items.Count == 0 ? [] : Enumerable.Range(0, items.Count).Select(i => items[(i + by) % items.Count]);
+
+    private static float CubeHalf(Unit? cube) => cube?.UnitCard?.Size is { } s ? Math.Max((float)s.x, s.z) * 0.5f : 1f;
+
+    // The footprint of a cube (placed by its corner): min cell and size.
+    private static (int X, int Y, int Z, int SX, int SY, int SZ)? Footprint(Unit? cube)
+    {
+        if (cube == null) return null;
+        var p = cube.Transform.Position;
+        var s = cube.UnitCard?.Size ?? new Vector3s(1, 1, 1);
+        return ((int)MathF.Floor(p.X + 0.01f), (int)MathF.Floor(p.Y + 0.1f), (int)MathF.Floor(p.Z + 0.01f),
+            Math.Max(1, (int)s.x), Math.Max(1, (int)s.y), Math.Max(1, (int)s.z));
+    }
+
+    // Cell centres `gap` cells out from the cube's footprint, every other cell around it.
+    private static List<Vector3> CubeRing(Unit? cube, int gap)
+    {
+        var ring = new List<Vector3>();
+        if (Footprint(cube) is not { } fp) return ring;
+        int x0 = fp.X - gap, x1 = fp.X + fp.SX - 1 + gap, z0 = fp.Z - gap, z1 = fp.Z + fp.SZ - 1 + gap;
+        var i = 0;
+        for (var x = x0; x <= x1; x++)
+        for (var z = z0; z <= z1; z++)
+            if ((x == x0 || x == x1 || z == z0 || z == z1) && i++ % 2 == 0) ring.Add(new Vector3(x + 0.5f, fp.Y, z + 0.5f));
+        return ring;
+    }
+
+    // Armour for the team's cube: the ring of cells touching its footprint filled from the ground up to the cube's
+    // top with the bot's wall block, so attackers must dig before their tools reach it. The ring is split between the
+    // team's bots by column.
+    private void AddCubeShell(IBotZone zone, BotGrid grid, Unit me, Unit? cube, int rank, int bots)
+    {
+        var slot = WallSlot(me);
+        if (slot == 0 || Footprint(cube) is not { } fp) return;
+        var device = Databases.Catalogue.GetCard<CardDevice>(me.Devices[slot].DeviceKey)!;
+        var placed = Placed(me, device)!.Key;
+        var centre = FootprintCentre(cube!);
+        int x0 = fp.X - 1, x1 = fp.X + fp.SX, z0 = fp.Z - 1, z1 = fp.Z + fp.SZ, top = fp.Y + fp.SY - 1, column = 0;
+        for (var x = x0; x <= x1; x++)
+        for (var z = z0; z <= z1; z++)
+        {
+            if (x != x0 && x != x1 && z != z0 && z != z1) continue;
+            if (column++ % Math.Max(1, bots) != rank) continue;
+            if (!GroundAt(grid, x, z, fp.Y, 3, out var y)) continue;
+            while (y > 0 && zone.Map[x, y - 1, z] is var cover && !cover.IsAir && !cover.IsSolid && cover.IsReplaceable) y--;
+            var outward = new Vector3(x + 0.5f - centre.X, 0f, z + 0.5f - centre.Z);
+            var stand = new Vector3(x + 0.5f, y, z + 0.5f) + (outward.LengthSquared() > 0.01f ? Vector3.Normalize(outward) : _toward) * StandOff;
+            for (var h = y; h <= Math.Min(top, y + MaxFill - 1); h++)
+            {
+                var cell = zone.Map[x, h, z];
+                if (!cell.IsAir && (cell.IsSolid || !cell.IsReplaceable)) continue;
+                _tasks.Add(new Task { Kind = Kind.Wall, Slot = slot, Device = device.Key, Placed = placed, X = x, Y = h, Z = z, Stand = stand });
+            }
+        }
     }
 
     // Doing -----------------------------------------------------------------------------------------------------
@@ -614,7 +917,7 @@ public sealed class BotBuilder
                 {
                     ToolIndex = (byte)toolIndex, DeviceKey = me.Devices[t.Slot].DeviceKey,
                     BuildInsidePosition = new Vector3s(t.X, t.Y - 1, t.Z), BuildOutsidePosition = new Vector3s(t.X, t.Y, t.Z),
-                    Direction = Direction2dHelper.Calc(eye, centre), ShowGhost = false
+                    Direction = PlaceFacing(zone, me, placed, eye, centre), ShowGhost = false
                 };
                 var time = BuildTime(me, device, placed, tool, zone.Match);
                 info.ShowGhost = time > 0f;
@@ -648,6 +951,14 @@ public sealed class BotBuilder
             default:
                 if (clock < _confirmUntil) return (null, aim, 0f);
                 Rejected++;
+                // A mine or bomb that did not stand most likely went off as it died (a landmine's death is its
+                // trigger, which hurts every team): trying the same cell again blew the bot up beside it, three times
+                // over (fixture 2026-12-08), so the spot is given up at once.
+                if (t.IsUnit && Databases.Catalogue.GetCard<CardUnit>(t.Placed)?.Data is UnitDataLandmine or UnitDataBomb)
+                {
+                    Failures++; Skip(zone, playerId, t, "explosive not confirmed after the hit", clock);
+                    return (null, null, 0f);
+                }
                 Retry(zone, playerId, t, "not confirmed after the hit", clock);
                 return (null, aim, 0f);
         }
@@ -662,7 +973,7 @@ public sealed class BotBuilder
     }
 
     private bool Affordable(Unit me, Task t) =>
-        me.Devices.TryGetValue(t.Slot, out var d) && me.Resource - d.TotalCost >= (_tasks.Count == 1 ? 0f : _startResource * Reserve);
+        me.Devices.TryGetValue(t.Slot, out var d) && me.Resource - d.TotalCost >= (_tasks.Count == 1 && !_keepReserve ? 0f : _startResource * Reserve);
 
     private bool Confirmed(IBotZone zone, Task t, uint playerId)
     {
@@ -692,6 +1003,7 @@ public sealed class BotBuilder
     private void Skip(IBotZone zone, uint playerId, Task t, string why, float clock)
     {
         if (zone.PlayerUnit(playerId)?.CurrentBuildInfo != null) zone.CancelBuild(playerId);
+        if (t.Kind != Kind.Wall) _badSpots.Add((t.Planned?.X ?? t.X, t.Planned?.Z ?? t.Z));
         LastEvent = $"skip {t.Kind} {Databases.Catalogue.GetCard(t.Placed)?.Id} at {t.X},{t.Y},{t.Z}: {why}";
         Next(clock);
     }

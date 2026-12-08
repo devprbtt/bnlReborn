@@ -40,6 +40,9 @@ public sealed class BotProfileRule
     [JsonPropertyName("fleeing")] public bool Fleeing { get; set; }
     [JsonPropertyName("targets")] public string Targets { get; set; } = "heroes";
     [JsonPropertyName("count")] public int Count { get; set; } = 1;
+    // Never aimed inside the team's own base: no target within this many metres of a living cube of the team's, or
+    // beside one of its devices (Cogwheel's volley shells its own blocks). 0: anywhere.
+    [JsonPropertyName("avoidOwnBase")] public float AvoidOwnBase { get; set; }
 
     [JsonIgnore] public byte Tool => Fire == "alt" ? (byte)1 : (byte)0;
     [JsonIgnore] public float BestRange => Best >= 0f ? Best : Max;

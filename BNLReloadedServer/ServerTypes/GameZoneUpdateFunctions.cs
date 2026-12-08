@@ -961,6 +961,7 @@ public partial class GameZone
                         EnqueueAction(() =>
                         {
                             _serviceZone.SendFireMortar(mortar.Id, newShotPos);
+                            QueueBotMortar(mortar, newShotPos);   // a bot's mortar has no client to answer
                             if (instEffectFireMortars.MortarFireEffect is null) return;
 
                             var mortarImpact = mortar.CreateImpactData();

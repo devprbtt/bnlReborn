@@ -26,6 +26,27 @@ public partial class GameZone : IBotZone
     public static bool IsBotPlayer(uint playerId) => playerId >= FirstBotPlayerId;
     public IReadOnlyCollection<ServerBot> Bots => _bots.Values;
 
+    // A team ping (2026-12-08 owner: bots listen to pings): the two nearest living bots of the pinger's team, other
+    // than the pinger, take it as a place to go once nothing needs fighting.
+    public const int PingListeners = 2;
+    public int HearTeamPing(uint pingerId, TeamType team, System.Numerics.Vector3 position)
+    {
+        var heard = 0;
+        foreach (var bot in _bots.Values.Where(b => b.Team == team && b.PlayerId != pingerId && !b.FreeForAll)
+                     .Select(b => (Bot: b, Unit: PlayerUnitOf(b.PlayerId)))
+                     .Where(x => x.Unit is { IsDead: false, IsActive: true })
+                     .OrderBy(x => System.Numerics.Vector3.Distance(x.Unit!.Transform.Position, position))
+                     .Take(PingListeners))
+        {
+            bot.Bot.HearPing(position);
+            heard++;
+        }
+        return heard;
+    }
+
+    private Unit? PlayerUnitOf(uint playerId) =>
+        _playerIdToUnitId.TryGetValue(playerId, out var unitId) && _playerUnits.TryGetValue(unitId, out var u) ? u : null;
+
     public bool BotsFreeForAll => _gameInitiator is WaitingArenaInitiator;
 
     // Casual: a matchmade game of a Friendly-ranking mode (not Ranked, not a clan fight).
@@ -284,6 +305,41 @@ public partial class GameZone : IBotZone
         return ids.Count;
     }
 
+    // A dead bot respawns where a player would choose to: its team's free spawn nearest the team's front cube (the one
+    // that can be damaged now), a respawn point device built near it before the base. A player picks on the death
+    // screen; a bot has none, so it always came back at the base.
+    private double _nextBotSpawnChoice;
+    internal int BotSpawnChoices;
+
+    private void ChooseBotSpawns()
+    {
+        var now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+        if (now < _nextBotSpawnChoice || _gameInitiator is WaitingArenaInitiator) return;
+        _nextBotSpawnChoice = now + 0.5f;
+        foreach (var bot in _bots.Values)
+        {
+            if (bot.FreeForAll || GetPlayerFromPlayerId(bot.PlayerId) is not { IsDead: true } hero) continue;
+            if (BotSpawnFor(hero.Team) is not { } best) continue;
+            _zoneData.PlayerSpawnPoints.TryGetValue(bot.PlayerId, out var current);
+            if (current == best) continue;
+            ReceivedSelectSpawnPoint(bot.PlayerId, best);
+            BotSpawnChoices++;
+        }
+    }
+
+    internal uint? BotSpawnFor(TeamType team)
+    {
+        var cube = ((IBotZone)this).ExposedObjectives(team).FirstOrDefault()
+                   ?? ((IBotZone)this).Objectives().FirstOrDefault(o => o.Team == team);
+        if (cube == null) return null;
+        var at = BotBuilder.FootprintCentre(cube);
+        return _zoneData.SpawnPoints.Values
+            .Where(sp => sp.Team == team && sp.Lock == SpawnPointLockType.Free && !_rallyPlayers.ContainsKey(sp.Id) &&
+                         (_mapSpawnPoints.ContainsKey(sp.Id) || _playerSpawnPoints.TryGetValue(sp.Id, out var device) && !device.IsDead))
+            .OrderBy(sp => System.Numerics.Vector3.Distance(sp.Pos, at))
+            .Select(sp => (uint?)sp.Id).FirstOrDefault();
+    }
+
     private List<PlayerLobbyState> BotLoadouts() => _bots.Keys.Select(id => _playerLobbyInfo[id]).ToList();
 
     private void PublishBotLoadouts() => _serviceZone.SendUpdateZone(new ZoneUpdate { BotLoadouts = BotLoadouts() });
@@ -292,7 +348,7 @@ public partial class GameZone : IBotZone
     private void TickBots()
     {
         TickFillBots();
-        if (!HasEnded && !_zoneData.MatchEnded) TickBotDeviceFalls();   // also after the bots that built them left
+        if (!HasEnded && !_zoneData.MatchEnded) { TickBotDeviceFalls(); TickBotDeviceWeapons(); }   // also after the bots that built them left
         if (_bots.Count == 0) { _lastBotTick = 0; return; }
         var now = Stopwatch.GetTimestamp();
         var dt = _lastBotTick == 0 ? TickRate / 1000f : (float)Stopwatch.GetElapsedTime(_lastBotTick, now).TotalSeconds;
@@ -308,6 +364,7 @@ public partial class GameZone : IBotZone
             _botTickMs = _botTickMaxMs = 0; _botTicks = 0;
             _lastBotReport = now;
         }
+        ChooseBotSpawns();
         var tickStart = Stopwatch.GetTimestamp();
         foreach (var bot in _bots.Values.ToList())
         {

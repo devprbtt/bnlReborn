@@ -214,11 +214,54 @@ Check(columns.Count >= 14 && level >= columns.Count * 0.9,
 Check(builder1.Builder.Rows == BotBuilder.WallRows && buildLog.Count(l => l.StartsWith("extend")) >= 1 && units[1].Resource >= 15000f * 0.25f,
     $"with build time left it adds rows ({builder1.Builder.Rows} of {BotBuilder.WallRows}) and keeps its reserve ({units[1].Resource:0})");
 
-// 4. Plan done: it walks to its waiting spot behind the wall and stays there, facing the enemy cube.
+// 4. Wall rows done with build time left (2026-12-08 owner: bots stood still once done): it improves the base, its
+//    hero's job first, then the rest of BotBuilder.JobOrder, keeping its reserve. Only with nothing left to improve
+//    does it walk to its waiting spot behind the wall and stay there, facing the enemy cube.
+var order1 = BotBuilder.JobOrder(units[1], true);
+var keepUnits = botZone.TeamDevices(TeamType.Team1).Select(u => u.Id).ToHashSet();
+var improveLogFrom = buildLog.Count;
+int improveDevices0 = builder1.Builder.Devices + builder1.Builder.Traps, improveBlocks0 = builder1.Builder.Blocks;
+var settled = 0f;
+for (var t = 0f; t < 600f && settled < 3f; t += 0.05f)
+{
+    OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+    settled = builder1.Builder.Done ? settled + 0.05f : 0f;
+}
+foreach (var l in buildLog.Where(l => l.StartsWith("improve"))) Console.WriteLine("  " + l);
+var jobs1 = builder1.Builder.JobsPlanned;
+int improveDevices = builder1.Builder.Devices + builder1.Builder.Traps - improveDevices0, improveBlocks = builder1.Builder.Blocks - improveBlocks0;
+Console.WriteLine($"improve: order [{string.Join(", ", order1)}], planned [{string.Join(", ", jobs1)}], +{improveDevices} devices/traps, +{improveBlocks} blocks, " +
+                  $"resource {units[1].Resource:0}; {builder1.Builder.Summary()}");
+var inOrder = jobs1.Select(j => order1.IndexOf(j)).ToList();
+Check(jobs1.Count >= 2 && inOrder.All(i => i >= 0) && inOrder.SequenceEqual(inOrder.Order()) && improveDevices + improveBlocks >= 4,
+    $"with the wall done it keeps improving the base: {jobs1.Count} jobs in its order, +{improveDevices} devices/traps, +{improveBlocks} blocks");
+Check(order1.Count > 0 && order1[0] == BotBuilder.Job.Stations, $"a healer's first improvement is more heal + ammo sets ({(order1.Count > 0 ? order1[0] : "none")})");
+Check(units[1].Resource >= 15000f * 0.25f - 1f, $"improvements keep the 25% reserve ({units[1].Resource:0})");
+var cubeShell = buildLog.Count(l => l.StartsWith("built Wall")) - built.Count;
+Check(!order1.Contains(BotBuilder.Job.CubeShell) || cubeShell > 0, $"it armours the team's cube with blocks ({cubeShell} blocks after the wall)");
 for (var t = 0f; t < 8f; t += 0.05f) { OnZone(() => { builder1.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
 var ready = builder1.Builder.ReadyAt;
 Check(builder1.Builder.Done && ready is { } r0 && Vector3.Distance(new Vector3(r0.X, 0, r0.Z), new Vector3(units[1].Transform.Position.X, 0, units[1].Transform.Position.Z)) < 1.2f,
     $"with the plan done it waits at its spot {ready} (at {units[1].Transform.Position})");
+
+// Later sections stage fights around the cubes and the base: the improvements come down again (blocks, traps, devices).
+UndoBuilds(buildLog, improveLogFrom, keepUnits, TeamType.Team1);
+
+// Removes what a builder placed after log line `from`: the blocks in the cells it logged as built, and the team's
+// devices that were not standing before.
+void UndoBuilds(List<string> log, int from, HashSet<uint> keep, TeamType team)
+{
+    var wipe = new DamageData(0, 0, 0, 0, 0, 1e6f, 0, 0, false, false, true, true);
+    var cells = log.Skip(from).Where(l => l.StartsWith("built ")).Select(l => l.Split(" at ")[1].Split(' ')[0].Split(',').Select(int.Parse).ToArray()).ToList();
+    OnZone(() =>
+    {
+        foreach (var c in cells)
+            if (!mb[c[0], c[1], c[2]].IsAir) mb.DamageBlock(new Vector3s(c[0], c[1], c[2]), wipe, null, true);
+        // Removed quietly: a killed landmine or bomb would go off (its death effect) and change the ground around it.
+        foreach (var u in botZone.TeamDevices(team).Where(u => !u.IsDead && !keep.Contains(u.Id)).ToList()) { u.IsDead = true; Call("RemoveUnitFromOctree", u.Id); }
+        return true;
+    });
+}
 
 // 5. Mid-match a healer with nobody around rebuilds the sets that are missing until all three stand.
 phaseObj.PhaseType = ZonePhaseType.Assault;
@@ -332,7 +375,9 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
     });
     for (var t = 0f; t < 3f; t += 0.05f) { OnZone(() => { shooter.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
     var heroHitsBehind = shooter.Hits - shooter.ObjectiveShots;
-    Console.WriteLine($"rooted, enemy behind the enemy's cube: shots {shooter.Shots}, hero hits {heroHitsBehind}, cube hits {shooter.ObjectiveShots}, mode {shooter.LastMode}");
+    Console.WriteLine($"rooted, enemy behind the enemy's cube: shots {shooter.Shots}, hero hits {heroHitsBehind}, cube hits {shooter.ObjectiveShots}, device hits {shooter.DeviceHits}, mode {shooter.LastMode}; " +
+                      "team 1 devices within 30 m: " + string.Join(", ", OnZone(() => ((IBotZone)botZone).TeamDevices(TeamType.Team1)
+                          .Where(d => d.IsActive && Vector3.Distance(d.Transform.Position, before) < 30f).Select(d => $"{d.UnitCard?.Id}@{d.Transform.Position}").ToList())));
     Check(shooter.Shots == 0 && heroHitsBehind == 0, $"it does not fire at an enemy hidden behind the enemy's cube ({shooter.Shots} shots, {heroHitsBehind} hero hits)");
     OnZone(() => { foreach (var d in parked) d.IsActive = true; return true; });
     OnZone(() => { rootBuffs.Remove(BuffType.Root); return true; });
@@ -1127,6 +1172,8 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
             var p = at + new Vector3(0f, 0f, 8f);
             Stage((me, at), (rival, p));
             var (noMortar, _) = RunUntilCast(b, me, 2f, null, () => Hold(rival, p));
+            Console.WriteLine($"cogwheel volley: team {me.Team}, own devices within 6 m of the target: " + string.Join(", ", OnZone(() =>
+                botZone.TeamDevices(me.Team).Where(u => !u.IsDead && Vector3.Distance(u.Transform.Position, p) < 6f).Select(u => $"{u.UnitCard?.Id}@{u.Transform.Position}").ToList())));
             Check(noMortar < 0f && b.AbilityNotReady > 0 && b.AbilityRefused == 0,
                 $"without a mortar Cogwheel holds his volley (not ready {b.AbilityNotReady}, refused {b.AbilityRefused})");
             var mortar = Device("unit_device_cogwheel_mortar", me, at + new Vector3(-2f, 0f, -2f));
@@ -1333,7 +1380,7 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
         {
             phaseObj.PhaseType = ZonePhaseType.Build;
             var expected = new Dictionary<BotBuilder.Role, int> { [BotBuilder.Role.Defence] = 2, [BotBuilder.Role.Trap] = 1, [BotBuilder.Role.Support] = 1,
-                [BotBuilder.Role.Portal] = 1, [BotBuilder.Role.Bomb] = 0, [BotBuilder.Role.Drill] = 0 };
+                [BotBuilder.Role.Portal] = 1, [BotBuilder.Role.Artillery] = 1, [BotBuilder.Role.Bomb] = 0, [BotBuilder.Role.Drill] = 0 };
             foreach (var heroId in new[] { "unit_hero_engineer", "unit_hero_magnus", "unit_hero_boxer", "unit_hero_kira", "unit_hero_sarge_stone", "unit_hero_cogwheel",
                          "unit_hero_trondson", "unit_hero_kreepy", "unit_hero_doc_eliza", "unit_hero_roly", "unit_hero_hunter", "unit_hero_ninja" })
             {
@@ -1396,6 +1443,236 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
             Console.WriteLine($"kira forward: plans {b.ForwardPlans}, portals {portals.Count} {apart:0.0} m apart, at {string.Join(" ", portals.Select(p => p.Transform.Position))}");
             Check(portals.Count == 2 && apart > 15f && portals.Max(p => p.Transform.Position.X) > wallX,
                 $"after the barrier drops her second portal goes to the middle, beyond where the barrier stood ({apart:0.0} m from the first)");
+        }
+
+        // G. Cogwheel (2026-12-08 owner): his mortars stand before the match starts, up to BotBuilder.MortarTarget, the
+        //    first improvement he makes; his volley is never aimed inside his own base; mid-match, with every mortar of
+        //    his destroyed, he builds new ones.
+        {
+            phaseObj.PhaseType = ZonePhaseType.Build;
+            var (b, me) = Loadout("unit_hero_cogwheel");
+            var cogKeep = OnZone(() => botZone.TeamDevices(TeamType.Team1).Select(u => u.Id).ToHashSet());
+            var log = new List<string>(); b.Builder.OnEvent = e => log.Add(e); b.OnEvent = e => log.Add("bot: " + e);
+            Stage((me, spawn1));
+            bool IsMortar(Unit u) => !u.IsDead && u.UnitCard?.Data is UnitDataMortar;
+            var still = 0f;
+            var cogHp = me.HealthPercentage; var cogDied = false; var cogLast = me.Transform.Position; var cogMode = "";
+            for (var t = 0f; t < 600f && still < 3f; t += 0.05f)
+            {
+                OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+                still = b.Builder.Done ? still + 0.05f : 0f;
+                if (me.IsDead && !cogDied) { cogDied = true; Console.WriteLine($"  cogwheel died in the build phase at {t:0.0} s at {cogLast} (mode {cogMode}, hp {me.HealthPercentage:0.00}), last log [{string.Join(" | ", log.TakeLast(3))}]"); }
+                if (!me.IsDead) { cogLast = me.Transform.Position; cogMode = b.LastMode; }
+                if (me.HealthPercentage < cogHp - 0.001f)
+                    Console.WriteLine($"  cogwheel hp {cogHp:0.00} -> {me.HealthPercentage:0.00} at {t:0.0} s at {me.Transform.Position}, mode {b.LastMode}, effects [{string.Join(",", me.ActiveEffects.Select(e => Databases.Catalogue.GetCard<CardEffect>(e.Key)?.Id))}], buffs dot {me.IsBuff(BuffType.Disabled)}");
+                cogHp = me.HealthPercentage;
+            }
+            var mortars = OnZone(() => botZone.OwnedUnits(me.PlayerId!.Value).Where(IsMortar).ToList());
+            foreach (var l in log.Where(l => l.StartsWith("improve") || l.Contains("mortar"))) Console.WriteLine("  " + l);
+            Console.WriteLine($"cogwheel build: mortars {mortars.Count}, jobs [{string.Join(", ", b.Builder.JobsPlanned)}], {b.Builder.Summary()}");
+            Check(mortars.Count == BotBuilder.MortarTarget && b.Builder.JobsPlanned.FirstOrDefault() == BotBuilder.Job.Mortars,
+                $"Cogwheel has {mortars.Count} of {BotBuilder.MortarTarget} mortars up before the match, his first improvement");
+
+            var near = typeof(ServerBot).GetMethod("NearOwnBase", Any)!;
+            bool Inside(Vector3 point) => OnZone(() => (bool)near.Invoke(b, [botZone, point, 15f])!);
+            var enemyCube = BotBuilder.FootprintCentre(botZone.ExposedObjectives(TeamType.Team2).First());
+            var rule = BotProfiles.For("ability_cogwheel_volley_throw", 0).FirstOrDefault();
+            Check(rule?.AvoidOwnBase >= 10f && Inside(BotBuilder.FootprintCentre(front1)) && Inside(mortars[0].Transform.Position + Vector3.UnitX) && !Inside(enemyCube),
+                $"his volley rule avoids his own base ({rule?.AvoidOwnBase} m): his cube and beside his mortar are inside it, the enemy cube is not");
+
+            Console.WriteLine($"  before rebuild: hp {me.HealthPercentage:0.00} dead {me.IsDead} at {me.Transform.Position}, mode {b.LastMode}");
+            phaseObj.PhaseType = ZonePhaseType.Assault;
+            OnZone(() => { foreach (var m in mortars) m.Killed(new ImpactData()); return true; });
+            var diedAt = -1f; var lastAlive = me.Transform.Position; var lastMode = "";
+            typeof(ServerBot).GetField("_nextForwardCheck", Any)!.SetValue(b, 0f);
+            var rebuilt = 0;
+            // The kills land on the zone queue a moment later: wait for a forward plan and a mortar standing again.
+            for (var t = 0f; t < 60f && (rebuilt == 0 || b.ForwardPlans == 0); t += 0.05f)
+            {
+                OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1);
+                if ((int)(t * 20) % 20 == 0) rebuilt = OnZone(() => botZone.OwnedUnits(me.PlayerId!.Value).Count(IsMortar));
+                if (me.IsDead && diedAt < 0f) { diedAt = t; Console.WriteLine($"  cogwheel died at {t:0.00} s at {lastAlive} (mode {lastMode}), damagers [{string.Join(",", me.RecentDamagers.Keys.Select(u => u.UnitCard?.Id))}]"); }
+                if (!me.IsDead) { lastAlive = me.Transform.Position; lastMode = b.LastMode; }
+            }
+            rebuilt = OnZone(() => botZone.OwnedUnits(me.PlayerId!.Value).Count(IsMortar));
+            foreach (var l in log.Where(l => l.Contains("forward"))) Console.WriteLine("  " + l);
+            Console.WriteLine($"  rebuild debug: hp {me.HealthPercentage:0.00}, damagers [{string.Join(",", me.RecentDamagers.Keys.Select(u => $"{u.UnitCard?.Id}/{u.Team}/{u.OwnerPlayerId}"))}], mode {b.LastMode}, phase {botZone.Phase}, combat {botZone.CombatAllowed}, maintaining {typeof(ServerBot).GetField("_maintaining", Any)!.GetValue(b)}, " +
+                              $"barriers {OnZone(() => ((BotGrid)typeof(ServerBot).GetMethod("MakeGrid", Any)!.Invoke(b, [botZone])!).HasBarriers)}, log tail: {string.Join(" | ", log.TakeLast(4))}");
+            Check(rebuilt >= 1 && b.ForwardPlans >= 1, $"mid-match with no mortar left he builds a new one ({rebuilt}, forward plans {b.ForwardPlans})");
+            UndoBuilds(log, 0, cogKeep, TeamType.Team1);
+        }
+
+        // H. Devices of a bot fire (2026-12-08 owner: bot-built turrets and tikis shot nothing). A device is driven by its
+        //    owner's client, and a bot has none: the zone aims and fires them (GameZoneBotDeviceWeapons). An Engineer
+        //    turret, a Hunter tiki and a tesla coil of a bot's, and Cogwheel's volley from a bot's mortar, at an enemy hero.
+        {
+            phaseObj.PhaseType = ZonePhaseType.Assault;
+            int Counter(string name) => (int)typeof(GameZone).GetField(name, Any)!.GetValue(zone)!;
+            (ServerBot Bot, Unit Unit) BotHero(string heroId)
+            {
+                var id = GameZone.FirstBotPlayerId + 900 + nextId++; var key = Catalogue.Key(heroId);
+                players[id] = new PlayerLobbyState { PlayerId = id, Team = TeamType.Team1, Hero = key, Nickname = heroId, Devices = [], DeviceLevels = [], Perks = [] };
+                dbPlayers[id] = new PlayerData { PlayerId = id, Role = PlayerRole.User };
+                var u = OnZone(() => (Unit)Call("CreatePlayerUnit", id, new ServiceZone(new NullSender()))!);
+                botsField.Clear();
+                var b = new ServerBot(id, key, TeamType.Team1, "[BOT] " + heroId, 500 + (int)nextId);
+                typeof(ServerBot).GetField("_nextStationCheck", Any)!.SetValue(b, 1e9f);
+                botsField[id] = b;
+                return (b, u);
+            }
+            void Remove(Unit d) => OnZone(() => { d.IsDead = true; Call("RemoveUnitFromOctree", d.Id); return true; });
+            float Fire(Unit device, Unit victim, Vector3 victimAt, float seconds, Action? each = null, int sleepMs = 5)
+            {
+                Revive(victim); Place(victim, victimAt);
+                OnZone(() => { Call("RemoveUnitFromOctree", victim.Id); Call("AddUnitToOctree", victim, victim.Transform); return true; });
+                var hp0 = victim.HealthPercentage;
+                for (var t = 0f; t < seconds && !victim.IsDead; t += 0.05f)
+                {
+                    OnZone(() => { Place(victim, victimAt); each?.Invoke(); Call("StepBotDeviceWeapons", 0.05f); return true; });
+                    Thread.Sleep(sleepMs);
+                }
+                return hp0 - (victim.IsDead ? 0f : victim.HealthPercentage);
+            }
+            foreach (var deviceId in new[] { "unit_device_engineer_turret", "unit_device_hunter_tiki" })
+            {
+                var (_, owner) = BotHero("unit_hero_engineer");
+                Stage((owner, at + new Vector3(-4f, 0f, -4f)));
+                var device = Device(deviceId, owner, at);
+                var shots0 = Counter("BotDeviceShots");
+                // In range and ahead of it (a tiki reaches 5 m within a 30 degree arc of the way it faces).
+                var td = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key(deviceId))!.Data as UnitDataTurret;
+                var range = td?.AttackRange ?? 5f;
+                var away = MathF.Min(7f, range - 1f);
+                var lost = Fire(device, rival, at + new Vector3(0f, 0f, away), 5f);
+                var shots = Counter("BotDeviceShots") - shots0;
+                Console.WriteLine($"{deviceId}: target {device.TurretTargetId}, shots {shots}, rival lost {lost:0.00} of its health, dead {rival.IsDead}");
+                Check(shots > 0 && lost > 0f, $"a bot's {deviceId} fires at an enemy hero {away:0} m ahead and hurts it ({shots} shots, -{lost:0.00})");
+                if (td is { AzimuthAngle: < 360f })
+                {
+                    var behind = Counter("BotDeviceShots");
+                    Fire(device, rival, at + new Vector3(0f, 0f, -away), 2f);
+                    Check(Counter("BotDeviceShots") == behind, $"a bot's {deviceId} ignores an enemy behind its {td.AzimuthAngle:0} degree arc");
+                }
+                Remove(device);
+            }
+            {
+                var (_, owner) = BotHero("unit_hero_magnus");
+                Stage((owner, at + new Vector3(-4f, 0f, -4f)));
+                var coil = Device("unit_device_magnus_tesla_coil", owner, at);
+                OnZone(() => { coil.UpdateData(new UnitUpdate { TeslaCharge = TeslaChargeType.SelfCharge }); return true; });
+                var reports0 = Counter("BotTeslaReports");
+                var lost = Fire(coil, rival, at + new Vector3(0f, 0f, 4f), 3f);
+                Console.WriteLine($"tesla coil: reports {Counter("BotTeslaReports") - reports0}, rival lost {lost:0.00}");
+                Check(Counter("BotTeslaReports") > reports0 && lost > 0f, $"a bot's charged tesla coil zaps an enemy hero 4 m away (-{lost:0.00})");
+                Remove(coil);
+            }
+            {
+                var (b, me) = BotHero("unit_hero_cogwheel");
+                var p = at + new Vector3(0f, 0f, 8f);   // where the plain volley check above casts
+                Stage((me, at));
+                var mortar = Device("unit_device_cogwheel_mortar", me, at + new Vector3(-2f, 0f, -2f));
+                me.AbilityCharges = 1;
+                var shells0 = Counter("BotMortarShells");
+                var lost = Fire(mortar, rival, p, 6f, () => b.Tick(botZone, 0.05f), 40);   // the zone delays each mortar in real time
+                Console.WriteLine($"cogwheel volley from a bot's mortar: casts {b.AbilityCasts}, shells {Counter("BotMortarShells") - shells0}, rival lost {lost:0.00}");
+                var nearOwn = typeof(ServerBot).GetMethod("NearOwnBase", Any)!;
+                Console.WriteLine($"  volley debug: mode {b.LastMode}, charges {me.AbilityCharges}, not ready {b.AbilityNotReady}, refused {b.AbilityRefused}, rival dead {rival.IsDead}, rival near own base {OnZone(() => (bool)nearOwn.Invoke(b, [botZone, p, 15f])!)}, " +
+                                  $"own cubes {string.Join(" ", OnZone(() => botZone.Objectives().Where(o => o.Team == me.Team).Select(o => Vector3.Distance(BotBuilder.FootprintCentre(o), p).ToString("0")).ToList()))}");
+                Check(b.AbilityCasts > 0 && Counter("BotMortarShells") > shells0, $"a bot Cogwheel's volley fires his mortar's shell ({Counter("BotMortarShells") - shells0} shells)");
+                Remove(mortar);
+            }
+        }
+
+        // I. Enemy bombs (2026-12-08 owner): with the fuse nearly out the bot leaves the blast; with time on the fuse it
+        //    digs the bomb. And a dead bot respawns at its team's spawn nearest its front cube (a respawn point built
+        //    there) instead of always at the base.
+        {
+            phaseObj.PhaseType = ZonePhaseType.Assault;
+            // A bomb that goes off breaks the ground around it; the map is put back afterwards for the later sections.
+            var mapData = (byte[])typeof(MapBinary).GetField("_data", Any)!.GetValue(mb)!;
+            var stabilityData = (byte[])typeof(MapBinary).GetField("_stabilityData", Any)!.GetValue(mb)!;
+            var mapBefore = OnZone(() => ((byte[])mapData.Clone(), (byte[])stabilityData.Clone()));
+            void Fuse(Unit bomb, float seconds) => OnZone(() =>
+            {
+                bomb.UpdateData(new UnitUpdate { BombTimeoutEnd = (ulong)DateTimeOffset.Now.AddSeconds(seconds).ToUnixTimeMilliseconds() });
+                return true;
+            });
+            {
+                var (b, me) = Hero("unit_hero_sarge_stone");
+                Stage((me, at + new Vector3(1.5f, 0f, 0f)), (rival, far));
+                var bomb = Device("unit_device_generic_bomb", rival, at);
+                Fuse(bomb, 1.5f);
+                var radius = BotBuilder.SplashOf(bomb.BombUnitData?.TriggerEffect)?.Radius ?? 0f;
+                for (var t = 0f; t < 2.5f; t += 0.05f) { OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2); }
+                var away = Vector2.Distance(new Vector2(me.Transform.Position.X, me.Transform.Position.Z), new Vector2(at.X, at.Z));
+                Console.WriteLine($"bomb about to blow: escapes {b.BombEscapes}, {away:0.0} m from it (blast {radius:0.0} m), mode {b.LastMode}");
+                Check(b.BombEscapes > 0 && away > radius, $"with the fuse nearly out the bot leaves the blast ({away:0.0} m from the bomb, blast {radius:0.0} m)");
+                OnZone(() => { bomb.IsDead = true; Call("RemoveUnitFromOctree", bomb.Id); return true; });
+
+                var safeBomb = Device("unit_device_generic_bomb", rival, at + new Vector3(0f, 0f, 6f));
+                Fuse(safeBomb, 30f);
+                Stage((me, at), (rival, far));
+                var digs0 = b.DeviceDigs; var escapes0 = b.BombEscapes;
+                for (var t = 0f; t < 10f && !safeBomb.IsDead; t += 0.05f) { OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(2); }
+                Console.WriteLine($"bomb with a safe fuse: digs {b.DeviceDigs - digs0}, dead {safeBomb.IsDead}, escapes {b.BombEscapes - escapes0}, mode {b.LastMode}");
+                Check(b.DeviceDigs > digs0 && b.BombEscapes == escapes0, $"with time on the fuse the bot digs the bomb ({b.DeviceDigs - digs0} dig hits) instead of fleeing");
+                OnZone(() => { safeBomb.IsDead = true; Call("RemoveUnitFromOctree", safeBomb.Id); return true; });
+            }
+            {
+                var (_, owner) = Hero("unit_hero_sarge_stone");
+                var cube = BotBuilder.FootprintCentre(front1);
+                var spawnAt = OnZone(() => new BotGrid(mb, TeamType.Team1).SurfaceAt(cube + new Vector3(-6f, 6f, 0f), 0f, 12)) is { } sy
+                    ? new Vector3(MathF.Floor(cube.X - 6f) + 0.5f, sy, MathF.Floor(cube.Z) + 0.5f) : cube + new Vector3(-6f, 0f, 0f);
+                var respawn = Device("unit_device_generic_respawn_point", owner, spawnAt);
+                var chosen = OnZone(() => (uint?)typeof(GameZone).GetMethod("BotSpawnFor", Any)!.Invoke(zone, [TeamType.Team1]));
+                Console.WriteLine($"bot spawn: respawn point {respawn.SpawnId} at {spawnAt}, chosen {chosen}");
+                Check(respawn.SpawnId != null && chosen == respawn.SpawnId, $"a dead bot respawns at the respawn point built by its front cube ({chosen})");
+                OnZone(() => { respawn.IsDead = true; Call("RemoveUnitFromOctree", respawn.Id); return true; });
+            }
+            // A team ping sends the nearest bot of the pinger's team there (no enemy about), and it stops on arrival.
+            {
+                var (b, me) = Hero("unit_hero_engineer");
+                Stage((me, at));
+                var rivalWasDead = rival.IsDead;
+                OnZone(() => { rival.IsDead = true; return true; });
+                var g = new BotGrid(mb, TeamType.Team1);
+                var pingAt = at;
+                foreach (var off in new[] { new Vector3(10f, 0f, 0f), new Vector3(-10f, 0f, 0f), new Vector3(0f, 0f, 10f), new Vector3(0f, 0f, -10f), new Vector3(8f, 0f, 6f) })
+                    if (OnZone(() => g.SurfaceAt(at + off + Vector3.UnitY * 4f, 0f, 10)) is { } sy)
+                    { pingAt = new Vector3(MathF.Floor(at.X + off.X) + 0.5f, sy, MathF.Floor(at.Z + off.Z) + 0.5f); break; }
+                var heard = OnZone(() => zone.HearTeamPing(GameZone.FirstBotPlayerId + 5000, TeamType.Team1, pingAt));
+                var start = Vector3.Distance(me.Transform.Position, pingAt);
+                for (var t = 0f; t < 15f && b.PingsReached == 0; t += 0.05f) { OnZone(() => { b.Tick(botZone, 0.05f); return true; }); Thread.Sleep(1); }
+                var end = Vector3.Distance(me.Transform.Position, pingAt);
+                Console.WriteLine($"ping: heard {heard}, {start:0.0} -> {end:0.0} m, reached {b.PingsReached}, goal {b.PingGoal}, mode {b.LastMode}");
+                Check(heard == 1 && b.PingsHeard == 1 && b.PingsReached == 1 && end <= ServerBot.PingArrive + 0.5f && b.PingGoal == null,
+                    $"a bot goes to a team ping ({start:0.0} -> {end:0.0} m) and drops it on arrival");
+                OnZone(() => { rival.IsDead = rivalWasDead; return true; });
+            }
+            // A metal fence is passable on its card but a wall on the client: the bot grid neither walks into it nor
+            // treats it as open, and stands on a platform.
+            {
+                ushort IdOf(string key) => Databases.Catalogue.GetCard<CardBlock>(Catalogue.Key(key))!.BlockId;
+                var g = new BotGrid(mb, TeamType.Team1);
+                var cell = Enumerable.Range(0, mb.SizeY - 2).Select(y => (X: (int)at.X, Y: y, Z: (int)at.Z)).First(c => mb[c.X, c.Y, c.Z].IsAir && !mb[c.X, c.Y - 1, c.Z].IsAir);
+                var results = new List<string>();
+                foreach (var key in new[] { "block_fence_metal", "block_platform", "block_railing" })
+                {
+                    var id = IdOf(key);
+                    var (open, floor) = OnZone(() =>
+                    {
+                        var blk = mb[cell.X, cell.Y, cell.Z];
+                        blk.Id = id;
+                        var r = (g.Clear(cell.X, cell.Y, cell.Z), g.Supports(cell.X, cell.Y, cell.Z));
+                        blk.Id = 0;
+                        return r;
+                    });
+                    results.Add($"{key} open {open} floor {floor}");
+                    Check(!open && floor, $"bots treat {key} as a wall and a floor, not an open cell (open {open}, floor {floor})");
+                }
+                Console.WriteLine("prefab blocks: " + string.Join("; ", results));
+            }
+            OnZone(() => { mapBefore.Item1.CopyTo(mapData, 0); mapBefore.Item2.CopyTo(stabilityData, 0); return true; });
         }
 
         // F. Vander zaps his team's tesla coil to charge it when no enemy is around.
@@ -1541,7 +1818,15 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
             Check(singles >= 2 && b.FleeingThrows == 0, $"with no smoke bomb left, at a still enemy 9 m out he throws single stars ({singles}), no triples");
         }
         {
-            // Hurt with an enemy close and no nest to vanish to: the smoke bomb away from him.
+            // Hurt with an enemy close and no nest to vanish to: the smoke bomb away from him. Devices the earlier
+            // build sections left about (a smoke trap stood on the landing) are cleared first, quietly.
+            OnZone(() =>
+            {
+                foreach (var u in botZone.TeamDevices(TeamType.Team1).Concat(botZone.TeamDevices(TeamType.Team2))
+                             .Where(u => !u.IsDead && !botZone.Objectives().Contains(u) && Vector3.Distance(u.Transform.Position, at) < 15f).ToList())
+                { u.IsDead = true; Call("RemoveUnitFromOctree", u.Id); }
+                return true;
+            });
             var (b, me) = Hero("unit_hero_ninja");
             var log = new List<string>(); b.OnEvent = log.Add;
             var p = at + new Vector3(0f, 0f, 3f);

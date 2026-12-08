@@ -131,6 +131,9 @@ public partial class Unit
 
     public TimeSpan TimeSinceCreated => DateTimeOffset.Now - CreationTime;
 
+    // Seconds until a bomb's fuse runs out (negative once it has), or null for a unit with no running fuse.
+    public float? BombSecondsLeft => _bombTimeoutEnd is { } end ? (float)(end - DateTimeOffset.Now).TotalSeconds : null;
+
     public bool IsFuseExpired => _bombTimeoutEnd.HasValue && !IsBuff(BuffType.Disabled) &&
                                  DateTimeOffset.Now >= _bombTimeoutEnd;
 

@@ -330,7 +330,7 @@ public sealed class ServerBot
         bool Ok(Unit u)
         {
             var d = Vector3.Distance(eye, Point(u));
-            return d >= r.Min && d <= r.Max && grid.Visible(eye, u.GetMidpoint());
+            return d >= r.Min && d <= r.Max && grid.Visible(eye, u.GetMidpoint()) && !(r.AvoidOwnBase > 0f && NearOwnBase(zone, Point(u), r.AvoidOwnBase));
         }
         Unit? pick = null;
         if (r.Targets != "devices")
@@ -343,6 +343,19 @@ public sealed class ServerBot
         return pick == null ? null
             : new AbilityPlan(Point(pick), pick, $"{(pick.PlayerId != null ? "hero " + pick.PlayerId : "device " + pick.Key)} at {Vector3.Distance(eye, Point(pick)):0.0} m");
     }
+
+    // A point inside the team's base: within `radius` of one of its living cubes, or beside one of its devices. A
+    // volley there would shell the team's own blocks and devices.
+    private bool NearOwnBase(IBotZone zone, Vector3 point, float radius)
+    {
+        static float Flat(Vector3 v) => new Vector2(v.X, v.Z).Length();
+        if (zone.Objectives().Any(o => o.Team == Team && !o.IsDead && Flat(BotBuilder.FootprintCentre(o) - point) <= radius)) return true;
+        // Built devices only (device_type device or hero), not effect units such as an acid cloud or a lightning cage.
+        return zone.TeamDevices(Team).Any(u => !u.IsDead && u.UnitCard?.DeviceType is DeviceType.Device or DeviceType.Hero &&
+                                               Flat(u.Transform.Position - point) <= OwnDeviceClearance);
+    }
+    public const float OwnDeviceClearance = 5f;
+
 
     private AbilityPlan? TriggerPlan(IBotZone zone, Unit me, BotGrid grid, BotProfileRule r, bool holding)
     {
@@ -493,7 +506,9 @@ public sealed class ServerBot
                 var (index, count) = IsHealer(me) ? HealerSlot(zone) : (-1, 0);
                 Builder.Plan(zone, me, grid, PlayerId, index, count);
             }
-            else if (Builder.Done) Builder.Extend(zone, me, grid, PlayerId);   // time left: thicken the wall, don't idle
+            // Time left: thicken the wall, then improve the base (mortars, stations, turrets, traps, radars, cube
+            // armour) while resource lasts; only then wait behind the wall.
+            else if (Builder.Done && !Builder.Extend(zone, me, grid, PlayerId)) Builder.Improve(zone, me, grid, PlayerId);
             DriveBuilder(zone, me, grid, dt, "build");
             return;
         }
@@ -502,9 +517,12 @@ public sealed class ServerBot
             _buildPhase = null;
             if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
         }
+        if (EvadeBombs(zone, me, grid, dt)) return;
         UpdateRetreat(zone, me);
         if (!_retreating && !FreeForAll && MaintainStations(zone, me, grid, dt)) return;
         if (!_retreating && !FreeForAll && MaintainForward(zone, me, grid, dt)) return;
+        if (!_retreating && MaintainIce(zone, me, grid, dt)) return;
+        if (!_retreating && FollowPing(zone, me, grid, dt)) return;
 
         NoteThreat(me);
         UseAbility(zone, me, grid);
@@ -815,7 +833,8 @@ public sealed class ServerBot
                 {
                     if (Resting(rule) || rule.WhenEmpty && !OtherModeEmpty(gear, t)) continue;
                     var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat, attackTargets, logic.Tool,
-                        rule.Intent == "charge_device" ? Chargeable(zone) : null, devicePriority);
+                        rule.Intent == "charge_device" ? Chargeable(zone) : null, devicePriority,
+                        u => _shotBlockedUntil.TryGetValue(u.Id, out var until) && _clock < until);
                     if (c == null) continue;
                     c.Gear = g; c.Tool = t; c.Label = key + "#" + rule.Fire + "#" + rule.Intent;
                     if (g == CurrentGearIndex(me)) c.Score *= 1.05f;
@@ -827,8 +846,11 @@ public sealed class ServerBot
             }
         }
         if (!_retreating && CubeChoice(zone, me, enemies) is { } cubeHit) best = cubeHit;
-        // A device within a few steps: the dig tool on it, as a player would tear a turret down.
-        if (!_retreating && DeviceDig(me, eye, grid, devicePriority) is { } dig && (best == null || dig.Score > best.Score)) best = dig;
+        // An enemy device within DeviceDigWalk: the dig tool on it, walked up to, as a player tears a turret down
+        // (2026-12-08 owner: always dig devices; shoot them only from further away). It takes over from any shot at
+        // a device or the cube; an enemy hero still comes first.
+        if (!_retreating && DeviceDig(me, eye, grid, devicePriority) is { } dig &&
+            (best == null || best.Target is { PlayerId: null } bt && !bt.IsCombatPracticeTarget || dig.Score > best.Score)) best = dig;
         // An enemy hero showing up nearby ends work on the cube at once.
         if (_current?.Target is { } onCube && IsObjective(onCube) && (EnemyNearby(me, enemies) || best?.Target != onCube)) _current = null;
         (_healGoal, _healRule) = best == null ? HurtAllyToReach(me, allies, defaults) : (null, null);
@@ -873,7 +895,7 @@ public sealed class ServerBot
 
     private static Choice? Evaluate(BotProfileRule r, Unit me, List<Unit> enemies, List<Unit> allies, Vector3 eye, BotGrid grid,
         BotProfileDefaults defaults, Unit? threat = null, List<Unit>? attackTargets = null, Tool? tool = null, List<Unit>? devices = null,
-        Dictionary<Unit, float>? devicePriority = null)
+        Dictionary<Unit, float>? devicePriority = null, Func<Unit, bool>? shotBlocked = null)
     {
         var c = new Choice { Rule = r };
         var nearestEnemy = enemies.Count == 0 ? float.MaxValue : enemies.Min(e => Vector3.Distance(me.Transform.Position, e.Transform.Position));
@@ -886,6 +908,7 @@ public sealed class ServerBot
                 {
                     if (e.PlayerId == null && !CanDamage(tool, e)) continue;   // e.g. Vander's gloves cannot hurt a cube
                     if (r.Fleeing && !Fleeing(me, e)) continue;
+                    if (splash <= 0f && shotBlocked?.Invoke(e) == true) continue;   // its shots kept hitting a wall: move first
                     var d = Vector3.Distance(me.Transform.Position, e.Transform.Position);
                     var fit = RangeFit(r, d);
                     if (fit <= 0f) continue;
@@ -1077,7 +1100,7 @@ public sealed class ServerBot
         var sprintSpeed = me.PlayerUnitData?.SprintSpeed ?? 0f;
         var firing = target != null && target.Id != me.Id && _current != null;
         var reactBlind = mode == "react" && Threat is { } blindTo && !grid.Visible(Eye(me), blindTo.GetMidpoint());
-        var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" or "objective" or "stations" or "forward" or "cut-tree" or "retreat" || reactBlind) && sprintSpeed > 0f;
+        var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" or "objective" or "stations" or "forward" or "cut-tree" or "retreat" or "ping" or "evade-bomb" || reactBlind) && sprintSpeed > 0f;
         var speed = sprint
             ? MathF.Max(1f, sprintSpeed * MathF.Max(0f, 1f + me.GetBuff(BuffType.SprintSpeed)))
             : MathF.Max(1f, (me.PlayerUnitData?.RunSpeed ?? 3.5f) * MathF.Max(0f, 1f + me.GetBuff(BuffType.RunSpeed)));
@@ -1366,6 +1389,22 @@ public sealed class ServerBot
         var dirs = BotAim.Fire(_random, AimProfile.Human, AimDirection(eye, aimPoint, speed, gravity), _aim, _bloom, gear.Card.ConeOfFire,
             bloomPerShot, bullets, Vector3.Distance(eye, aimPoint), _clock, tool is ToolMelee);
         if (dirs == null) return;   // letting the bloom settle
+        // The shot as it will fly (an arc for a shell): one that would end in a wall short of the target is held, as a
+        // player waits for a clear line; held for BlockedHold, the target counts as out of sight for a while and the
+        // bot moves for a line instead (2026-12-08 owner: Cogwheel's shots kept hitting walls).
+        if (c.Gear > 0 && c.AimAt == null && tool is not ToolMelee && c.Rule.Intent != "heal_ally" &&
+            ShotEndsShort(grid, eye, dirs[0], speed, gravity, aimPoint, SplashRadius(tool)))
+        {
+            ShotsHeldBlocked++;
+            if (_blockedTarget != c.Target.Id) { _blockedTarget = c.Target.Id; _blockedSince = _clock; }
+            else if (_clock - _blockedSince > BlockedHold)
+            {
+                _shotBlockedUntil[c.Target.Id] = _clock + BlockedForget; _blockedTarget = null;
+                _current = null; _nextDecision = _clock;
+            }
+            return;
+        }
+        _blockedTarget = null;
         var allies = c.Rule.Intent == "heal_ally";
         if (tool is ToolShot { Bullet: ToolBulletUnitProjectile unitBullet } orbShot)
         {
@@ -1486,6 +1525,8 @@ public sealed class ServerBot
     }
 
     // The bot's smoke bomb landed: move to it as the client does, on open ground just short of the hit.
+    private const int TeleportFall = 8;
+
     private void LandTeleport(IBotZone zone, Vector3 hit, Vector3 velocity)
     {
         var me = zone.PlayerUnit(PlayerId);
@@ -1496,7 +1537,8 @@ public sealed class ServerBot
         for (var step = 0.7f; step <= 4f; step += 0.5f)
         {
             var at = hit + back * step;
-            if (!grid.SettleStandable(at - Vector3.UnitY * 1.0f, out var x, out var y, out var z)) continue;
+            // The client puts the hero at the smoke and lets them fall: the ground well below an airborne hit counts.
+            if (!grid.SettleStandable(at - Vector3.UnitY * 1.0f, TeleportFall, 3, out var x, out var y, out var z)) continue;
             var feet = new Vector3(at.X, grid.SurfaceAt(new Vector3(at.X, y + 0.5f, at.Z), 0.6f) ?? y, at.Z);
             if (!grid.BodyClear(feet)) feet = new Vector3(x + 0.5f, grid.SurfaceAt(new Vector3(x + 0.5f, y + 0.5f, z + 0.5f), 0.6f) ?? y, z + 0.5f);
             if (!grid.BodyClear(feet)) continue;
@@ -1506,7 +1548,7 @@ public sealed class ServerBot
             OnEvent?.Invoke($"teleport: hit {hit.X:0.0},{hit.Y:0.0},{hit.Z:0.0}, landed at {feet.X:0.0},{feet.Y:0.0},{feet.Z:0.0}");
             return;
         }
-        OnEvent?.Invoke("teleport: no open ground at the landing");
+        OnEvent?.Invoke($"teleport: no open ground at the landing (hit {hit.X:0.0},{hit.Y:0.0},{hit.Z:0.0}, back {back.X:0.0},{back.Z:0.0})");
     }
 
     private static (float Speed, float Gravity, Key? Projectile, float Timeout, bool HitOnTimeout, float Radius) Ballistics(Tool tool)
@@ -1533,7 +1575,7 @@ public sealed class ServerBot
     }
 
     // A projectile card's flight: gravity (a grenade's is the world's), timeout and trigger radius.
-    private static (float Gravity, float Timeout, bool HitOnTimeout, float Radius) ProjectileFlight(Key projectileKey)
+    internal static (float Gravity, float Timeout, bool HitOnTimeout, float Radius) ProjectileFlight(Key projectileKey)
     {
         var card = Databases.Catalogue.GetCard<CardProjectile>(projectileKey);
         var gravity = card?.Behaviour switch
@@ -1582,12 +1624,12 @@ public sealed class ServerBot
         ZoneTransformHelper.PackToShort(float.RadiansToDegrees(pitch)),
         ZoneTransformHelper.PackToShort(float.RadiansToDegrees(yaw)), (short)0);
 
-    private static Vector3s LookEuler(Vector3 dir) =>
+    internal static Vector3s LookEuler(Vector3 dir) =>
         BotRotation(MathF.Atan2(dir.X, dir.Z), -MathF.Asin(Math.Clamp(dir.Y, -1f, 1f)));
 
 
     // A unit's hit box: its card size around its midpoint.
-    private static bool HitsUnit(Unit u, Vector3 a, Vector3 b, float radius, out Vector3 point)
+    internal static bool HitsUnit(Unit u, Vector3 a, Vector3 b, float radius, out Vector3 point)
     {
         var size = u.UnitCard?.Size;
         var half = new Vector3((size?.x ?? 1) * 0.5f + radius, (size?.y ?? 2) * 0.5f + radius, (size?.z ?? 1) * 0.5f + radius);
@@ -1617,6 +1659,14 @@ public sealed class ServerBot
             if (!Shootable(d)) continue;
             var distance = Vector3.Distance(me.Transform.Position, d.Transform.Position);
             if (distance > 45f) continue;
+            if (d.BombUnitData is { } bomb)
+            {
+                // A bomb: torn down first while its fuse leaves time to; one that goes off when hit is shot only from
+                // outside its blast; one about to go off is left alone (EvadeBombs).
+                if (BombDiggable(d, me.Transform.Position)) result[d] = 1.4f;
+                else if (bomb.TriggerOnDamage && distance > BlastRadius(d) + 1.5f && d.BombSecondsLeft is not < 2f) result[d] = 0.35f;
+                continue;
+            }
             var reach = DeviceReach(d);
             var danger = reach > 0f && distance <= reach + 1.5f && grid.Visible(d.GetMidpoint(), eye);
             result[d] = danger ? (Threat != null || _threat != null ? 1.3f : 1f) : 0.35f;
@@ -1624,19 +1674,243 @@ public sealed class ServerBot
         return result;
     }
 
-    // The dig tool on an enemy device a few steps away (a dangerous one first): walked up to, then hit.
+    public const float DeviceDigWalk = 12f;
+
+    // Yeti (2026-12-08 owner): his snowball and snow thrower share a small pool that mining refills
+    // (MiningAmmoRefill). With no enemy near he keeps an ice block of his (his hero block) close, and when his ammo is
+    // low he digs ice for it before the next fight.
+    public const float IceNear = 6f, IceLowAmmo = 0.5f, IceCheckEvery = 3f, IcePlaceEvery = 20f;
+    public int IcePlans, IceDigs;
+    private bool _icing;
+    private float _nextIceCheck, _nextIcePlace;
+
+    private static int IceSlot(Unit me)
+    {
+        foreach (var (slot, data) in me.Devices.OrderBy(kv => kv.Key))
+            if (Databases.Catalogue.GetCard<CardDevice>(data.DeviceKey) is { } device &&
+                device.DeviceKeyAtLevel(1) is { } placed && Databases.Catalogue.GetCard(placed)?.Id == "block_ice") return slot;
+        return 0;
+    }
+
+    // The share of the hero's weapon ammo (gears 1 and 2, pool plus magazine) left; 1 without limited ammo.
+    public static float AmmoFraction(Unit me)
+    {
+        float have = 0f, max = 0f;
+        for (var g = 1; g < me.Gears.Count && g <= 2; g++)
+        {
+            var specs = me.Gears[g].Card.Ammo;
+            if (specs == null) continue;
+            foreach (var a in me.Gears[g].Ammo)
+            {
+                if (a.AmmoIndex < 0 || a.AmmoIndex >= specs.Count) continue;
+                have += a.Pool + a.Mag;
+                max += (specs[a.AmmoIndex].Pool?.PoolSize ?? 0f) + (specs[a.AmmoIndex].MagSize ?? 0f);
+            }
+        }
+        return max <= 0f ? 1f : Math.Clamp(have / max, 0f, 1f);
+    }
+
+    private static (int X, int Y, int Z)? NearestIce(IBotZone zone, Vector3 pos, float radius)
+    {
+        (int, int, int)? best = null; var bestD = float.MaxValue;
+        int cx = (int)MathF.Floor(pos.X), cy = (int)MathF.Floor(pos.Y), cz = (int)MathF.Floor(pos.Z), r = (int)MathF.Ceiling(radius);
+        var map = zone.Map;
+        for (var x = cx - r; x <= cx + r; x++)
+        for (var z = cz - r; z <= cz + r; z++)
+        for (var y = cy - 2; y <= cy + 3; y++)
+        {
+            if (x < 0 || y < 0 || z < 0 || x >= map.SizeX || y >= map.SizeY || z >= map.SizeZ) continue;
+            var b = map[x, y, z];
+            if (b.IsAir || b.Card.Id != "block_ice") continue;
+            var d = Vector3.Distance(pos, new Vector3(x + 0.5f, y + 0.5f, z + 0.5f));
+            if (d <= radius && d < bestD) { bestD = d; best = (x, y, z); }
+        }
+        return best;
+    }
+
+    private bool MaintainIce(IBotZone zone, Unit me, BotGrid grid, float dt)
+    {
+        var slot = IceSlot(me);
+        if (slot == 0 || FreeForAll && !zone.CombatAllowed) return false;
+        var quiet = Threat == null && _threat == null && !EnemyNearby(me, Foes(zone));
+        if (_icing)
+        {
+            if (!quiet || Builder.Done)
+            {
+                if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
+                _icing = false; _nextIceCheck = _clock + IceCheckEvery;
+                return false;
+            }
+            DriveBuilder(zone, me, grid, dt, "ice");
+            return true;
+        }
+        if (!quiet || _maintaining || _forwarding || !zone.CombatAllowed) return false;
+        var pos = me.Transform.Position;
+        var ice = NearestIce(zone, pos, IceNear);
+        // Low on ammo: to the ice and dig it.
+        if (ice is { } cell && AmmoFraction(me) < IceLowAmmo)
+        {
+            var centre = new Vector3(cell.X + 0.5f, cell.Y + 0.5f, cell.Z + 0.5f);
+            if (ToolHitBlock(zone, me, grid, cell)) IceDigs++;
+            var reach = DigTool(me).Reach;
+            var near = Vector3.Distance(Eye(me), centre) <= reach;
+            var toward = pos - centre; toward.Y = 0f;
+            _forcedGoal = near ? null : new Vector3(cell.X + 0.5f, pos.Y, cell.Z + 0.5f) + (toward.LengthSquared() > 0.01f ? Vector3.Normalize(toward) : Vector3.UnitX) * 1.6f;
+            _forcedFace = centre; _forcedSight = 0f;
+            _current = null; _healGoal = null; _forced = true; _forcedMode = "ice";
+            if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+            else Steer(zone, me, grid, dt, null);
+            _forced = false;
+            _lastPosition = me.Transform.Position;
+            return true;
+        }
+        // No ice near: place one beside him, now and then.
+        if (ice != null || _clock < _nextIceCheck || _clock < _nextIcePlace) return false;
+        _nextIceCheck = _clock + IceCheckEvery;
+        var forward = new Vector3(MathF.Sin(_yaw), 0f, MathF.Cos(_yaw));
+        foreach (var side in new[] { 0f, 1f, -1f })
+        {
+            var at = pos + forward * 1.6f + new Vector3(forward.Z, 0f, -forward.X) * side;
+            int x = (int)MathF.Floor(at.X), z = (int)MathF.Floor(at.Z);
+            if (!BotBuilder.GroundAt(grid, x, z, (int)MathF.Floor(pos.Y + 0.1f), 2, out var y)) continue;
+            if (!Builder.PlanAt(zone, me, PlayerId, slot, (x, y, z), BotBuilder.Kind.Support, "yeti ice")) return false;
+            _icing = true; IcePlans++; _nextIcePlace = _clock + IcePlaceEvery;
+            DriveBuilder(zone, me, grid, dt, "ice");
+            return true;
+        }
+        return false;
+    }
+
+    // Team pings: a place to go (sprinting) while nothing needs fighting; dropped on arrival or when it goes stale.
+    public const float PingArrive = 3f, PingLasts = 25f;
+    public int PingsHeard, PingsReached;
+    private Vector3? _ping;
+    private float _pingUntil;
+    public Vector3? PingGoal => _ping;
+
+    public void HearPing(Vector3 position)
+    {
+        _ping = position; _pingUntil = _clock + PingLasts; PingsHeard++; _path.Clear(); _wp = 0;
+        OnEvent?.Invoke($"heard a team ping at {position}");
+    }
+
+    private bool FollowPing(IBotZone zone, Unit me, BotGrid grid, float dt)
+    {
+        if (_ping is not { } at) return false;
+        var pos = me.Transform.Position;
+        if (_clock > _pingUntil || !zone.CombatAllowed) { _ping = null; return false; }
+        if (Horizontal(pos - at) <= PingArrive && MathF.Abs(pos.Y - at.Y) <= 3f) { _ping = null; PingsReached++; return false; }
+        // Something to fight or someone to heal comes first; the ping waits (until it goes stale).
+        if (_clock >= _nextDecision) { _nextDecision = _clock + DecideEvery; Decide(zone, me, grid); }
+        if (Threat != null || _threat != null || EnemyNearby(me, Foes(zone)) || _current != null || _abilityGoal != null) return false;
+        _forcedGoal = at; _forcedFace = null; _forcedSight = 0f;
+        _current = null; _healGoal = null; _forced = true; _forcedMode = "ping";
+        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+        else Steer(zone, me, grid, dt, null);
+        _forced = false;
+        _lastPosition = me.Transform.Position;
+        return true;
+    }
+
+    public const float BlockedHold = 0.75f, BlockedForget = 2.5f;
+    public int ShotsHeldBlocked;
+    private readonly Dictionary<uint, float> _shotBlockedUntil = new();
+    private uint? _blockedTarget;
+    private float _blockedSince;
+
+    // Whether a shot leaving the eye along `dir` (falling under `gravity` at `speed`; straight when either is 0) meets
+    // a block before it reaches the target point (within `splash` of it is a hit).
+    private static bool ShotEndsShort(BotGrid grid, Vector3 eye, Vector3 dir, float speed, float gravity, Vector3 target, float splash)
+    {
+        var distance = Vector3.Distance(eye, target);
+        var slack = MathF.Max(0.6f, splash);
+        if (gravity <= 0f || speed <= 0f)
+            return grid.FirstBlocked(eye, eye + dir * distance) is { } wall && Vector3.Distance(wall, target) > slack;
+        var flat = new Vector2(target.X - eye.X, target.Z - eye.Z).Length();
+        var p = eye; var v = dir * speed;
+        for (var t = 0f; t < 3f; t += 0.02f)
+        {
+            var next = p + v * 0.02f; v -= Vector3.UnitY * gravity * 0.02f;
+            if (grid.FirstBlocked(p, next) is { } hit) return Vector3.Distance(hit, target) > slack;
+            p = next;
+            if (new Vector2(p.X - eye.X, p.Z - eye.Z).Length() >= flat) return false;
+        }
+        return false;
+    }
+
+    // Enemy bombs (2026-12-08 owner): dug while the fuse leaves time to walk over, dig and still get clear; with the
+    // fuse nearly out, the bot leaves the blast instead.
+    public const float BombDigMargin = 5f, BombRunSpeed = 4f, BombFleeMargin = 2f;
+    public int BombEscapes;
+    private uint? _evading;
+    private Vector3? _evadeTo;
+
+    private static float BlastRadius(Unit bomb) => BotBuilder.SplashOf(bomb.BombUnitData?.TriggerEffect)?.Radius ?? 4f;
+
+    // Seconds the bot needs to get clear of the bomb's blast from `pos`, plus a moment to react.
+    private static float EscapeSeconds(Unit bomb, Vector3 pos) =>
+        MathF.Max(0f, BlastRadius(bomb) + 2f - Horizontal(pos - bomb.Transform.Position)) / BombRunSpeed + 1f;
+
+    private static bool BombDiggable(Unit bomb, Vector3 pos) =>
+        bomb.BombUnitData is { TriggerOnDamage: false } && !bomb.IsBuff(BuffType.Disabled) &&
+        (bomb.BombSecondsLeft is not { } left || left > EscapeSeconds(bomb, pos) + BombDigMargin);
+
+    // Inside an enemy bomb's blast with its fuse nearly out: walk clear of it (as a placed breach charge is left).
+    private bool EvadeBombs(IBotZone zone, Unit me, BotGrid grid, float dt)
+    {
+        var pos = me.Transform.Position;
+        Unit? danger = null;
+        foreach (var b in EnemyDevices(zone))
+        {
+            if (b.BombUnitData == null || b.IsDead || b.IsBuff(BuffType.Disabled) || b.BombSecondsLeft is not { } left || left < -1f) continue;
+            var reach = BlastRadius(b) + 1.5f;
+            var to = pos - b.Transform.Position;
+            if (Horizontal(to) > reach || MathF.Abs(to.Y) > reach) continue;
+            if (left > EscapeSeconds(b, pos) + BombFleeMargin) continue;
+            if (danger == null || left < danger.BombSecondsLeft) danger = b;
+        }
+        if (danger == null)
+        {
+            if (_evading != null) { _evading = null; _evadeTo = null; _path.Clear(); _wp = 0; }
+            return false;
+        }
+        var bombAt = danger.Transform.Position;
+        var safe = BlastRadius(danger) + 2f;
+        if (_evading != danger.Id || _evadeTo == null)
+        {
+            _evading = danger.Id; BombEscapes++;
+            var away = pos - bombAt; away.Y = 0f;
+            _evadeTo = RetreatSpot(grid, pos, bombAt, bombAt, safe) ??
+                       pos + (away.LengthSquared() > 0.01f ? Vector3.Normalize(away) : Vector3.UnitX) * safe;
+            _path.Clear(); _wp = 0;
+            OnEvent?.Invoke($"bomb {danger.UnitCard?.Id} at {bombAt} goes off in {danger.BombSecondsLeft:0.0} s: clearing its blast to {_evadeTo}");
+        }
+        if (me.CurrentChannelData != null) zone.EndChannel(PlayerId);
+        LoopOff(zone);
+        _forcedGoal = _evadeTo; _forcedFace = null; _forcedSight = 0f;
+        _current = null; _healGoal = null; _forced = true; _forcedMode = "evade-bomb";
+        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+        else Steer(zone, me, grid, dt, null);
+        _forced = false;
+        _lastPosition = me.Transform.Position;
+        LastMode = "evade-bomb";
+        return true;
+    }
+
+    // The dig tool on an enemy device within DeviceDigWalk (a dangerous one first): walked up to, then hit.
     private Choice? DeviceDig(Unit me, Vector3 eye, BotGrid grid, Dictionary<Unit, float> devicePriority)
     {
         if (devicePriority.Count == 0) return null;
         var (index, reach, damage) = DigTool(me);
         if (reach <= 0f || damage <= 0f) return null;
         _digRule ??= new BotProfileRule { Hero = "", Gear = "dig", Fire = index == 0 ? "primary" : "alt", Intent = "attack",
-            Min = 0f, Best = reach, Max = reach + 3f, Weight = 1.3f, Note = "dig tool on an enemy device" };
+            Min = 0f, Best = reach, Max = reach + DeviceDigWalk, Weight = 1.3f, Note = "dig tool on an enemy device" };
         Choice? best = null;
         foreach (var (d, priority) in devicePriority)
         {
             var distance = Vector3.Distance(me.Transform.Position, d.Transform.Position);
             if (distance > _digRule.Max || !CanDamage(me.Gears[0].GetTool(index)?.Tool, d) || !grid.Visible(eye, d.GetMidpoint())) continue;
+            if (d.BombUnitData != null && !BombDiggable(d, me.Transform.Position)) continue;
             var score = _digRule.Weight * RangeFit(_digRule, distance) * MathF.Max(priority, 0.8f);
             if (best == null || score > best.Score)
                 best = new Choice { Rule = _digRule, Gear = 0, Tool = index, Target = d, Score = score, Label = "dig#device" };
@@ -1817,6 +2091,11 @@ public sealed class ServerBot
 
     private float _nextBlockHit;
 
+    // The next shot of a held trigger, on the client's fixed cadence (ToolLogicShot: start + n x interval): counted
+    // from when this one was due, not from the tick that sent it, so tick lag never slows a held dig or burst. After a
+    // pause the cadence starts again from now.
+    private float NextCycle(float due, float interval) => _clock - due < 0.25f && due > 0f ? due + interval : _clock + interval;
+
     // One dig-tool hit on a block, as a player's client makes it: switch to the tool gear, cast at the block and report
     // the hit where the shot lands in it. ApplyInstEffect damages the block at InsidePoint + Normal, so the normal is
     // zero (an outward one moved the hit into the air in front of the block). True when a hit was sent.
@@ -1845,7 +2124,7 @@ public sealed class ServerBot
         zone.Cast(PlayerId, new CastData { ToolIndex = toolIndex, ShotPos = eye, Shots = [new ShotData { ShotId = id, TargetPos = centre }] });
         zone.Hit(NowMs(), id, new HitData { InsidePoint = hitAt + dir * 0.05f, OutsideShift = BlockShift.None, Normal = Vector3s.Zero, TargetId = null, Crit = false });
         var timing = me.Gears[0].GetTool(toolIndex)?.Tool switch { ToolShot s => s.Timing, ToolMelee m => m.Timing, _ => null };
-        _nextBlockHit = _clock + Math.Max(0.15f, timing?.AttackTime ?? 0.4f);
+        _nextBlockHit = NextCycle(_nextBlockHit, Math.Max(0.15f, timing?.AttackTime ?? 0.4f));
         return true;
     }
 
@@ -1861,7 +2140,7 @@ public sealed class ServerBot
     private bool _working, _planWork, _stairPlanned;
     public int Digs, StairCrates, WorkAborts, WorkPlans;
 
-    private static bool WorkMode(string mode) => mode is "hunt" or "objective" or "to-heal" or "retreat" or "stations" or "build" or "forward" or "cut-tree";
+    private static bool WorkMode(string mode) => mode is "hunt" or "objective" or "to-heal" or "retreat" or "stations" or "build" or "forward" or "cut-tree" or "ping";
 
     // The bot is at a work waypoint: dig or place, and hold still. Returns the point to face, or null when there is no
     // work here (walk on).

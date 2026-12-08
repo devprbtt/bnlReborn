@@ -1300,6 +1300,7 @@ public partial class GameZone : Updater
         _lastTeamPing[playerId] = now;
         team = player.Team;
         safeNormal = Vector3.Normalize(normal);
+        HearTeamPing(playerId, team, position);
         return true;
     }
 

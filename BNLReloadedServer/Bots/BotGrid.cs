@@ -43,6 +43,11 @@ public sealed class BotGrid(MapBinary map, TeamType team)
     {
         var card = block.Card;
         if (card.IsVisualSlope && block.VData != 0) return true;
+        // Solid prefab blocks (fences, railings, platforms, windows, tubes, lamps) are passable on their card, and the
+        // zone accepts a move into them, but on the client their prefab colliders stop a hero: a fence is a thin wall
+        // across the cell, a platform a slab at its top. A bot walking into them stood inside the fence (2026-12-08
+        // owner screenshot), so for movement they are walls and floors.
+        if (card.Solid && card.Visual?.Type == BlockVisualType.Prefab) return false;
         return card.Passable switch
         {
             BlockPassableType.Any => true,
@@ -375,13 +380,16 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         return null;
     }
 
-    public bool SettleStandable(Vector3 at, out int x, out int y, out int z)
+    public bool SettleStandable(Vector3 at, out int x, out int y, out int z) => SettleStandable(at, 3, 3, out x, out y, out z);
+
+    // As above, looking up to `down` cells below and `up` above (a hero teleported into the air falls to the ground).
+    public bool SettleStandable(Vector3 at, int down, int up, out int x, out int y, out int z)
     {
         x = (int)MathF.Floor(at.X); y = (int)MathF.Floor(at.Y + 0.1f); z = (int)MathF.Floor(at.Z);
-        for (var d = 0; d <= 3; d++)
+        for (var d = 0; d <= Math.Max(down, up); d++)
         {
-            if (Standable(x, y - d, z)) { y -= d; return true; }
-            if (Standable(x, y + d, z)) { y += d; return true; }
+            if (d <= down && Standable(x, y - d, z)) { y -= d; return true; }
+            if (d <= up && Standable(x, y + d, z)) { y += d; return true; }
         }
         return false;
     }
