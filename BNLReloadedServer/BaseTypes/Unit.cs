@@ -605,7 +605,7 @@ public partial class Unit
         var blockbuster = card.Id?.StartsWith("effect_blockbuster_", StringComparison.Ordinal) == true ||
                           card.Id == "effect_status_shielded_bb";
         if (source == null && blockbuster) return effect;
-        var type = card.Positive && !blockbuster ? BuffType.PositiveEffectDurationReduction : BuffType.NegativeEffectDurationReduction;
+        var type = card.Positive || blockbuster ? BuffType.PositiveEffectDurationReduction : BuffType.NegativeEffectDurationReduction;
         var reduction = IsDead && source is PersistOnDeathSource
             ? ExtractBuffs(InitialEffects.Keys).GetValueOrDefault(type)
             : GetBuff(type);
