@@ -18,7 +18,7 @@
     "scope": "public",
     "icon": "shop_perk_off_health_scavenger",
     "name": { "text": "Debuff Reducer" },
-    "description": { "text": "Timed negative effects last 35% less time. Timed positive effects, including Blockbuster pickups, last 15% less time." },
+    "description": { "text": "Timed debuffs are 35% shorter and timed buffs are 15% shorter." },
     "label": "debuff_reducer",
     "slot_type": "defensive",
     "level": 3,
