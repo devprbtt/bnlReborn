@@ -88,6 +88,7 @@ long clock = 10000;
 typeof(GameZone).GetField("_rallyClock", Any)!.SetValue(zone, (Func<long>)(() => clock));
 Field<Dictionary<uint,long>>("_rallyCombatUntil").Clear();
 var host = units[0]; var guest = units[1]; var second = units[2];
+var grounded = Field<Dictionary<uint,(Vector3 Feet, Vector3 Spawn, long At)>>("_rallyGrounded");
 void Move(Unit unit, Vector3 pos) {
     unit.Transform.Position=pos;
     Call("UnitMoved", unit, 0UL, unit.Transform, pos);
@@ -113,27 +114,35 @@ OnZone(() => {
     clock+=5000;
 
     Check(State(host)==SpawnPointLockType.ServerBlocked,"cannot spawn on yourself");
-    // Jumping keeps the spot found on the ground before take-off; flight and falls stay blocked.
+    // A jumping carrier is a spawn point while the ground under them is at most 3.5 blocks down:
+    // teammates appear on that ground beside them. Higher flight and big falls stay blocked.
     var ground=host.Transform.Position;
     Check(StateAt(out var groundSpot)==SpawnPointLockType.Free,"grounded carrier records a take-off spot");
     host.Transform.IsJump=true;host.Transform.SetLocalVelocity(new Vector3(0,6,0));
     Move(host,ground+new Vector3(0,1.5f,0));
-    Check(StateAt(out var jumpSpot)==SpawnPointLockType.Free && jumpSpot==groundSpot,"rising jump offers the take-off spot");
+    Check(StateAt(out var jumpSpot)==SpawnPointLockType.Free && jumpSpot==groundSpot,"rising jump offers the spot on the ground below");
     Move(host,ground+new Vector3(.8f,2.5f,0));clock+=1500;
-    Check(State()==SpawnPointLockType.Free,"jump apex within 1.5s and 3.5 blocks is eligible");
-    clock++;Check(State()==SpawnPointLockType.ServerBlocked,"airborne longer than 1.5s blocked");clock-=1501;
-    Move(host,ground+new Vector3(0,3.6f,0));Check(State()==SpawnPointLockType.ServerBlocked,"flying above jump height blocked");
-    Move(host,ground+new Vector3(0,-1.1f,0));Check(State()==SpawnPointLockType.ServerBlocked,"falling below take-off ground blocked");
-    Move(host,ground+new Vector3(-5,1,0));Check(State()==SpawnPointLockType.ServerBlocked,"jumping away from take-off spot blocked");
+    Check(State()==SpawnPointLockType.Free,"jump apex 2.5 blocks up is eligible");
+    clock++;Check(State()==SpawnPointLockType.Free,"a long jump over nearby ground stays eligible");clock-=1501;
+    Move(host,ground+new Vector3(0,3.4f,0));Check(State()==SpawnPointLockType.Free,"3.4 blocks above the ground is eligible");
+    Move(host,ground+new Vector3(0,3.6f,0));Check(State()==SpawnPointLockType.ServerBlocked,"flying more than 3.5 blocks up blocked");
+    Move(host,ground+new Vector3(0,-1.1f,0));Check(State()==SpawnPointLockType.ServerBlocked,"carrier inside the floor blocked");
+    Move(host,ground+new Vector3(-5,1,0));
+    Check(StateAt(out var awaySpot)==SpawnPointLockType.Free && MathF.Abs(awaySpot.Y-ground.Y)<.01f &&
+          Vector2.Distance(new Vector2(awaySpot.X,awaySpot.Z),new Vector2(host.Transform.Position.X,host.Transform.Position.Z))<1.3f,
+          $"jumping away spawns on the ground beside the carrier ({awaySpot})");
     Move(host,ground+new Vector3(0,1,0));host.Transform.IsWallClimb=true;Check(State()==SpawnPointLockType.ServerBlocked,"wall climb blocked");host.Transform.IsWallClimb=false;
+    host.Transform.IsDash=true;Check(State()==SpawnPointLockType.ServerBlocked,"dash blocked");host.Transform.IsDash=false;
+    host.Transform.IsGroundSlam=true;Check(State()==SpawnPointLockType.ServerBlocked,"ground slam blocked");host.Transform.IsGroundSlam=false;
     Move(host,ground);host.Transform.IsJump=false;host.Transform.SetLocalVelocity(new Vector3(0,2,0));
-    Check(State()==SpawnPointLockType.ServerBlocked,"grounded upward motion blocked and forgets take-off spot");
-    host.Transform.IsJump=true;Move(host,ground+new Vector3(0,1,0));
-    Check(State()==SpawnPointLockType.ServerBlocked,"jump without an eligible take-off blocked");
+    Check(State()==SpawnPointLockType.Free,"take-off with upward motion on the ground is eligible");
+    grounded.Clear();host.Transform.IsJump=true;Move(host,ground+new Vector3(0,3.6f,0));
+    Check(State()==SpawnPointLockType.ServerBlocked,"high jump without a recent take-off spot blocked");
     host.Transform.IsJump=false;Move(host,ground);host.Transform.SetLocalVelocity(Vector3.Zero);
     host.Transform.SetLocalVelocity(new Vector3(0,-1,0));Check(State()==SpawnPointLockType.Free,"standing client stick-to-ground velocity is eligible");
     host.Transform.SetLocalVelocity(new Vector3(0,-7.5f,6.5f));Check(State()==SpawnPointLockType.Free,"walking client stick-to-ground velocity is eligible");host.Transform.SetLocalVelocity(Vector3.Zero);
-    Move(host,new Vector3(8.5f,FloorTop+3,8.5f));Check(State()==SpawnPointLockType.ServerBlocked,"airborne at jump apex blocked without flag");
+    Move(host,new Vector3(8.5f,FloorTop+3,8.5f));Check(State()==SpawnPointLockType.Free,"airborne without the jump flag (stepping off, knocked up) is eligible over near ground");
+    grounded.Clear();
     Move(host,new Vector3(.2f,FloorTop+.08f,8.5f));Check(State()==SpawnPointLockType.ServerBlocked,"unsupported footprint at map edge blocked");
     Move(host,new Vector3(8.5f,FloorTop+.08f,8.5f));
     host.IsDead=true;Check(State()==SpawnPointLockType.ServerBlocked,"dead carrier blocked");host.IsDead=false;
@@ -202,13 +211,21 @@ OnZone(() => {
     Check(Vector3.Distance(guest.Transform.Position,second.Transform.Position)>.9f,"simultaneous guests never overlap");
     Check(Vector3.Distance(guest.Transform.Position,host.Transform.Position)>.9f,"guest never overlaps the carrier");
     Check(Vector3.Distance(guest.Transform.Position,host.Transform.Position)<1.3f,"guest spawns beside current carrier position");
-    // Real respawn tick while the carrier is mid-jump lands the guest at the take-off spot.
+    // Real respawn tick while the carrier is mid-jump lands the guest on the ground beside them.
     var takeOff=host.Transform.Position;clock+=100;Call("RefreshRallySpawns");
     guest.IsDead=true;guest.IsDropped=true;guest.RespawnTime=DateTimeOffset.Now.AddSeconds(-1);
     Move(guest,new Vector3(2.5f,FloorTop+.08f,12.5f));zone.ReceivedSelectSpawnPoint(guest.PlayerId!.Value,rallyId);
     host.Transform.IsJump=true;Move(host,takeOff+new Vector3(0,1.5f,0));clock+=200;Tick(3);
     Check(!guest.IsDead,"guest respawns while the carrier is jumping");
-    Check(MathF.Abs(guest.Transform.Position.Y-takeOff.Y)<.01f && Vector3.Distance(guest.Transform.Position,takeOff)<1.3f,"jump respawn lands on the take-off ground");
+    Check(MathF.Abs(guest.Transform.Position.Y-takeOff.Y)<.01f && Vector3.Distance(guest.Transform.Position,takeOff)<1.3f,"jump respawn lands on the ground under the carrier");
+    // Mid-jump far from where the carrier took off (no recent take-off spot): still spawns beside them.
+    var farAway=takeOff+new Vector3(-4,0,0);
+    guest.IsDead=true;guest.IsDropped=true;guest.RespawnTime=DateTimeOffset.Now.AddSeconds(-1);
+    Move(guest,new Vector3(2.5f,FloorTop+.08f,12.5f));zone.ReceivedSelectSpawnPoint(guest.PlayerId!.Value,rallyId);
+    grounded.Clear();Move(host,farAway+new Vector3(0,2.5f,0));clock+=200;Tick(3);
+    Check(!guest.IsDead && MathF.Abs(guest.Transform.Position.Y-farAway.Y)<.01f &&
+          Vector2.Distance(new Vector2(guest.Transform.Position.X,guest.Transform.Position.Z),new Vector2(farAway.X,farAway.Z))<1.3f,
+          $"guest respawns under a carrier mid-jump with no take-off spot ({guest.Transform.Position})");
     host.Transform.IsJump=false;Move(host,takeOff);
     return 0;
 });

@@ -70,31 +70,76 @@ public partial class GameZone
             return SpawnPointLockType.ServerBlocked;
 
         var feet = host.Transform.Position;
-        if (host.Transform.IsJump) return RallyJumpState(host, feet, out position);
         // Grounded clients always report a downward stick-to-ground velocity of at least 1m/s
-        // (PlayerMovementGroundMove), so only upward motion disqualifies; the airborne flag
-        // and the support check below reject falling carriers.
+        // (PlayerMovementGroundMove), so only upward motion, the jump flag or a missing footing
+        // count as airborne.
+        if (host.Transform.IsJump || host.Transform.GetLocalVelocity().Y > .1f || !RallySupported(feet))
+            return RallyAirborneState(host, feet, out position);
         _rallyGrounded.Remove(host.PlayerId.Value);
-        if (host.Transform.GetLocalVelocity().Y > .1f || !RallySupported(feet)) return SpawnPointLockType.ServerBlocked;
-        // Eight nearby spots, standing clearance for the arriving hero, and a clear path
-        // from the carrier prevent spawning through a wall, on a ledge, or inside a player.
+        var state = RallySearch(feet, out position);
+        if (state == SpawnPointLockType.Free) _rallyGrounded[host.PlayerId.Value] = (feet, position, _rallyClock());
+        return state;
+    }
+
+    // Eight nearby spots, standing clearance for the arriving hero, and a clear path from the
+    // given feet prevent spawning through a wall, on a ledge, or inside a player.
+    private SpawnPointLockType RallySearch(Vector3 feet, out Vector3 position)
+    {
+        position = default;
         bool playerBlocked = false;
-        foreach (var direction in new[] { Vector3.UnitX, -Vector3.UnitX, Vector3.UnitZ, -Vector3.UnitZ,
-                     new Vector3(1,0,1), new Vector3(-1,0,1), new Vector3(1,0,-1), new Vector3(-1,0,-1) })
+        foreach (var direction in RallyDirections)
         {
             var offset = Vector3.Normalize(direction) * ClassPerkCatalogue.Balance(ClassPerkCatalogue.BrawnId).SpawnDistance;
             var candidate = feet + offset;
             var spot = RallySpotState(feet, candidate);
             if (spot != SpawnPointLockType.Free) { playerBlocked |= spot == SpawnPointLockType.PlayerBlocked; continue; }
             position = candidate;
-            _rallyGrounded[host.PlayerId.Value] = (feet, candidate, _rallyClock());
             return SpawnPointLockType.Free;
         }
         return playerBlocked ? SpawnPointLockType.PlayerBlocked : SpawnPointLockType.WorldBlocked;
     }
 
-    // A short hop keeps the spot found just before take-off; long or high flight, falls and
-    // carriers that travel away from it stay blocked. The spot itself is checked again.
+    private static readonly Vector3[] RallyDirections = { Vector3.UnitX, -Vector3.UnitX, Vector3.UnitZ, -Vector3.UnitZ,
+        new(1, 0, 1), new(-1, 0, 1), new(1, 0, -1), new(-1, 0, -1) };
+
+    // How far below a jumping carrier the ground may be for teammates to spawn under them.
+    private const float RallyAirDrop = 3.5f;
+
+    // Jumping, hopping or stepping off a ledge: teammates spawn on the ground under the carrier
+    // when it is at most RallyAirDrop blocks down with a clear column up to the carrier.
+    // Otherwise (over a gap) a short hop still offers the spot found before take-off.
+    private SpawnPointLockType RallyAirborneState(Unit host, Vector3 feet, out Vector3 position)
+    {
+        position = default;
+        if (!RallyGroundBelow(feet, out var ground)) return RallyJumpState(host, feet, out position);
+        var state = RallySearch(ground, out position);
+        if (state == SpawnPointLockType.Free) return state;
+        if (RallyJumpState(host, feet, out var takeOff) != SpawnPointLockType.Free) return state;
+        position = takeOff;
+        return SpawnPointLockType.Free;
+    }
+
+    private bool RallyGroundBelow(Vector3 feet, out Vector3 ground)
+    {
+        ground = default;
+        if (!float.IsFinite(feet.X) || !float.IsFinite(feet.Y) || !float.IsFinite(feet.Z)) return false;
+        for (int y = (int)MathF.Floor(feet.Y + .15f); y >= feet.Y - RallyAirDrop - .001f; y--)
+        {
+            // Runtime controllers stand about 0.08 above the block top, like a grounded carrier.
+            var candidate = new Vector3(feet.X, y + .08f, feet.Z);
+            if (!RallySupported(candidate)) continue;
+            // Standing room on that ground and nothing solid between it and the carrier.
+            if (!RallyWorldClear(candidate)) return false;
+            for (float h = candidate.Y + 1f; h <= feet.Y; h += 1f)
+                if (!RallyWorldClear(new Vector3(feet.X, h, feet.Z))) return false;
+            ground = candidate;
+            return true;
+        }
+        return false;
+    }
+
+    // A short hop over a gap keeps the spot found just before take-off; long or high flight,
+    // falls and carriers that travel away from it stay blocked. The spot itself is checked again.
     private SpawnPointLockType RallyJumpState(Unit host, Vector3 feet, out Vector3 position)
     {
         position = default;
