@@ -222,8 +222,8 @@ OnZone(() =>
     Reset(false, false);
     teammate.AddEffect(new ConstEffectInfo(durationTuning.Key), TeamType.Team1, teammate.GetSelfSource());
     teammate.AddEffects([blockbuster], TeamType.Team1, teammate.GetSelfSource());
-    Check(teammate.ActiveEffects.ToInfoDictionary()[blockbuster.Key] is { } pickupEnd && pickupEnd - now is >= 12950 and <= 13050,
-        "Blockbuster pickup uses the 35 percent reduction despite its positive classification");
+    Check(teammate.ActiveEffects.ToInfoDictionary()[blockbuster.Key] is { } pickupEnd && pickupEnd - now is >= 16950 and <= 17050,
+        "Blockbuster pickup uses the 15 percent positive effect reduction");
     return true;
 });
 void ResetAmmo(bool fast)
