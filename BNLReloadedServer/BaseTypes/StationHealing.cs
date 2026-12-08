@@ -3,6 +3,7 @@ namespace BNLReloadedServer.BaseTypes;
 public static class StationHealing
 {
     public const string FastRestockEffect = "effect_perk_fast_restock_pos";
+    internal static readonly Key FastRestockKey = new(FastRestockEffect);
 
     public static bool IsStation(EffectSource? source) => source is UnitSource { Unit.UnitCard: { } card } &&
         (card.Labels?.Contains(UnitLabel.HealthSupply) == true ||

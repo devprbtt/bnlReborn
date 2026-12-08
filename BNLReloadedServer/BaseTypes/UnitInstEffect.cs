@@ -454,11 +454,45 @@ public partial class Unit
         var currHealth = update.Health ?? _health;
         if (amount <= 0 || UnitCard?.Health?.Health is not { } health || currHealth >= this.UnitMaxHealth(health.MaxHealth)) return 0;
 
+        var maxHealth = this.UnitMaxHealth(health.MaxHealth);
         var healing = MathF.Min(this.HealthGainAmount(amount, stationShare), maxHeal);
-        var newHealth = MathF.Min(currHealth + healing, this.UnitMaxHealth(health.MaxHealth));
+        var newHealth = MathF.Min(currHealth + healing, maxHealth);
         update.Health = newHealth;
-        repairCredit = repairDamageCredit.Consume(newHealth - currHealth, Team);
-        return newHealth - currHealth;
+        var restored = newHealth - currHealth;
+        repairCredit = repairDamageCredit.Consume(restored, Team);
+        if (restored > 0 && PlayerId is { } player && _updater.OnPlayerHealing is { } record)
+            RecordPerkHealing(player, record, amount, stationShare, MathF.Min(maxHealth - currHealth, maxHeal), restored);
+        return restored;
+    }
+
+    private static readonly Key HealthScavengerKey = new("effect_perk_health_scavenger_pos");
+
+    private void RecordPerkHealing(uint player, Action<uint, Key?, string?, float> record, float amount,
+        float stationShare, float cap, float restored)
+    {
+        var scavenger = this.ActiveGainBonus(HealthScavengerKey, BuffType.HealthGain);
+        var restock = stationShare > 0 ? this.ActiveGainBonus(StationHealing.FastRestockKey, BuffType.HealthGain) : 0;
+        if (scavenger <= 0 && restock <= 0) return;
+
+        var normalGain = GetBuff(BuffType.HealthGain);
+        // Reuse buff stacking so the baseline also respects heal reductions and the gain floor.
+        var withoutScavenger = scavenger > 0
+            ? ExtractBuffs(ActiveEffects.Select(effect => effect.Key).Where(key => key != HealthScavengerKey))
+                .GetValueOrDefault(BuffType.HealthGain)
+            : normalGain;
+        float Capped(float gain, float station) =>
+            MathF.Min(BuffHelper.ApplySourceGain(amount, gain, station, stationShare), cap);
+
+        var baseline = Capped(withoutScavenger, 0);
+        var extra = MathF.Max(0, restored - baseline);
+        if (extra <= 0) return;
+
+        // When the cap clips overlapping bonuses, average the two possible application orders.
+        // This credits baseline healing first and never counts the clipped HP twice.
+        var fromScavenger = scavenger <= 0 ? 0 : restock <= 0 ? extra : Math.Clamp(
+            ((Capped(normalGain, 0) - baseline) + (restored - Capped(withoutScavenger, restock))) / 2f, 0, extra);
+        if (fromScavenger > 0) record(player, null, "perk:Health Scavenger", fromScavenger);
+        if (restock > 0 && extra > fromScavenger) record(player, null, "perk:Fast Restock", extra - fromScavenger);
     }
 
     public float AddHealth(float amount) => AddHealth(amount, out _);

@@ -69,14 +69,8 @@ public static class BuffHelper
 
         private float SourceGainAmount(float amount, BuffType buff, float stationShare)
         {
-            var general = 1f + unit.GetBuff(buff);
-            if (stationShare <= 0) return amount * Math.Max(0, general);
-            var stationBonus = unit.ActiveEffects.Where(e => !e.IsExpired).Select(e => e.Key).Distinct()
-                .Select(k => k.GetCard<CardEffect>())
-                .Where(c => c?.Id == StationHealing.FastRestockEffect)
-                .Sum(c => (c!.Effect as ConstEffectBuff)?.Buffs?.GetValueOrDefault(buff) ?? 0);
-            var share = Math.Clamp(stationShare, 0, 1);
-            return amount * ((1 - share) * Math.Max(0, general) + share * Math.Max(0, general + stationBonus));
+            var stationBonus = stationShare > 0 ? unit.ActiveGainBonus(StationHealing.FastRestockKey, buff) : 0;
+            return ApplySourceGain(amount, unit.GetBuff(buff), stationBonus, stationShare);
         }
 
         public float PlayerDamageAmount(float initialDamage) =>
@@ -222,6 +216,18 @@ public static class BuffHelper
 
               _ => originalValue
           };
+    }
+
+    internal static float ActiveGainBonus(this Unit unit, Key effect, BuffType buff) =>
+        unit.ActiveEffects.Exists(active => active.Key == effect && !active.IsExpired) &&
+        effect.GetCard<CardEffect>()?.Effect is ConstEffectBuff { Buffs: { } buffs }
+            ? buffs.GetValueOrDefault(buff) : 0;
+
+    internal static float ApplySourceGain(float amount, float generalBonus, float stationBonus, float stationShare)
+    {
+        var general = 1f + generalBonus;
+        var share = Math.Clamp(stationShare, 0, 1);
+        return amount * ((1 - share) * Math.Max(0, general) + share * Math.Max(0, general + stationBonus));
     }
 
     private static float ApplyTimeBuff(float baseValue, float buffValue) =>

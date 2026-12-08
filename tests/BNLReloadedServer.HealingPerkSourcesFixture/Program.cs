@@ -146,6 +146,35 @@ void Reset(bool fast, bool scavenger)
     if (scavenger) ids.AddRange(["effect_perk_health_scavenger_pos", "effect_perk_health_scavenger_neg"]);
     teammate.AddEffects(ids.Select(id => new ConstEffectInfo(Catalogue.Key(id))).ToList(), TeamType.Team1, teammate.GetSelfSource());
 }
+OnZone(() =>
+{
+    var breakdowns = (Dictionary<uint, Dictionary<string, float>>)typeof(GameZone)
+        .GetField("_healingSources", Any)!.GetValue(zone)!;
+    float Perk(string name) => breakdowns.GetValueOrDefault(teammate.PlayerId!.Value)?.GetValueOrDefault("perk:" + name) ?? 0;
+    Reset(true, true);
+    breakdowns.Clear();
+    teammate.AddHealth(10, out _, new UnitSource(station));
+    Check(Near(Perk("Health Scavenger"), 3.7f) && Near(Perk("Fast Restock"), 1.5f),
+        "station healing credits actual extra HP to both equipped perks");
+    Check(!breakdowns.ContainsKey(healer.PlayerId!.Value), "the recipient gets the perk breakdown");
+    Reset(true, true);
+    breakdowns.Clear();
+    teammate.AddHealth(10, out _, new UnitSource(healer));
+    Check(Near(Perk("Health Scavenger"), 3.7f) && Perk("Fast Restock") == 0,
+        "Fast Restock gives no bonus for healing from another hero");
+    Reset(true, true);
+    teammate.UpdateData(new UnitUpdate { Health = 79 });
+    breakdowns.Clear();
+    teammate.AddHealth(10, out _, new UnitSource(station));
+    Check(Near(Perk("Health Scavenger"), .5f) && Near(Perk("Fast Restock"), .5f),
+        "both perks share the one extra HP allowed by the cap");
+    teammate.UpdateData(new UnitUpdate { Health = 88 });
+    breakdowns.Clear();
+    teammate.AddHealth(10, out _, new UnitSource(station));
+    Check(breakdowns.Count == 0, "overhealing adds no perk credit");
+    return true;
+});
+
 foreach (var (fast, scavenger) in new[] { (false,false), (true,false), (false,true), (true,true) })
 {
     foreach (var (name, source, isStation) in sources)
