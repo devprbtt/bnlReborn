@@ -1105,9 +1105,10 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
         foreach (var player in team1)
         {
             if (!UserConnected(player.PlayerId, out var playerInfo)) continue;
-            playerInfo.GameInstanceId = gameInstance.GameInstanceId;
             var guid = playerInfo.Guid;
             if (!GetService<IServiceScene>(guid, ServiceId.ServiceScene, out var sceneService)) continue;
+            TransferFromWaitingArena(player.PlayerId, playerInfo);
+            playerInfo.GameInstanceId = gameInstance.GameInstanceId;
             var scene = new SceneLobby
             {
                 MyTeam = TeamType.Team1,
@@ -1119,9 +1120,10 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
         foreach (var player in team2)
         {
             if (!UserConnected(player.PlayerId, out var playerInfo)) continue;
-            playerInfo.GameInstanceId = gameInstance.GameInstanceId;
             var guid = playerInfo.Guid;
             if (!GetService<IServiceScene>(guid, ServiceId.ServiceScene, out var sceneService)) continue;
+            TransferFromWaitingArena(player.PlayerId, playerInfo);
+            playerInfo.GameInstanceId = gameInstance.GameInstanceId;
             var scene = new SceneLobby
             {
                 MyTeam = TeamType.Team2,
@@ -1142,7 +1144,6 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
         if (initiator.HasParticipated(player.PlayerId)) return false;
         if (!initiator.AddPlayer(player, team)) return false;
 
-        playerInfo.GameInstanceId = gameInstanceId;
         var guid = playerInfo.Guid;
 
         if (!GetService<IServiceScene>(guid, ServiceId.ServiceScene, out var sceneService))
@@ -1150,6 +1151,9 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
             initiator.RemovePlayer(player.PlayerId);
             return false;
         }
+
+        TransferFromWaitingArena(player.PlayerId, playerInfo);
+        playerInfo.GameInstanceId = gameInstanceId;
 
         var scene = new SceneLobby
         {
@@ -1696,18 +1700,29 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
         if (playerId.HasValue && !joined && UserConnected(playerId.Value, out var playerInfo) &&
             GetService<IServiceMatchmaker>(playerInfo.Guid, ServiceId.ServiceMatchmaker, out var matchmakerService))
         {
-            // Clear the instance id first so accepting a real match transfers directly without a
-            // transient main-menu scene overwriting the incoming lobby scene.
-            var instance = GetGameInstance(playerId.Value) as GameInstance;
-            if (instance != null && instance.GameInstanceId == _waitingArenaInstanceId)
-            {
-                playerInfo.GameInstanceId = null;
-                _waitingArenaInitiator?.RemovePlayer(playerId.Value);
-                instance.PlayerLeftInstance(playerId.Value, KickReason.MatchQuit);
-            }
-            SendWaitingArenaState(playerId.Value, matchmakerService);
+            LeaveWaitingArena(playerId.Value, matchmakerService);
+            return;
         }
         BroadcastWaitingArenaState();
+    }
+
+    private void TransferFromWaitingArena(uint playerId, ConnectionInfo playerInfo)
+    {
+        lock (_waitingArenaLock)
+        {
+            if (GetGameInstance(playerId) is not GameInstance arena || arena.GameInstanceId != _waitingArenaInstanceId)
+                return;
+
+            // The match lobby scene is sent by the caller. Suppress the arena exit's menu scene.
+            playerInfo.GameInstanceId = null;
+            _waitingArenaInitiator?.RemovePlayer(playerId);
+            arena.PlayerLeftInstance(playerId, KickReason.MatchQuit);
+            if (_waitingArenaInitiator?.PlayerCount == 0)
+            {
+                _waitingArenaInstanceId = null;
+                _waitingArenaInitiator = null;
+            }
+        }
     }
 
     private static void PrepareWaitingArenaMap(MapData map)

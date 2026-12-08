@@ -248,6 +248,11 @@ OnZone(() =>
     teammate.AddEffect(blockbuster, TeamType.Team1, null);
     Check(teammate.ActiveEffects.ToInfoDictionary()[blockbuster.Key] == blockbuster.TimestampEnd,
         "shared Conquest Blockbuster deadline is preserved");
+    Reset(false, false);
+    teammate.AddEffect(new ConstEffectInfo(durationTuning.Key), TeamType.Team1, teammate.GetSelfSource());
+    teammate.AddEffects([blockbuster], TeamType.Team1, teammate.GetSelfSource());
+    Check(teammate.ActiveEffects.ToInfoDictionary()[blockbuster.Key] is { } pickupEnd && pickupEnd - now is >= 12950 and <= 13050,
+        "Blockbuster pickup uses the 35 percent reduction despite its positive classification");
     return true;
 });
 void ResetAmmo(bool fast)

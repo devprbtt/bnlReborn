@@ -2071,9 +2071,9 @@ public partial class GameZone
 
     private void OnDisarmed(Unit unit)
     {
-        if (unit is not { CurrentBuildInfo: not null, PlayerId: not null }) return;
-
-        ReceivedCancelBuildRequest(unit.PlayerId.Value);
+        if (unit.PlayerId is not { } playerId) return;
+        if (unit.CurrentBuildInfo != null) ReceivedCancelBuildRequest(playerId);
+        if (unit.CurrentChannelData != null) ReceivedEndChannelRequest(playerId);
     }
 
     private void OnPull(Unit unit, ManeuverPull maneuverPull)

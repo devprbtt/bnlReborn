@@ -602,9 +602,10 @@ public partial class Unit
         if (!PlayerId.HasValue || !effect.HasDuration || effect.TimestampEnd is not { } end) return effect;
         var card = effect.Card;
         // Conquest controls the whole team's boost with a shared phase deadline.
-        if (source == null && (card.Id?.StartsWith("effect_blockbuster_", StringComparison.Ordinal) == true ||
-                               card.Id == "effect_status_shielded_bb")) return effect;
-        var type = card.Positive ? BuffType.PositiveEffectDurationReduction : BuffType.NegativeEffectDurationReduction;
+        var blockbuster = card.Id?.StartsWith("effect_blockbuster_", StringComparison.Ordinal) == true ||
+                          card.Id == "effect_status_shielded_bb";
+        if (source == null && blockbuster) return effect;
+        var type = card.Positive && !blockbuster ? BuffType.PositiveEffectDurationReduction : BuffType.NegativeEffectDurationReduction;
         var reduction = IsDead && source is PersistOnDeathSource
             ? ExtractBuffs(InitialEffects.Keys).GetValueOrDefault(type)
             : GetBuff(type);

@@ -78,7 +78,7 @@ public partial class GameZone
     public void ReceivedBuildRequest(ushort rpcId, uint playerId, BuildInfo buildInfo, IServiceZone builderService)
     {
         if (!_playerIdToUnitId.TryGetValue(playerId, out var playerUnitId) ||
-            !_playerUnits.TryGetValue(playerUnitId, out var player) || player.AdminFunnyHeld ||
+            !_playerUnits.TryGetValue(playerUnitId, out var player) || player.IsBuff(BuffType.Disarm) ||
             !player.Devices.Values.Select(d => d.DeviceKey).Contains(buildInfo.DeviceKey) ||
             _gameInitiator is WaitingArenaInitiator arena &&
             (arena.IsInSpawnNoBuildZone(buildInfo.BuildInsidePosition) ||
@@ -492,7 +492,7 @@ public partial class GameZone
     public void ReceivedCreateChannelRequest(ushort rpcId, uint playerId, ChannelData channelData, IServiceZone channelService)
     {
         if (!_playerIdToUnitId.TryGetValue(playerId, out var playerUnitId) ||
-            !_playerUnits.TryGetValue(playerUnitId, out var player) || player.IsDead || player.AdminFunnyHeld)
+            !_playerUnits.TryGetValue(playerUnitId, out var player) || player.IsDead || player.IsBuff(BuffType.Disarm))
         {
             channelService.SendStartChannel(rpcId, false);
             return;
@@ -626,7 +626,7 @@ public partial class GameZone
     public void ReceivedToolChargeStartRequest(uint playerId, byte toolIndex)
     {
         if (!_playerIdToUnitId.TryGetValue(playerId, out var playerUnitId) ||
-            !_playerUnits.TryGetValue(playerUnitId, out var player) || player.AdminFunnyHeld)
+            !_playerUnits.TryGetValue(playerUnitId, out var player) || player.IsBuff(BuffType.Disarm))
         {
             return;
         }
