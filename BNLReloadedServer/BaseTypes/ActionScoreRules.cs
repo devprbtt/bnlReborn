@@ -70,7 +70,8 @@ public sealed class ActionScoreRules
     // Replaces the assist for the assister who dealt the victim the most damage (ties share it).
     public int KeyAssist { get; set; } = 35;
     public int Headshot { get; set; } = 10;
-    public int Supply { get; set; } = 25;
+    // Resource supply drop pickup (2026-12-09 owner: buff to 125; was 25). Blockbuster pickups stay 100.
+    public int Supply { get; set; } = 125;
     public int Blockbuster { get; set; } = 100;
     public int Cube { get; set; } = 250;
     public int CubeAssist { get; set; } = 75;
