@@ -957,7 +957,7 @@ public partial class GameZone : Updater
                     };
                     if (_gameInitiator is MatchmakerInitiator && _zoneData.MatchCard.Data is MatchDataShieldCapture or MatchDataShieldRush2)
                     {
-                        var seconds = MapBuildPhasePolicy.Seconds(Math.Max(_initialCubeCounts[(int)TeamType.Team1], _initialCubeCounts[(int)TeamType.Team2]));
+                        var seconds = MapBuildPhasePolicy.Seconds(_zoneData.MapData, key => key.GetCard<CardUnit>());
                         if (seconds.HasValue) endTime = startTime.AddSeconds(seconds.Value).ToUnixTimeMilliseconds();
                     }
                     break;
