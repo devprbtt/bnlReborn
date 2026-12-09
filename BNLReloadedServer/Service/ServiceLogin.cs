@@ -57,6 +57,11 @@ public class ServiceLogin(ISender sender, Guid sessionId, Func<IPAddress?> peerA
             TaskContinuationOptions.OnlyOnFaulted);
     }
 
+    private IEnumerable<IPAddress> AddressesOf(uint playerId) =>
+        _masterServerDatabase.GetIpsForPlayer(playerId).Result
+            .Select(record => IPAddress.TryParse(record.Ip, out var address) ? address : null)
+            .OfType<IPAddress>().ToList();
+
     private static BinaryWriter CreateWriter()
     {
         var memStream = new MemoryStream();
@@ -356,6 +361,16 @@ public class ServiceLogin(ISender sender, Guid sessionId, Func<IPAddress?> peerA
         }
 
         var player = _masterServerDatabase.GetPlayer(identity.SteamId).Result;
+        // Checked before AddPlayer, so a refused new account is never created.
+        if (AccountLockList.Shared.Refusal(identity.SteamId, peerAddress(),
+                () => player is null ? [] : AddressesOf(player.PlayerId),
+                owner => _masterServerDatabase.GetPlayer(owner).Result is { } allowed ? AddressesOf(allowed.PlayerId) : []) is { } locked)
+        {
+            Log.Info(LogCat.Conn, $"Refused locked account {identity.SteamId} ({identity.DisplayName}) from {peerAddress()}");
+            SendLoginMasterXxx(rpcId, null, error: locked);
+            return;
+        }
+
         sender.AssociatedPlayerId = player?.PlayerId ??
                                     _masterServerDatabase.AddPlayer(identity.SteamId, identity.DisplayName, "master")
                                         .Result.PlayerId;
