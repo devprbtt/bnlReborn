@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "source_sha256": "53113c1d3fde66ee89d89865646a06adb763f62dda9b4df05511405d882a3955",
+  "cards": [
+    {
+      "id": "block_thorn_bush",
+      "expected_revision": "9-08a361ccc5ad011004cbad8a4e6da366",
+      "changes": [
+        {
+          "path": [
+            "health",
+            "max_health"
+          ],
+          "before_exists": true,
+          "before": 55,
+          "after": 1
+        },
+        {
+          "path": [
+            "health",
+            "toughness"
+          ],
+          "before_exists": true,
+          "before": 3,
+          "after": 0
+        },
+        {
+          "path": [
+            "base_cost"
+          ],
+          "before_exists": true,
+          "before": 40,
+          "after": 35
+        }
+      ]
+    },
+    {
+      "id": "block_thorn_bush_pale",
+      "expected_revision": "5-54cce942e2cc91e2ed8b3d0b6d7f7181",
+      "changes": [
+        {
+          "path": [
+            "health",
+            "max_health"
+          ],
+          "before_exists": true,
+          "before": 55,
+          "after": 1
+        },
+        {
+          "path": [
+            "health",
+            "toughness"
+          ],
+          "before_exists": true,
+          "before": 3,
+          "after": 0
+        },
+        {
+          "path": [
+            "base_cost"
+          ],
+          "before_exists": true,
+          "before": 40,
+          "after": 35
+        }
+      ]
+    }
+  ]
+}
