@@ -15,6 +15,7 @@ public sealed class BotGrid(MapBinary map, TeamType team)
     private static readonly int[] Dx = [1, -1, 0, 0, 1, 1, -1, -1];
     private static readonly int[] Dz = [0, 0, 1, -1, 1, -1, 1, -1];
 
+    private MapBinary GridMap => map;
     public int SizeX => map.SizeX;
     public int SizeY => map.SizeY;
     public int SizeZ => map.SizeZ;
@@ -490,6 +491,7 @@ public sealed class BotGrid(MapBinary map, TeamType team)
     }
 
     public bool LastPathReached { get; private set; }
+    public int LastExpansions { get; private set; }
 
     // A* over walk / jump-up-one / drop moves; with dig, also through diggable blocks at walking height; with build,
     // also up a crate placed in front (a step onto a ledge two up). Goal: any standable cell within goalRadius
@@ -499,105 +501,154 @@ public sealed class BotGrid(MapBinary map, TeamType team)
     public List<Waypoint> FindPath(Vector3 from, Vector3 goal, float goalRadius, float sightRange = 0f, int budget = 60000,
         bool dig = false, bool build = false)
     {
-        var path = new List<Waypoint>();
-        LastPathReached = false;
-        var actions = new Dictionary<int, (PathAction Action, (int X, int Y, int Z)[] Cells)>();
-        if (!SettleStandable(from, out var sx, out var sy, out var sz)) return path;
-        int Key(int x, int y, int z) => x + map.SizeX * (z + map.SizeZ * y);
-        void Unkey(int k, out int x, out int y, out int z) { x = k % map.SizeX; var r = k / map.SizeX; z = r % map.SizeZ; y = r / map.SizeZ; }
-        float H(int x, int y, int z) => Vector3.Distance(new Vector3(x + 0.5f, y, z + 0.5f), goal);
-        bool IsGoal(int x, int y, int z)
+        var search = StartRoute(from, goal, goalRadius, sightRange, budget, dig, build);
+        search.Step(int.MaxValue);
+        LastPathReached = search.Reached;
+        LastExpansions = search.Expansions;
+        return search.Path();
+    }
+
+    // The same search, run a slice at a time: a zone gives its bots a fixed number of expansions per tick, so a long
+    // search (a failed one runs its whole budget, ~300 ms on the live VPS) spreads over ticks instead of stalling the
+    // zone and the server's other matches (2026-12-09).
+    public RouteSearch StartRoute(Vector3 from, Vector3 goal, float goalRadius, float sightRange = 0f, int budget = 60000,
+        bool dig = false, bool build = false) => new(this, from, goal, goalRadius, sightRange, budget, dig, build);
+
+    public sealed class RouteSearch
+    {
+        private readonly BotGrid _grid;
+        private readonly MapBinary _map;
+        private readonly Vector3 _from, _goal;
+        private readonly float _goalRadius, _sightRange;
+        private readonly int _budget;
+        private readonly bool _dig, _build;
+        private readonly Dictionary<int, (PathAction Action, (int X, int Y, int Z)[] Cells)> _actions = new();
+        private readonly Dictionary<int, float> _g = new();
+        private readonly Dictionary<int, int> _parent = new();
+        private readonly HashSet<int> _up = new();
+        private readonly HashSet<int> _closed = new();
+        private readonly PriorityQueue<int, float> _open = new();
+        private readonly int _start, _sx, _sy, _sz;
+        private int _best, _found = -1;
+        private float _bestH;
+
+        public bool Done { get; private set; }
+        public bool Reached => _found >= 0;
+        public int Expansions { get; private set; }
+        public Vector3 Goal => _goal;
+
+        internal RouteSearch(BotGrid grid, Vector3 from, Vector3 goal, float goalRadius, float sightRange, int budget, bool dig, bool build)
+        {
+            _grid = grid; _map = grid.GridMap; _from = from; _goal = goal; _goalRadius = goalRadius; _sightRange = sightRange;
+            _budget = budget; _dig = dig; _build = build;
+            if (!grid.SettleStandable(from, out _sx, out _sy, out _sz)) { Done = true; return; }
+            _start = Key(_sx, _sy, _sz);
+            _g[_start] = 0f;
+            _open.Enqueue(_start, H(_sx, _sy, _sz));
+            _best = _start; _bestH = H(_sx, _sy, _sz);
+        }
+
+        private int Key(int x, int y, int z) => x + _map.SizeX * (z + _map.SizeZ * y);
+        private void Unkey(int k, out int x, out int y, out int z) { x = k % _map.SizeX; var r = k / _map.SizeX; z = r % _map.SizeZ; y = r / _map.SizeZ; }
+        private float H(int x, int y, int z) => Vector3.Distance(new Vector3(x + 0.5f, y, z + 0.5f), _goal);
+
+        private bool IsGoal(int x, int y, int z)
         {
             var c = new Vector3(x + 0.5f, y, z + 0.5f);
             // The bot's own cell is judged from its actual eye: from a cell's centre a line may clear a wall edge that
             // it grazes from where the bot stands, and the bot would stop with no shot.
-            var eye = x == sx && y == sy && z == sz ? from + Vector3.UnitY * EyeHeight : c + Vector3.UnitY * EyeHeight;
-            if (sightRange > 0f)
-                return Vector3.Distance(eye, goal) <= sightRange && Visible(eye, goal);
-            return new Vector2(c.X - goal.X, c.Z - goal.Z).Length() <= goalRadius && MathF.Abs(c.Y - goal.Y) <= 3f;
+            var eye = x == _sx && y == _sy && z == _sz ? _from + Vector3.UnitY * EyeHeight : c + Vector3.UnitY * EyeHeight;
+            if (_sightRange > 0f)
+                return Vector3.Distance(eye, _goal) <= _sightRange && _grid.Visible(eye, _goal);
+            return new Vector2(c.X - _goal.X, c.Z - _goal.Z).Length() <= _goalRadius && MathF.Abs(c.Y - _goal.Y) <= 3f;
         }
 
-        var start = Key(sx, sy, sz);
-        var g = new Dictionary<int, float> { [start] = 0f };
-        var parent = new Dictionary<int, int>();
-        var up = new HashSet<int>();
-        var closed = new HashSet<int>();
-        var open = new PriorityQueue<int, float>();
-        open.Enqueue(start, H(sx, sy, sz));
-        int best = start; var bestH = H(sx, sy, sz); int found = -1;
-        var expansions = 0;
-        while (open.Count > 0 && expansions < budget)
+        // Runs up to max expansions; returns how many it used. Done once the goal is found, the open set is empty, or
+        // the search's own budget is spent.
+        public int Step(int max)
         {
-            var current = open.Dequeue();
-            if (!closed.Add(current)) continue;
-            expansions++;
-            Unkey(current, out var cx, out var cy, out var cz);
-            if (IsGoal(cx, cy, cz)) { found = current; break; }
-            var h = H(cx, cy, cz);
-            if (h < bestH) { bestH = h; best = current; }
-            var gc = g[current];
-            for (var i = 0; i < 8; i++)
+            var used = 0;
+            while (!Done && used < max)
             {
-                int nx = cx + Dx[i], nz = cz + Dz[i];
-                var diagonal = i >= 4;
-                if (diagonal && (!Clear(cx + Dx[i], cy, cz) || !Clear(cx, cy, cz + Dz[i]))) continue;
-                if (!StepTarget(cx, cy, cz, nx, nz, out var ny, out var jump)) continue;
-                var next = Key(nx, ny, nz);
-                var cost = gc + (diagonal ? 1.414f : 1f) + (jump ? 1.5f : 0f) + (ny < cy ? 0.3f * (cy - ny) : 0f);
-                if (g.TryGetValue(next, out var known) && known <= cost) continue;
-                g[next] = cost;
-                parent[next] = current;
-                if (jump) up.Add(next); else up.Remove(next);
-                actions.Remove(next);
-                open.Enqueue(next, cost + H(nx, ny, nz));
-            }
-            if (!dig && !build) continue;
-            for (var i = 0; i < 4; i++)   // work moves, straight only
-            {
-                int nx = cx + Dx[i], nz = cz + Dz[i];
-                // Dig: break the blocks at feet and head height and walk in on the same floor.
-                if (dig && Supports(nx, cy - 1, nz))
+                if (_open.Count == 0 || Expansions >= _budget) { Done = true; break; }
+                var current = _open.Dequeue();
+                if (!_closed.Add(current)) continue;
+                Expansions++; used++;
+                Unkey(current, out var cx, out var cy, out var cz);
+                if (IsGoal(cx, cy, cz)) { _found = current; Done = true; break; }
+                var h = H(cx, cy, cz);
+                if (h < _bestH) { _bestH = h; _best = current; }
+                var gc = _g[current];
+                for (var i = 0; i < 8; i++)
                 {
-                    int feet = DigHits(nx, cy, nz), head = DigHits(nx, cy + 1, nz);
-                    if (feet >= 0 && head >= 0 && feet + head > 0)
+                    int nx = cx + Dx[i], nz = cz + Dz[i];
+                    var diagonal = i >= 4;
+                    if (diagonal && (!_grid.Clear(cx + Dx[i], cy, cz) || !_grid.Clear(cx, cy, cz + Dz[i]))) continue;
+                    if (!_grid.StepTarget(cx, cy, cz, nx, nz, out var ny, out var jump)) continue;
+                    var next = Key(nx, ny, nz);
+                    var cost = gc + (diagonal ? 1.414f : 1f) + (jump ? 1.5f : 0f) + (ny < cy ? 0.3f * (cy - ny) : 0f);
+                    if (_g.TryGetValue(next, out var known) && known <= cost) continue;
+                    _g[next] = cost;
+                    _parent[next] = current;
+                    if (jump) _up.Add(next); else _up.Remove(next);
+                    _actions.Remove(next);
+                    _open.Enqueue(next, cost + H(nx, ny, nz));
+                }
+                if (!_dig && !_build) continue;
+                for (var i = 0; i < 4; i++)   // work moves, straight only
+                {
+                    int nx = cx + Dx[i], nz = cz + Dz[i];
+                    // Dig: break the blocks at feet and head height and walk in on the same floor.
+                    if (_dig && _grid.Supports(nx, cy - 1, nz))
                     {
-                        var next = Key(nx, cy, nz);
-                        var cost = gc + 3f + 0.6f * (feet + head);
-                        if (!g.TryGetValue(next, out var known) || known > cost)
+                        int feet = _grid.DigHits(nx, cy, nz), head = _grid.DigHits(nx, cy + 1, nz);
+                        if (feet >= 0 && head >= 0 && feet + head > 0)
                         {
-                            g[next] = cost; parent[next] = current; up.Remove(next);
-                            actions[next] = (PathAction.Dig, feet > 0 && head > 0 ? [(nx, cy, nz), (nx, cy + 1, nz)] : feet > 0 ? [(nx, cy, nz)] : [(nx, cy + 1, nz)]);
-                            open.Enqueue(next, cost + H(nx, cy, nz));
+                            var next = Key(nx, cy, nz);
+                            var cost = gc + 3f + 0.6f * (feet + head);
+                            if (!_g.TryGetValue(next, out var known) || known > cost)
+                            {
+                                _g[next] = cost; _parent[next] = current; _up.Remove(next);
+                                _actions[next] = (PathAction.Dig, feet > 0 && head > 0 ? [(nx, cy, nz), (nx, cy + 1, nz)] : feet > 0 ? [(nx, cy, nz)] : [(nx, cy + 1, nz)]);
+                                _open.Enqueue(next, cost + H(nx, cy, nz));
+                            }
+                        }
+                    }
+                    // Build: a crate in the free cell ahead (on a floor), then up onto it; from there a ledge two up is a
+                    // normal jump.
+                    if (_build && _grid.Clear(nx, cy, nz) && _grid.Supports(nx, cy - 1, nz) && _grid.Clear(nx, cy + 1, nz) && _grid.Clear(nx, cy + 2, nz) &&
+                        _grid.Clear(cx, cy + 2, cz) && !_grid._noWork.Contains((nx, cy, nz)) && !_grid.Standable(nx, cy + 1, nz))
+                    {
+                        var next = Key(nx, cy + 1, nz);
+                        var cost = gc + 6f;
+                        if (!_g.TryGetValue(next, out var known) || known > cost)
+                        {
+                            _g[next] = cost; _parent[next] = current; _up.Add(next);
+                            _actions[next] = (PathAction.Build, [(nx, cy, nz)]);
+                            _open.Enqueue(next, cost + H(nx, cy + 1, nz));
                         }
                     }
                 }
-                // Build: a crate in the free cell ahead (on a floor), then up onto it; from there a ledge two up is a
-                // normal jump.
-                if (build && Clear(nx, cy, nz) && Supports(nx, cy - 1, nz) && Clear(nx, cy + 1, nz) && Clear(nx, cy + 2, nz) &&
-                    Clear(cx, cy + 2, cz) && !_noWork.Contains((nx, cy, nz)) && !Standable(nx, cy + 1, nz))
-                {
-                    var next = Key(nx, cy + 1, nz);
-                    var cost = gc + 6f;
-                    if (!g.TryGetValue(next, out var known) || known > cost)
-                    {
-                        g[next] = cost; parent[next] = current; up.Add(next);
-                        actions[next] = (PathAction.Build, [(nx, cy, nz)]);
-                        open.Enqueue(next, cost + H(nx, cy + 1, nz));
-                    }
-                }
             }
+            return used;
         }
-        LastPathReached = found >= 0;
-        var end = found >= 0 ? found : best;
-        var cells = new List<int>();
-        for (var k = end; k != start; k = parent[k]) cells.Add(k);
-        cells.Reverse();
-        foreach (var k in cells)
+
+        // The route found, or toward the explored cell closest to the goal; empty when the start was not standable.
+        public List<Waypoint> Path()
         {
-            Unkey(k, out var x, out var y, out var z);
-            var work = actions.TryGetValue(k, out var a) ? a : (PathAction.None, null);
-            path.Add(new Waypoint(new Vector3(x + 0.5f, y, z + 0.5f), up.Contains(k), work.Item1, work.Item2));
+            var path = new List<Waypoint>();
+            if (_g.Count == 0) return path;
+            var end = _found >= 0 ? _found : _best;
+            var cells = new List<int>();
+            for (var k = end; k != _start; k = _parent[k]) cells.Add(k);
+            cells.Reverse();
+            foreach (var k in cells)
+            {
+                Unkey(k, out var x, out var y, out var z);
+                var work = _actions.TryGetValue(k, out var a) ? a : (PathAction.None, null);
+                path.Add(new Waypoint(new Vector3(x + 0.5f, y, z + 0.5f), _up.Contains(k), work.Item1, work.Item2));
+            }
+            return path;
         }
-        return path;
     }
 }

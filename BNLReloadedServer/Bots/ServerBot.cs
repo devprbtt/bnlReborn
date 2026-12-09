@@ -68,6 +68,11 @@ public interface IBotZone
     IEnumerable<float> Barriers() => [];
     IEnumerable<Unit> Pickups() => [];
     void Pickup(uint playerId, uint pickupId) { }
+    // Route search expansions the ticking bot may still use this tick, and what it used. GameZone hands each bot a
+    // share of a fixed per-tick zone budget so bot route planning cannot take more than a slice of a core; outside
+    // the zone's bot tick (fixtures driving a bot directly) it is unlimited.
+    int RouteBudget => int.MaxValue;
+    void SpendRoute(int expansions) { }
 }
 
 // A hero played by the server. Weapon modes are chosen with the hero profile rules (the same scoring as the
@@ -463,6 +468,84 @@ public sealed class ServerBot
         _random = new Random(seed);
     }
 
+    // This bot's tick time by part, for the zone's 10 s report.
+    public BotCost Cost { get; } = new();
+
+    // Route planning runs a slice at a time under the zone's per-tick route budget (IBotZone.RouteBudget): a search
+    // that does not finish in this tick's share goes on next tick while the bot walks its previous route. The walk
+    // search comes first; when it misses (or the bot was stuck on its route) a search with digs and crate steps
+    // follows. Small searches finish within the tick they start, as before.
+    private BotGrid.RouteSearch? _search;
+    private Vector3 _searchGoal, _searchFrom;
+    private float _searchRadius, _searchSight, _searchStarted;
+    private string _searchMode = "";
+    private bool _searchStrafe, _searchMayWork, _searchBuild, _searchWork, _walkReached;
+    private List<BotGrid.Waypoint> _walkPath = [];
+
+    private void AdvanceRoute(IBotZone zone, BotGrid grid, Vector3 pos)
+    {
+        var routeStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            while (_search is { } search)
+            {
+                var used = search.Step(Math.Max(0, zone.RouteBudget));
+                zone.SpendRoute(used);
+                Cost.Expansions += used;
+                if (!search.Done) { Cost.Deferred++; return; }
+                Cost.Searches++;
+                _search = null;
+                if (_searchStrafe) { ApplyRoute(search.Path(), true, pos); return; }
+                if (!_searchWork)
+                {
+                    _walkPath = search.Path(); _walkReached = search.Reached;
+                    if ((!_walkReached || _planWork) && _searchMayWork)
+                    {
+                        _searchWork = true;
+                        _search = grid.StartRoute(_searchFrom, _searchGoal, _searchRadius, _searchSight, 30000, dig: true, build: _searchBuild);
+                        continue;
+                    }
+                    _planWork = false;
+                    ApplyRoute(_walkPath, _walkReached, pos);
+                    return;
+                }
+                _planWork = false;
+                var work = search.Path();
+                if (search.Reached && work.Any(w => w.Action != BotGrid.PathAction.None))
+                {
+                    WorkPlans++;
+                    OnEvent?.Invoke($"route with work ({_searchMode}): {work.Count(w => w.Action == BotGrid.PathAction.Dig)} digs, " +
+                                    $"{work.Count(w => w.Action == BotGrid.PathAction.Build)} crate steps");
+                    ApplyRoute(work, true, pos);
+                }
+                else ApplyRoute(_walkPath, _walkReached, pos);
+                return;
+            }
+        }
+        finally { Cost.Add(BotCost.Part.Route, routeStart); }
+    }
+
+    private void ApplyRoute(List<BotGrid.Waypoint> path, bool reached, Vector3 pos)
+    {
+        _path = path; _wp = 0; _pathGoal = _searchGoal; _nextPlan = _clock + ReplanEvery; Plans++;
+        // Planned over several ticks: the bot may have walked on meanwhile, so it joins the route at its nearest
+        // waypoint instead of walking back to where the search started.
+        if (_clock > _searchStarted && path.Count > 0)
+        {
+            var nearest = 0;
+            for (var i = 1; i < path.Count; i++)
+                if (Horizontal(path[i].Position - pos) < Horizontal(path[nearest].Position - pos)) nearest = i;
+            if (Horizontal(path[nearest].Position - pos) < 1.5f) _wp = nearest;
+        }
+        if (reached) _routeFailures = 0;
+        else
+        {
+            _routeFailures = Math.Min(_routeFailures + 1, 3);
+            _routeFailedGoal = _searchGoal; _routeFailedUntil = _clock + (1 << _routeFailures);   // 2, 4, then 8 s
+            RouteBackoffs++;
+        }
+    }
+
     private BotGrid MakeGrid(IBotZone zone) => new BotGrid(zone.Map, Team).WithCubes(zone.Obstacles()).WithBarriers(zone.Barriers());
 
     private static ulong NewShotId() => Interlocked.Increment(ref _shotSeed);
@@ -485,26 +568,29 @@ public sealed class ServerBot
         }
         if (me == null || me.IsDead || !me.IsActive)
         {
-            _current = null; _path.Clear(); _reloading = false; _aim.Clear(); _dash = null; _threat = null; Sprinting = false; _lastPosition = null; LastMode = "dead";
+            _current = null; _path.Clear(); _search = null; _reloading = false; _aim.Clear(); _dash = null; _threat = null; Sprinting = false; _lastPosition = null; LastMode = "dead";
             zone.ResetMotion(PlayerId);
             if (me?.CurrentChannelData != null) zone.EndChannel(PlayerId);
             return;
         }
+        var gridStart = System.Diagnostics.Stopwatch.GetTimestamp();
         var grid = MakeGrid(zone);
         foreach (var c in _forbidden) grid.Forbid(c);
         if (DigTool(me).WorldDamage is > 0f and var dig) grid.DigDamage = dig;
+        Cost.Add(BotCost.Part.Grid, gridStart);
         TakePickups(zone, me);
 
         // A dash owns the hero's movement until it ends.
         if (_dash != null) { TickDash(zone, me, grid, dt); return; }
 
         // A portal, recall or teleport moved the hero: the old route starts somewhere else now.
-        if (_lastPosition is { } last && Vector3.Distance(last, me.Transform.Position) > 4f) { _path.Clear(); _wp = 0; Teleports++; }
+        if (_lastPosition is { } last && Vector3.Distance(last, me.Transform.Position) > 4f) { _path.Clear(); _wp = 0; _search = null; Teleports++; }
 
         // Build phase: the builder plans once per build phase and drives movement; nothing to fight yet.
         if (zone.BuildAllowed && !FreeForAll)
         {
             if (_buildPhase != zone.Phase) { _buildPhase = zone.Phase; Builder.Reset(); }
+            var planStart = System.Diagnostics.Stopwatch.GetTimestamp();
             if (!Builder.Planned)
             {
                 var (index, count) = IsHealer(me) ? HealerSlot(zone) : (-1, 0);
@@ -513,6 +599,7 @@ public sealed class ServerBot
             // Time left: thicken the wall, then improve the base (mortars, stations, turrets, traps, radars, cube
             // armour) while resource lasts; only then wait behind the wall.
             else if (Builder.Done && !Builder.Extend(zone, me, grid, PlayerId)) Builder.Improve(zone, me, grid, PlayerId);
+            Cost.Add(BotCost.Part.BuildPlan, planStart);
             DriveBuilder(zone, me, grid, dt, "build");
             return;
         }
@@ -533,7 +620,9 @@ public sealed class ServerBot
         if (_clock >= _nextDecision)
         {
             _nextDecision = _clock + DecideEvery;
+            var decideStart = System.Diagnostics.Stopwatch.GetTimestamp();
             Decide(zone, me, grid);
+            Cost.Add(BotCost.Part.Decide, decideStart);
         }
         var target = _current?.Target;
         if (target != null && (target.IsDead || !target.IsActive)) { _current = null; target = null; }
@@ -579,7 +668,9 @@ public sealed class ServerBot
     // The builder steers: walk to the task, hold the build, place it.
     private void DriveBuilder(IBotZone zone, Unit me, BotGrid grid, float dt, string mode)
     {
+        var builderStart = System.Diagnostics.Stopwatch.GetTimestamp();
         (_forcedGoal, _forcedFace, _forcedSight) = Builder.Tick(zone, me, grid, PlayerId, _clock);
+        Cost.Add(BotCost.Part.BuilderTick, builderStart);
         _current = null; _healGoal = null; _forced = true; _forcedMode = mode;
         if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
         else Steer(zone, me, grid, dt, null);
@@ -655,7 +746,10 @@ public sealed class ServerBot
             if (!quiet || _clock < _nextStationCheck || !IsHealer(me) || _forwarding) return false;
             _nextStationCheck = _clock + StationCheckEvery;
             var (index, count) = HealerSlot(zone);
-            if (!Builder.PlanStations(zone, me, grid, PlayerId, index, count)) return false;
+            var planStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            var planned = Builder.PlanStations(zone, me, grid, PlayerId, index, count);
+            Cost.Add(BotCost.Part.BuildPlan, planStart);
+            if (!planned) return false;
             _maintaining = true; StationPlans++;
         }
         DriveBuilder(zone, me, grid, dt, "stations");
@@ -684,7 +778,10 @@ public sealed class ServerBot
             if (!quiet || _clock < _nextForwardCheck || _maintaining || !zone.CombatAllowed || grid.HasBarriers) return false;
             _nextForwardCheck = _clock + ForwardCheckEvery;
             var drill = _clock >= _nextDrillAt;
-            if (!Builder.PlanForward(zone, me, grid, PlayerId, drill)) return false;
+            var planStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            var planned = Builder.PlanForward(zone, me, grid, PlayerId, drill);
+            Cost.Add(BotCost.Part.BuildPlan, planStart);
+            if (!planned) return false;
             if (Builder.Tasks.Any(t => BotBuilder.DeviceRole(Databases.Catalogue.GetCard(t.Placed)) == BotBuilder.Role.Drill)) _nextDrillAt = _clock + DrillEvery;
             _forwarding = true; ForwardPlans++;
         }
@@ -1120,38 +1217,18 @@ public sealed class ServerBot
             // every MinReplan, which lagged the zone (2026-12-08, a wall cell out of reach). The partial route is
             // walked meanwhile.
             var backingOff = _clock < _routeFailedUntil && Vector3.Distance(goal.Value, _routeFailedGoal) <= 3f;
-            if (!backingOff && _clock - _lastPlan >= MinReplan && (_clock >= _nextPlan || Vector3.Distance(goal.Value, _pathGoal) > 3f || _wp >= _path.Count))
+            if (_search == null && !backingOff && _clock - _lastPlan >= MinReplan && (_clock >= _nextPlan || Vector3.Distance(goal.Value, _pathGoal) > 3f || _wp >= _path.Count))
             {
                 _lastPlan = _clock;
-                var reached = true;
-                if (mode == "strafe") _path = grid.FindPath(pos, goal.Value, goalRadius, 0f, 400);
-                else
-                {
-                    _path = grid.FindPath(pos, goal.Value, goalRadius, sight);
-                    // No walking route (or stuck on one): plan again with digging and crate steps, not while fighting.
-                    var walkReached = grid.LastPathReached;
-                    reached = walkReached;
-                    if ((!walkReached || _planWork) && !firing && WorkMode(mode) && DigTool(me).Reach > 0f)
-                    {
-                        var work = grid.FindPath(pos, goal.Value, goalRadius, sight, 30000, dig: true, build: BotBuilder.CrateSlot(me) > 0);
-                        if (grid.LastPathReached && work.Any(w => w.Action != BotGrid.PathAction.None))
-                        {
-                            _path = work; WorkPlans++; reached = true;
-                            OnEvent?.Invoke($"route with work ({mode}): {work.Count(w => w.Action == BotGrid.PathAction.Dig)} digs, " +
-                                            $"{work.Count(w => w.Action == BotGrid.PathAction.Build)} crate steps");
-                        }
-                    }
-                    _planWork = false;
-                }
-                _wp = 0; _pathGoal = goal.Value; _nextPlan = _clock + ReplanEvery; Plans++;
-                if (reached) _routeFailures = 0;
-                else
-                {
-                    _routeFailures = Math.Min(_routeFailures + 1, 3);
-                    _routeFailedGoal = goal.Value; _routeFailedUntil = _clock + (1 << _routeFailures);   // 2, 4, then 8 s
-                    RouteBackoffs++;
-                }
+                _searchGoal = goal.Value; _searchRadius = goalRadius; _searchSight = sight; _searchMode = mode; _searchFrom = pos;
+                _searchStrafe = mode == "strafe";
+                // No walking route (or stuck on one): plan again with digging and crate steps, not while fighting.
+                _searchMayWork = !_searchStrafe && !firing && WorkMode(mode) && DigTool(me).Reach > 0f;
+                _searchBuild = BotBuilder.CrateSlot(me) > 0;
+                _searchWork = false; _searchStarted = _clock;
+                _search = _searchStrafe ? grid.StartRoute(pos, goal.Value, goalRadius, 0f, 400) : grid.StartRoute(pos, goal.Value, goalRadius, sight);
             }
+            if (_search != null) AdvanceRoute(zone, grid, pos);
             while (_wp < _path.Count && Horizontal(_path[_wp].Position - pos) < 0.35f && MathF.Abs(_path[_wp].Position.Y - pos.Y) < 1.2f) _wp++;
             if (_wp < _path.Count)
             {

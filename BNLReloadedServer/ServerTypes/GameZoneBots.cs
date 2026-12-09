@@ -20,8 +20,9 @@ public partial class GameZone : IBotZone
     private static int _botCounter;
     private readonly Dictionary<uint, ServerBot> _bots = new();
     private long _lastBotTick, _lastBotReport;
-    private double _botTickMs, _botTickMaxMs;
+    private double _botTickMs, _botTickMaxMs, _botDeviceMs;
     private int _botTicks;
+    private readonly BotCost _botCost = new();
 
     public static bool IsBotPlayer(uint playerId) => playerId >= FirstBotPlayerId;
     public IReadOnlyCollection<ServerBot> Bots => _bots.Values;
@@ -350,8 +351,10 @@ public partial class GameZone : IBotZone
         TickFillBots();
         if (!HasEnded && !_zoneData.MatchEnded)
         {
+            var deviceStart = Stopwatch.GetTimestamp();
             TickBotDeviceFalls();
             TickBotDeviceWeapons();
+            _botDeviceMs += Stopwatch.GetElapsedTime(deviceStart).TotalMilliseconds;
         }
         if (_bots.Count == 0) { _lastBotTick = 0; return; }
         var now = Stopwatch.GetTimestamp();
@@ -363,15 +366,33 @@ public partial class GameZone : IBotZone
         if (report)
         {
             if (_botTicks > 0)
+            {
+                _botCost.Clear();
+                foreach (var b in _bots.Values) { b.Cost.AddTo(_botCost); b.Cost.Clear(); }
                 Log.Info(LogCat.Match, $"Server bots: {_bots.Count} bots, tick {_botTickMs / _botTicks:0.000} ms average, " +
-                                       $"{_botTickMaxMs:0.000} ms max over {_botTicks} ticks (zone {DiagnosticName})");
-            _botTickMs = _botTickMaxMs = 0; _botTicks = 0;
+                                       $"{_botTickMaxMs:0.000} ms max over {_botTicks} ticks (zone {DiagnosticName}); " +
+                                       $"window totals: bots {_botTickMs:0.0} ms ({_botCost.Describe()}), devices {_botDeviceMs:0.0} ms");
+            }
+            _botTickMs = _botTickMaxMs = _botDeviceMs = 0; _botTicks = 0;
             _lastBotReport = now;
         }
         ChooseBotSpawns();
         var tickStart = Stopwatch.GetTimestamp();
-        foreach (var bot in _bots.Values.ToList())
+        // Route planning budget for this tick; the bot that ticks first rotates, so no bot always plans last.
+        _routeZoneLeft = RouteExpansionsPerTick;
+        var order = _bots.Values.ToList();
+        if (order.Count > 1)
         {
+            var first = (int)(_botRotation++ % (uint)order.Count);
+            order = order.Skip(first).Concat(order.Take(first)).ToList();
+        }
+        foreach (var bot in order)
+        {
+            _routeBotLeft = RouteExpansionsPerBot;
+            _routeBudgeted = true;
+            var botStart = Stopwatch.GetTimestamp();
+            var before = _botCostBefore;
+            bot.Cost.Ms.CopyTo(before, 0);
             try { bot.Tick(this, dt); bot.ConsecutiveFailures = 0; }
             catch (Exception e)
             {
@@ -391,6 +412,13 @@ public partial class GameZone : IBotZone
                 }
                 continue;
             }
+            // One bot's tick over 50 ms is named with where it went, so a spike the 10 s average hides can be traced.
+            var botMs = Stopwatch.GetElapsedTime(botStart).TotalMilliseconds;
+            if (botMs >= SlowBotTickMs)
+            {
+                var parts = string.Join(", ", Enum.GetValues<BotCost.Part>().Select(part => $"{part} {bot.Cost.Ms[(int)part] - before[(int)part]:0.0}"));
+                Log.Info(LogCat.Perf, $"Slow bot tick: {bot.Name} {botMs:0.0} ms ({parts} ms), mode {bot.LastMode}, zone {DiagnosticName}");
+            }
             if (!report) continue;
             var unit = ((IBotZone)this).PlayerUnit(bot.PlayerId);
             Log.Info(LogCat.Match, $"Server bot {bot.Name}: mode={bot.LastMode} shots={bot.Shots} hits={bot.Hits} moves={bot.Moves} " +
@@ -398,9 +426,30 @@ public partial class GameZone : IBotZone
                 $"dead={unit?.IsDead} pos={unit?.Transform.Position}" +
                 (bot.Builder.Planned ? $" build[{bot.Builder.Summary()}] last: {bot.Builder.LastEvent}" : ""));
         }
+        _routeBudgeted = false;
         var spent = Stopwatch.GetElapsedTime(tickStart).TotalMilliseconds;
         _botTickMs += spent; _botTicks++;
         if (spent > _botTickMaxMs) _botTickMaxMs = spent;
+    }
+
+    // Bot route planning budget (2026-12-09). Route search was most of the bot tick, and a failed search (~90k
+    // expansions, ~300 ms on the live 2-vCPU VPS) or several at once froze the zone for up to 2.8 s and slowed the
+    // server's other matches. Each tick the zone's bots share RouteExpansionsPerTick expansions, at most
+    // RouteExpansionsPerBot each; a search that runs out continues next tick (BotGrid.RouteSearch). At ~3.3 µs an
+    // expansion on the VPS that bounds route planning near 10 ms a tick per zone.
+    internal const int RouteExpansionsPerTick = 3000, RouteExpansionsPerBot = 1000;
+    private const double SlowBotTickMs = 50;
+    private readonly double[] _botCostBefore = new double[BotCost.Parts];
+    private int _routeZoneLeft, _routeBotLeft;
+    private bool _routeBudgeted;
+    private uint _botRotation;
+
+    int IBotZone.RouteBudget => _routeBudgeted ? Math.Min(_routeZoneLeft, _routeBotLeft) : int.MaxValue;
+
+    void IBotZone.SpendRoute(int expansions)
+    {
+        if (!_routeBudgeted) return;
+        _routeZoneLeft -= expansions; _routeBotLeft -= expansions;
     }
 
     // IBotZone ---------------------------------------------------------------------------------------------------
