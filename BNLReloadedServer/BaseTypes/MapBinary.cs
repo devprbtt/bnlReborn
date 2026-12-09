@@ -654,6 +654,8 @@ public class MapBinary
         var contained = new HashSet<Vector3s>();
         foreach (var unit in units)
         {
+            if (forBlockPlacement && unit.UnitCard?.Id is
+                ("unit_projectile_djinn_heavy_orb" or "unit_projectile_djinn_heavy_orb_speed_ball")) continue;
             var bounds = forBlockPlacement
                 ? UnitSizeHelper.GetBlockPlacementBounds(unit, stepCount, withSize, withExtraStep)
                 : UnitSizeHelper.GetUnitBounds(unit, stepCount, withSize, withExtraStep);

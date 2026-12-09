@@ -17,7 +17,10 @@ var build = new CardBlock { Id = "fixture_build", BlockId = 2, Solid = true, Can
 var brick = new CardBlock { Id = "fixture_brick", BlockId = 3, Solid = true, Passable = BlockPassableType.None };
 var slope = new CardBlock { Id = "fixture_slope", BlockId = 4, Solid = true, CanStayInAir = true,
     Passable = BlockPassableType.None, Visual = new BlockVisual { Type = BlockVisualType.Slope } };
-catalogue.Replicate([portal, hero, device, build, brick, slope,
+var orbs = new[] { "unit_projectile_djinn_heavy_orb", "unit_projectile_djinn_heavy_orb_speed_ball" }
+    .Select(id => new CardUnit { Id = id, Data = new UnitDataProjectile(), Size = new Vector3s(1, 1, 1) })
+    .ToArray();
+catalogue.Replicate([portal, hero, device, build, brick, slope, ..orbs,
     new CardBlock { Id = "fixture_air", BlockId = 0, Replaceable = true, Passable = BlockPassableType.Any },
     new CardBlock { Id = "fixture_ground", BlockId = 1, Solid = true, CanStayInAir = true, Passable = BlockPassableType.None }]);
 var constructor = typeof(UnitUpdater).GetConstructors().Single(c => c.GetParameters().Length == 20);
@@ -80,6 +83,15 @@ Check(map.AddBlock(build.Key, body, body + Vector3s.Down, Direction2D.Left, null
 map = Map(Make(device, new Vector3(4.5f,2.5f,4.5f)));
 Check(map.AddBlock(build.Key, body, body + Vector3s.Down, Direction2D.Left, null).Count == 0,
     "ordinary device occupancy remains rejected");
+
+foreach (var orb in orbs)
+{
+    var orbUnit = Make(orb, body.ToVector3() + new Vector3(.5f));
+    var orbMap = Map(orbUnit, supportGround: true);
+    Check(orbMap.GetContainedInUnit(orbUnit).Contains(body), orb.Id + " still occupies the combat cell");
+    Check(orbMap.AddBlock(brick.Key, body, body + Vector3s.Down, Direction2D.Left, null).ContainsKey(body),
+        "ordinary supported brick can be placed through " + orb.Id);
+}
 
 var ceiling = new Vector3s(4,4,4);
 var sideSupport = ceiling + Vector3s.Left;
