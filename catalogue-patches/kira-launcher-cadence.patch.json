@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "source_sha256": "53113c1d3fde66ee89d89865646a06adb763f62dda9b4df05511405d882a3955",
+  "cards": [
+    {
+      "id": "gear_kira_katty_launcher",
+      "expected_revision": "36-ab1eecb8a4db83fe0eb09bc432808979",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "timing",
+            "attack_time"
+          ],
+          "before_exists": true,
+          "before": 0.8,
+          "after": 0.65
+        },
+        {
+          "path": [
+            "description",
+            "text"
+          ],
+          "before_exists": true,
+          "before": "This modified 4-pack launcher fires high explosive Kitty dolls in either rocket (<BINDING_CAST1>) or grenade (<BINDING_CAST2>) modes.\n\n<b>Primary Fire</b>\nSplash Damage - 30   Splash World Damage - 20   Splash Radius - 2   Attack time - 0.8\nMax Range - 67\n\n<b>Secondary Fire</b>\nSplash Damage - 30   Splash World Damage - 30   Splash Radius - 3   Attack time - 0.65\nMax Range - 67\n\nMagazine - 4   Reload - 3s",
+          "after": "This modified 4-pack launcher fires high explosive Kitty dolls in either rocket (<BINDING_CAST1>) or grenade (<BINDING_CAST2>) modes.\n\n<b>Primary Fire</b>\nSplash Damage - 30   Splash World Damage - 20   Splash Radius - 2   Attack time - 0.65\nMax Range - 67\n\n<b>Secondary Fire</b>\nSplash Damage - 30   Splash World Damage - 30   Splash Radius - 3   Attack time - 0.65\nMax Range - 67\n\nMagazine - 4   Reload - 3s"
+        }
+      ]
+    },
+    {
+      "id": "gear_kira_katty_launcher_kitty_party",
+      "expected_revision": "12-ed1c84cfb2a8f72c02a6cb85a07c146c",
+      "changes": [
+        {
+          "path": [
+            "tools",
+            0,
+            "timing",
+            "attack_time"
+          ],
+          "before_exists": true,
+          "before": 0.8,
+          "after": 0.65
+        },
+        {
+          "path": [
+            "description",
+            "text"
+          ],
+          "before_exists": true,
+          "before": "This modified 4-pack launcher fires high explosive Kitty dolls in either rocket (<BINDING_CAST1>) or grenade (<BINDING_CAST2>) modes.\n\n<b>Primary Fire</b>\nSplash Damage - 30   Splash World Damage - 20   Splash Radius - 2   Attack time - 0.8\nMax Range - 67\n\n<b>Secondary Fire</b>\nSplash Damage - 30   Splash World Damage - 30   Splash Radius - 3   Attack time - 0.65\nMax Range - 67\nSlows by 30% for 2s\n\nMagazine - 4   Reload - 3.6s",
+          "after": "This modified 4-pack launcher fires high explosive Kitty dolls in either rocket (<BINDING_CAST1>) or grenade (<BINDING_CAST2>) modes.\n\n<b>Primary Fire</b>\nSplash Damage - 30   Splash World Damage - 20   Splash Radius - 2   Attack time - 0.65\nMax Range - 67\n\n<b>Secondary Fire</b>\nSplash Damage - 30   Splash World Damage - 30   Splash Radius - 3   Attack time - 0.65\nMax Range - 67\nSlows by 30% for 2s\n\nMagazine - 4   Reload - 3.6s"
+        }
+      ]
+    }
+  ]
+}
