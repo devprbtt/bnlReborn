@@ -12,7 +12,7 @@ public partial class GameZone
     private sealed class BotTurret
     {
         public uint? Target;
-        public float NextScan, SpinLeft, CycleStart = -1f;
+        public float NextScan, SpinLeft, CycleStart = -1f, SpunUntil = -1f;
         public bool Fired;
     }
 
@@ -36,6 +36,10 @@ public partial class GameZone
     private sealed record PendingMortar(uint MortarId, Vector3 Target, float At);
 
     private const float DeviceScanEvery = 0.1f, MortarFireDelay = 0.5f, DeviceShotStep = 0.02f;
+    // A turret that fired this recently is still spun up: losing its target at the edge of range, or switching between
+    // two enemies, must not cost it a whole spin-up again (2026-12-09 report: turrets stopped shooting with two people
+    // in range until both left and came back).
+    private const float TurretSpinGrace = 1f;
 
     private readonly Dictionary<uint, BotTurret> _botTurrets = new();
     private readonly Dictionary<uint, BotTesla> _botTeslas = new();
@@ -151,6 +155,7 @@ public partial class GameZone
         {
             state.NextScan = _deviceClock + DeviceScanEvery;
             var disabled = turret.IsBuff(BuffType.Disabled);
+            if (disabled) state.SpunUntil = -1f;
             if (disabled || target is not null && (target.IsDead || !target.IsActive || !AreOpponents(target, turret) || !TurretSees(turret, data, target, grid, out _)))
                 target = null;
             if (data.RequiresTarget && target == null && !disabled)
@@ -160,7 +165,8 @@ public partial class GameZone
             {
                 state.Target = target?.Id;
                 turret.SetTurretTarget(target?.Id ?? 0U);
-                state.SpinLeft = data.SpinupTime; state.CycleStart = -1f;
+                state.SpinLeft = target != null && _deviceClock <= state.SpunUntil ? 0f : data.SpinupTime;
+                state.CycleStart = -1f;
             }
         }
         if (!turret.IsActive || turret.IsBuff(BuffType.Disabled) ||
@@ -181,6 +187,7 @@ public partial class GameZone
             aim = Muzzle(turret) + Vector3.Transform(Vector3.UnitZ, ZoneTransformHelper.ToQuaternion(turret.Transform.Rotation));
         else if (!TurretSees(turret, data, target, grid, out aim))
             return;
+        state.SpunUntil = _deviceClock + TurretSpinGrace;
         FireBotTurret(turret, data, aim, grid);
     }
 
