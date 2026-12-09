@@ -2475,7 +2475,7 @@ public sealed class ServerBot
         {
             InsidePoint = point,
             OutsideShift = BlockShift.None,
-            Normal = ZoneTransformHelper.ToVector3s(-dir),
+            Normal = Vector3s.Zero,   // as a client's raycast hit: a 1 m normal moved block damage into the air in front of the block
             TargetId = target?.Id,
             Crit = false
         });
@@ -2689,7 +2689,7 @@ public sealed class ServerBot
             zone.UnitProjectileHit(orb.UnitId, new HitData
             {
                 InsidePoint = orb.Position, OutsideShift = BlockShift.None,
-                Normal = ZoneTransformHelper.ToVector3s(-orb.Direction), TargetId = touched?.Id, Crit = false
+                Normal = Vector3s.Zero, TargetId = touched?.Id, Crit = false
             });
             CountHit(touched);
             orb.Done = true;
@@ -2720,7 +2720,7 @@ public sealed class ServerBot
                 {
                     if (!HitsUnit(u, from, to, f.Radius, out var p)) continue;
                     zone.Hit(NowMs(), f.ShotId, new HitData { InsidePoint = p, OutsideShift = BlockShift.None,
-                        Normal = ZoneTransformHelper.ToVector3s(-Vector3.Normalize(f.Velocity)), TargetId = u.Id, Crit = false });
+                        Normal = Vector3s.Zero, TargetId = u.Id, Crit = false });
                     CountHit(u);
                     done = true; landed = p;
                     break;
@@ -2729,7 +2729,7 @@ public sealed class ServerBot
                 if (grid.FirstBlocked(from, to) is { } wall)
                 {
                     zone.Hit(NowMs(), f.ShotId, new HitData { InsidePoint = wall, OutsideShift = BlockShift.None,
-                        Normal = ZoneTransformHelper.ToVector3s(-Vector3.Normalize(f.Velocity)), TargetId = null, Crit = false });
+                        Normal = Vector3s.Zero, TargetId = null, Crit = false });
                     done = true; landed = wall;
                     break;
                 }

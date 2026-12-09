@@ -53,6 +53,8 @@ var zoneData = typeof(GameZone).GetField("_zoneData", Any)!.GetValue(zone)!;
 var units = new Dictionary<uint, Unit>();
 foreach (var id in players.Keys) units[id] = OnZone(() => (Unit)Call("CreatePlayerUnit", id, new ServiceZone(new NullSender()))!);
 var owner = units[1]; var enemy = units[2];
+// Each case starts the enemy alive at full health, so one that hits cannot leave the next with nothing to lose.
+void Refill(Unit u) { u.IsDead = false; typeof(Unit).GetField("_health", Any)!.SetValue(u, u.UnitMaxHealth(u.UnitCard!.Health!.Health!.MaxHealth)); }
 void Place(Unit u, Vector3 p) { u.Transform = new ZoneTransform { Position = p, Rotation = new Vector3s(0, 0, 0) }; u.IsActive = true; }
 
 // An empty box of air, high over the map, to build each case in.
@@ -110,7 +112,7 @@ void Unwall(int x) { for (var y = oy - 1; y <= oy + 3; y++) for (var z = oz - 2;
 var turret = OnZone(() =>
 {
     Place(owner, new Vector3(ox + 1.5f, oy + 4f, oz - 3f));
-    Place(enemy, enemyAt);
+    Place(enemy, enemyAt); Refill(enemy);
         Wall(ox + 5, cornerC111Cut); Wall(ox + 6, cornerC111Cut);
     var t = (Unit)Call("CreateUnit", turretCard, new ZoneTransform { Position = turretAt }, owner, null, false, false)!;
     t.IsActive = true;
@@ -127,6 +129,85 @@ for (var i = 0; i < 60; i++) OnZone(() => { Call("StepBotDeviceWeapons", 0.05f);
 Console.WriteLine($"wall removed: enemy hp {hpBefore:0.00} -> {enemy.HealthPercentage:0.00}");
 Check(enemy.HealthPercentage < hpBefore, "with the wall gone the same turret hits the enemy (the setup can hit)");
 OnZone(() => { Call("RemoveUnit", turret.Id, "fixture"); return true; });
+
+// 2b. The owner's second report: turrets shooting a player one block underground. The enemy stands in a tunnel under a
+// one-block stone roof; the turret stands on that roof a few metres away.
+void Slab(int y, ushort vdata) { for (var x = ox; x <= ox + 12; x++) for (var z = oz - 2; z <= oz + 2; z++) SetBlock(x, y, z, stoneId, vdata); }
+void Unslab(int y) { for (var x = ox; x <= ox + 12; x++) for (var z = oz - 2; z <= oz + 2; z++) Clear(x, y, z); }
+foreach (var (roofName, roofVData) in new[] { ("full stone roof", (ushort)0), ("cut-slope stone roof", cornerC111Cut) })
+foreach (var dx in new[] { 3f, 6f })
+{
+    var tunnelTurret = OnZone(() =>
+    {
+        Slab(oy - 1, 0); Slab(oy + 2, roofVData);
+        Place(owner, new Vector3(ox + 1.5f, oy + 3f, oz - 1.5f));
+        Place(enemy, new Vector3(ox + 1.5f + dx, oy, oz + 0.5f));
+        Refill(enemy);
+        var t = (Unit)Call("CreateUnit", turretCard, new ZoneTransform { Position = new Vector3(ox + 1.5f, oy + 3f, oz + 0.5f) }, owner, null, false, false)!;
+        t.IsActive = true;
+        return t;
+    });
+    var before = enemy.HealthPercentage;
+    for (var i = 0; i < 60; i++) OnZone(() => { Call("StepBotDeviceWeapons", 0.05f); return true; });
+    Console.WriteLine($"{roofName}, enemy {dx} m off under it: hp {before:0.00} -> {enemy.HealthPercentage:0.00}, target {tunnelTurret.TurretTargetId}");
+    Check(enemy.HealthPercentage >= before, $"{roofName}: a turret on top does not hit an enemy in the tunnel below ({dx} m off)");
+    Check(tunnelTurret.TurretTargetId != enemy.Id, $"{roofName}: and does not lock on to it ({dx} m off)");
+    if (dx == 6f)
+    {
+        OnZone(() => { Unslab(oy + 2); return true; });
+        var open = enemy.HealthPercentage;
+        for (var i = 0; i < 30; i++) OnZone(() => { Call("StepBotDeviceWeapons", 0.05f); return true; });
+        Console.WriteLine($"{roofName} removed: hp {open:0.00} -> {enemy.HealthPercentage:0.00}");
+        Check(enemy.HealthPercentage < open, $"{roofName}: with the roof gone the same turret hits the enemy (the setup can hit)");
+    }
+    OnZone(() => { Call("RemoveUnit", tunnelTurret.Id, "fixture"); Unslab(oy - 1); Unslab(oy + 2); return true; });
+}
+
+// 2c. A server bot's own gun into a snow wall: the bullet chips the block it hits, as a player's does. The hit's
+// normal used to be the 1 m shot direction, which moved the impact into the air in front of the wall.
+{
+    var bot = new ServerBot(1, trondson, TeamType.Team1, "[BOT] Shooter", 5);
+    var botZone = (IBotZone)zone;
+    (int Gear, int Tool)? hitscan = null;
+    for (var g = 1; g < owner.Gears.Count && hitscan == null; g++)   // gear 0 is the dig tool; a bot fights with the rest
+        for (var t = 0; t < owner.Gears[g].Card.Tools!.Count && hitscan == null; t++)
+            // The first damaging shot of a weapon (Trondson's staff primary: a 255 m/s projectile, whose block hit the
+            // bot sends the same way, zone.Hit with the shot's id).
+            if (owner.Gears[g].GetTool((byte)t)?.Tool is ToolShot { HitEffect: InstEffectDamage }) hitscan = (g, t);
+    Check(hitscan != null, "Trondson has a damaging gun for the bot to fire");
+    var wallX = ox + 6;
+    // Snow (toughness 0): the staff's 4 world damage is below stone's toughness of 5, so it never chips stone for
+    // anyone, bot or player.
+    ushort snowId = 0;
+    for (ushort id = 1; id < 2048 && snowId == 0; id++)
+        try { if (BlockCardsCache.GetCard(id).Id == "block_snow") snowId = id; } catch { }
+    Console.WriteLine($"bot gun: {(hitscan is { } hs ? owner.Gears[hs.Gear].Card.Id + " tool " + hs.Tool : "none")}, snow id {snowId}");
+    OnZone(() => { for (var y = oy - 1; y <= oy + 3; y++) for (var z = oz - 2; z <= oz + 2; z++) SetBlock(wallX, y, z, snowId, 0); Place(owner, new Vector3(ox + 2.5f, oy, oz + 0.5f)); Place(enemy, new Vector3(ox + 1.5f, oy + 5f, oz - 4f)); Refill(owner); return true; });
+    // Damage taken by the wall: a broken cell (snow has 10 HP) counts as fully damaged.
+    int WallDamage() { var d = 0; for (var y = oy - 1; y <= oy + 3; y++) for (var z = oz - 2; z <= oz + 2; z++) d += mb[wallX, y, z].IsAir ? 255 : mb[wallX, y, z].Damage; return d; }
+    var damageBefore = WallDamage();
+    if (hitscan is { } h)
+    {
+        OnZone(() => { botZone.SwitchGear(1, owner.Gears[h.Gear].Key); return true; });
+        Thread.Sleep(50);
+        var grid2 = new BotGrid(mb, TeamType.Team1);
+        for (var i = 0; i < 5; i++)
+        {
+            OnZone(() =>
+            {
+                var eye = owner.Transform.Position + Vector3.UnitY * BotGrid.EyeHeight;
+                var id = (ulong)typeof(ServerBot).GetMethod("NewShotId", Any | BindingFlags.Static)!.Invoke(null, null)!;
+                botZone.Cast(1, new CastData { ToolIndex = (byte)h.Tool, ShotPos = eye, Shots = [new ShotData { ShotId = id, TargetPos = eye + Vector3.UnitX * 20f }] });
+                typeof(ServerBot).GetMethod("ResolveRay", Any)!.Invoke(bot, [botZone, grid2, id, eye, Vector3.UnitX, 20f, owner, false, null]);
+                return true;
+            });
+            Thread.Sleep(600);
+        }
+    }
+    Console.WriteLine($"bot gun into snow: wall damage {damageBefore} -> {WallDamage()}");
+    Check(snowId != 0 && WallDamage() > damageBefore, "a server bot's bullets chip the snow wall they hit");
+    OnZone(() => { Unwall(wallX); return true; });
+}
 
 // 3. Trondson's real Tunneling Torpedo, placed on a stone wall, drilling into it with nobody's client driving it.
 var torpedoCard = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key("unit_device_trondson_torpedo"))!;
