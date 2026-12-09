@@ -41,6 +41,7 @@ public partial class GameZone
                 if (target == null || !ledger.Ready(id, reason + ":" + target, _scoreClock.Elapsed.TotalSeconds, rules.PortalCooldown)) return;
                 break;
             case "Fire trap affected": ledger.AccumulateChunks(id, reason, amount, rules.FireTrapDamageChunk, rules.FireTrapAffected, near); return;
+            case "Bush affected": ledger.AccumulateChunks(id, reason, amount, rules.BushDamageChunk, rules.BushAffected, near); return;
             case "Turret damage": ledger.AccumulateChunks(id, reason, amount, rules.TurretDamageChunk, rules.TurretDamagePoints, near); return;
             case "Beacon damage": case "Miasma damage": case "Torpedo damage":
                 ledger.AccumulateChunks(id, reason, amount, rules.HeroDeviceDamageChunk, rules.HeroDeviceDamagePoints, near); return;
@@ -69,7 +70,7 @@ public partial class GameZone
             if (target == null || !ledger.Ready(id, reason + ":" + target, _scoreClock.Elapsed.TotalSeconds, rules.HeroEffectCooldown)) return;
         int points = reason switch {
             "Fire trap entry" => rules.FireTrapEntry, "Fire trap explosion" => rules.FireTrapExplosion, "Mine affected" => rules.MineAffected,
-            "Glue affected" => rules.GlueAffected, "Bush affected" => rules.BushAffected,
+            "Glue affected" => rules.GlueAffected,
             "Build boost assist" => rules.TonyBuildAssist, "Demolition boost assist" => rules.TrondsonDemolitionAssist,
             "Build boost received" or "Build boost applied" => rules.TonyBuildBuffReceived,
             "Lamp pickup" => rules.GenieLampPickup, "Jinx" => rules.GenieJinx, "Cage affected" => rules.VanderCage,
@@ -102,7 +103,7 @@ public partial class GameZone
             deviceReason = "Fire trap explosion";
         if (deviceReason != null && (target.PlayerId != null ||
             deviceReason == "Bomb affected" && IsScoreDevice(target.UnitCard) && target.UnitCard?.IsObjective != true && !ExcludedDestroyScore(target.UnitCard?.Id)))
-            AwardAction(player, deviceReason, deviceReason is "Fire trap affected" or "Turret damage" or "Beacon damage" or "Miasma damage" or "Torpedo damage" or "Lamp gas damage" ? damage : 1, target.GetMidpoint(), target.Id);
+            AwardAction(player, deviceReason, deviceReason is "Fire trap affected" or "Bush affected" or "Turret damage" or "Beacon damage" or "Miasma damage" or "Torpedo damage" or "Lamp gas damage" ? damage : 1, target.GetMidpoint(), target.Id);
         if (target.PlayerId != null && Unit.ScoreSourceId(impact.SourceKey).StartsWith("ability_sarge_frag_grenade", StringComparison.Ordinal))
             AwardAction(player, "Grenade hit", 1, target.GetMidpoint(), target.Id);
         if (target.UnitCard?.IsObjective == true)

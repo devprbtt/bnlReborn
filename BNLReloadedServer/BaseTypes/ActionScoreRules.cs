@@ -36,7 +36,10 @@ public sealed class ActionScoreRules
     // Points per damage chunk, not per burn tick.
     public int FireTrapAffected { get; set; } = 5;
     public int GlueAffected { get; set; } = 5;
+    // Points per damage chunk, not per poison tick (2026-12-09 owner: heavily nerf). A bush ticks 5 damage every
+    // 0.5 s, so 5 points a tick paid 1 point per HP, five times a hero weapon's rate; chunks pay 0.1 per HP, as fire.
     public int BushAffected { get; set; } = 5;
+    public float BushDamageChunk { get; set; } = 50;
     public float TrapEffectCooldown { get; set; } = 15;
     public int TonyBuildAssist { get; set; } = 5;
     // Legacy configuration name; pays the caster per other F-buff recipient.
@@ -108,7 +111,7 @@ public sealed class ActionScoreRules
             var value = Convert.ToDouble(p.GetValue(this));
             if (!double.IsFinite(value) || value < 0 || value > 100000) throw new InvalidDataException("Invalid action score setting: " + p.Name);
         }
-        if (FireTrapDamageChunk <= 0 || HeroDeviceDamageChunk <= 0 || TurretDamageChunk <= 0 || HeroDamageChunk <= 0 || PortalCooldown < 60 || DeviceHitCooldown <= 0 || SpotCooldown <= 0 || RadarCooldown <= 0 || AmmoCooldown <= 0)
+        if (FireTrapDamageChunk <= 0 || BushDamageChunk <= 0 || HeroDeviceDamageChunk <= 0 || TurretDamageChunk <= 0 || HeroDamageChunk <= 0 || PortalCooldown < 60 || DeviceHitCooldown <= 0 || SpotCooldown <= 0 || RadarCooldown <= 0 || AmmoCooldown <= 0)
             throw new InvalidDataException("Invalid device action threshold or repeat interval");
         if (FirstKill <= Kill || DoubleKill <= FirstKill || MultiKill <= DoubleKill || UltraKill <= MultiKill || Fantastic <= UltraKill || Unbelievable <= Fantastic)
             throw new InvalidDataException("Kill accolade scores must increase above the regular kill value");

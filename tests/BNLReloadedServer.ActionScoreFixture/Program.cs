@@ -397,8 +397,17 @@ for(int i=0;i<trapBlocks.Length;i++)
  int before=actual.Total(1);
  victim.AddEffects([new ConstEffectInfo(trapEffects[i].Key)],source.Team,source);
  Check(actual.Total(1)==before+(i==0?reward:0),"only non-damaging glue effect credits builder: "+trapBlocks[i].Id);
+ if(i==1)
+ {
+  // One poison tick through the zone's damage path: banked toward a 50-damage chunk, not paid 5 points at once.
+  Call("ScoreDamage",victim,5f,source.Impact,a,a);
+  Check(actual.Total(1)==before,"a single 5-damage bush tick pays nothing through the zone damage path");
+  Call("ScoreDamage",victim,rules.BushDamageChunk-5f,source.Impact,a,a);
+  Check(actual.Total(1)==before+reward,"50 bush damage through the zone pays one chunk of "+reward);
+  before+=reward;   // that chunk is paid; the refresh check below adds one more
+ }
  victim.AddEffects([new ConstEffectInfo(trapEffects[i].Key)],source.Team,source);
- if(i>0) Call("ScoreDamage",victim,i==2?rules.FireTrapDamageChunk:1f,source.Impact,a,a);
+ if(i>0) Call("ScoreDamage",victim,i==2?rules.FireTrapDamageChunk:rules.BushDamageChunk,source.Impact,a,a);
  Check(actual.Total(1)==before+reward,"effect refresh does not duplicate real trap damage");
  ally.AddEffects([new ConstEffectInfo(trapEffects[i].Key)],source.Team,source);
  Check(actual.Total(1)==before+reward,"friendly block effect never scores");
@@ -457,6 +466,14 @@ lumpFire.AccumulateChunks(1,"Fire trap affected",100,rules.FireTrapDamageChunk,r
 Check(splitFire.Total(1)==10 && splitFire.Total(1)==lumpFire.Total(1),"fire payout is independent of damage tick frequency");
 var nearFire=new ActionScoreLedger(rules);nearFire.AccumulateChunks(1,"Fire trap affected",50,rules.FireTrapDamageChunk,rules.FireTrapAffected,true);
 Check(nearFire.Total(1)==6,"fire objective bonus applies to paid chunks only");
+// Thorn bush: paid per 50 damage like fire, not 5 points per 5-damage poison tick (2026-12-09 nerf).
+var bushLedger=new ActionScoreLedger(rules);
+bushLedger.AccumulateChunks(1,"Bush affected",5,rules.BushDamageChunk,rules.BushAffected,false);
+Check(bushLedger.Total(1)==0,"one 5-damage bush tick no longer pays 5 points on its own");
+for(int tick=1;tick<100;tick++)bushLedger.AccumulateChunks(1,"Bush affected",5,rules.BushDamageChunk,rules.BushAffected,false);
+Check(rules.BushDamageChunk==50 && rules.BushAffected==5 && bushLedger.Total(1)==50,"100 bush ticks (500 damage) pay 50 points, not 500: "+bushLedger.Total(1));
+bool invalidBushChunk=false;try{new ActionScoreRules{BushDamageChunk=0}.Validate();}catch(InvalidDataException){invalidBushChunk=true;}
+Check(invalidBushChunk,"zero bush damage threshold rejected");
 bool invalidFireChunk=false;try{new ActionScoreRules{FireTrapDamageChunk=0}.Validate();}catch(InvalidDataException){invalidFireChunk=true;}
 Check(invalidFireChunk,"zero fire damage threshold rejected");
 Set("_actionScores",actual);
