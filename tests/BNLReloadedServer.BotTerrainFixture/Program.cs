@@ -1535,7 +1535,8 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
             {
                 var (_, owner) = BotHero("unit_hero_engineer");
                 Stage((owner, at + new Vector3(-4f, 0f, -4f)));
-                var device = Device(deviceId, owner, at);
+                // Built devices stand at their cell's centre (the build places them at blockLoc + 0.5); `at` is floor level.
+                var device = Device(deviceId, owner, at + Vector3.UnitY * 0.5f);
                 var shots0 = Counter("BotDeviceShots");
                 // In range and ahead of it (a tiki reaches 5 m within a 30 degree arc of the way it faces).
                 var td = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key(deviceId))!.Data as UnitDataTurret;

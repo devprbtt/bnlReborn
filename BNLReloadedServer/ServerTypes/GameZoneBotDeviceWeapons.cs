@@ -115,14 +115,34 @@ public partial class GameZone
 
     // Turrets --------------------------------------------------------------------------------------------------
 
-    // The muzzle: near the top of the device's cell (built units stand at their cell's centre).
-    private static Vector3 Muzzle(Unit u) => u.Transform.Position + Vector3.UnitY * MathF.Max(0.3f, (u.UnitCard?.Size?.y ?? 1) * 0.5f - 0.2f);
+    // TurretLogic aims and fires from the prefab's MuzzleSpot (FindRecursively), not from the top of the cell. Offsets
+    // from the unit's position (its bottom cell's centre, the prefab root) in the unit's own frame, read from the
+    // recovered prefabs. A guessed 0.3 m above centre put the Tiki's muzzle 0.36 m too high: it saw and hit a player
+    // standing on the block beside it, over the block's edge and above its 40 degree aim limit (2026-12-09 report:
+    // "Tiki can hit through blocks").
+    private static readonly Dictionary<string, Vector3> PrefabMuzzles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Prefabs/Devices/Turret"] = new(0f, 0.989f, 0f),
+        ["Prefabs/Devices/TurretSpaceTony"] = new(0f, 0.989f, 0f),
+        ["Prefabs/Devices/TurretSnowman"] = new(0f, 0.752f, 0.384f),
+        ["Prefabs/Devices/Tiki"] = new(0f, -0.058f, 0.289f),
+        ["Prefabs/Devices/Cannon"] = new(0f, 0.075f, 0.497f),
+        ["Prefabs/Devices/Fan"] = Vector3.Zero,
+        ["Prefabs/Devices/KreepyBlock"] = new(0f, 0.86f, 0f),
+    };
 
-    // TurretLogic.ValidateUnit: the hero's legs or chest within range, inside the turret's zenith limit, and seen.
+    // Other devices (mortars) keep the old estimate: near the top of the device's cell.
+    private static Vector3 Muzzle(Unit u) =>
+        u.UnitCard?.Prefab is { } prefab && PrefabMuzzles.TryGetValue(prefab, out var local)
+            ? u.Transform.Position + Vector3.Transform(local, ZoneTransformHelper.ToQuaternion(u.Transform.Rotation))
+            : u.Transform.Position + Vector3.UnitY * MathF.Max(0.3f, (u.UnitCard?.Size?.y ?? 1) * 0.5f - 0.2f);
+
+    // TurretLogic.ValidateUnit: the hero's legs (0.5 m) or head (1.5 m) within range, inside the turret's zenith limit,
+    // and seen. A chest point the client never tested let turrets lock on where neither passed.
     private bool TurretSees(Unit turret, UnitDataTurret data, Unit target, BotGrid grid, out Vector3 aim)
     {
         var muzzle = Muzzle(turret);
-        foreach (var h in new[] { 1f, 0.5f, 1.5f })
+        foreach (var h in new[] { 0.5f, 1.5f })
         {
             aim = target.Transform.Position + Vector3.UnitY * h;
             var to = aim - muzzle;

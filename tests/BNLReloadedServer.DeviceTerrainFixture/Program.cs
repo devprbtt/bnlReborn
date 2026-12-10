@@ -259,6 +259,45 @@ string RunTorpedo(string name, ushort vdata, int thickness)
 RunTorpedo("full stone wall", 0, 4);
 RunTorpedo("cut-slope stone wall", cornerC111Cut, 4);
 
+// 5. A Tiki head on the floor with a one-high crate right in front of it and an enemy standing on the crate
+// (2026-12-09 report: "Tiki can hit through blocks", clip on map_testing). From the prefab's MuzzleSpot (0.44 m above
+// the floor, 0.29 m forward) the crate's edge hides the enemy's legs and the head is above the 40 degree aim limit;
+// from the old guessed muzzle (0.8 m) the Tiki locked on and hit. Floor at oy - 1; the Tiki looks along +z.
+float RunTiki(string name, Vector3 enemyFeet, bool crate, float seconds)
+{
+    var tikiCard = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key("unit_device_hunter_tiki"))!;
+    var tx = ox + 3; var tz = oz;
+    var tiki = OnZone(() =>
+    {
+        for (var x = tx - 1; x <= tx + 1; x++) for (var z = tz - 1; z <= tz + 5; z++) SetBlock(x, oy - 1, z, stoneId, 0);
+        if (crate) for (var x = tx - 1; x <= tx + 1; x++) for (var z = tz + 1; z <= tz + 3; z++) SetBlock(x, oy, z, stoneId, 0);
+        Place(enemy, enemyFeet); Refill(enemy);
+        var u = (Unit)Call("CreateUnit", tikiCard, new ZoneTransform { Position = new Vector3(tx + 0.5f, oy + 0.5f, tz + 0.5f), Rotation = new Vector3s(0, 0, 0) }, owner, null, false, true)!;
+        u.IsActive = true;
+        return u;
+    });
+    var before = enemy.HealthPercentage;
+    for (var t = 0f; t < seconds; t += 0.05f) OnZone(() => { Call("StepBotDeviceWeapons", 0.05f); return true; });
+    var lost = before - enemy.HealthPercentage;
+    Console.WriteLine($"{name}: enemy feet {enemyFeet - new Vector3(tx + 0.5f, oy, tz + 0.5f)} from the tiki's floor point, hp lost {lost:0.00}, target {tiki.TurretTargetId}");
+    OnZone(() =>
+    {
+        Call("RemoveUnit", tiki.Id, "fixture");
+        for (var x = tx - 1; x <= tx + 1; x++) for (var z = tz - 1; z <= tz + 5; z++) { Clear(x, oy - 1, z); Clear(x, oy, z); }
+        return true;
+    });
+    return lost;
+}
+{
+    var tx = ox + 3.5f; var tz = oz + 0.5f;
+    var open = RunTiki("tiki, enemy on the open floor 3 m ahead", new Vector3(tx, oy, tz + 3f), false, 3f);
+    Check(open > 0f, "a Tiki hits an enemy on the open floor in front of it (the setup can hit)");
+    var nearCrate = RunTiki("tiki, enemy on the crate's first block", new Vector3(tx, oy + 1f, tz + 1f), true, 3f);
+    Check(nearCrate == 0f, "a Tiki does not hit an enemy standing on the block right in front of it");
+    var farCrate = RunTiki("tiki, enemy on the crate's second block", new Vector3(tx, oy + 1f, tz + 2f), true, 3f);
+    Check(farCrate == 0f, "nor one standing further back on the crate, behind its edge");
+}
+
 // 4. Torpedoes fall (2026-12-09 report: "torpedoes go in a straight line and dont fall"). The owner's client ran
 // DeviceFallingMovement beside DrillLogic: start speed 3, gravity 10, landing on the first solid block below.
 (Vector3 Start, Vector3 End, float Lowest, bool Dead) RunFall(string name, Vector3 start, int floorCells, float seconds)
