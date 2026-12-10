@@ -380,3 +380,8 @@ Owner clarified that Tony earns five base points per affected teammate and his s
 ## 2026-11-24 - Beta100 combined release prepared
 
 Integrated Roly death cooldown, replay rewind, BB drop exclusion, Tony caster points and map preferences. Added authoritative Vander RMB partial bursts (one ball per ammo, capped five; 12 damage each); both variants, zero-ammo and InfiniteAmmo rules retained. Actual-zone41 checks and client45 checks pass. Three-document guarded catalogue plan expands Friendly18 to26 and updates weapon descriptions. See docs/RELEASE_BETA100.md and client reports/release-beta100 for full validation and deployment status.
+
+
+## 2026-12-09 - Device kill feed icons editable in CouchDB
+
+The client now resolves these device kills through each source card's existing `killscore_icon` field. The seven-card plan covers Miasma Mine and its acid cloud and test-map variant, Cannon Block, and the three Fire Trap cards. The two new 40 x 24 silhouettes are already embedded in the client. Fire Trap uses the native flame. The production plan is guarded by each card's current revision and prior icon. Apply alongside the signed client that contains the two silhouettes and reads the catalogue field.

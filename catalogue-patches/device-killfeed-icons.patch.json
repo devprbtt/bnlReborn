@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "source_sha256": "53ef9477abf1cf3852551856a45e0860229a5c683c151b7c46f6561e2d664f9b",
+  "cards": [
+    {
+      "id": "unit_device_eliza_acid_trap",
+      "expected_revision": "6-a8a038ee07fbe5842f1f3d08b57d5d7c",
+      "changes": [
+        {
+          "path": [
+            "killscore_icon"
+          ],
+          "before_exists": true,
+          "before": "icon_weapon_mine",
+          "after": "icon_killscore_miasma_mine"
+        }
+      ]
+    },
+    {
+      "id": "unit_device_eliza_acid_trap_test_map",
+      "expected_revision": "7-1e2a4bc4d6a30356c1ea27c3b8c7b2c6",
+      "changes": [
+        {
+          "path": [
+            "killscore_icon"
+          ],
+          "before_exists": true,
+          "before": "icon_weapon_mine",
+          "after": "icon_killscore_miasma_mine"
+        }
+      ]
+    },
+    {
+      "id": "unit_dummy_eliza_acid_cloud_acid_trap",
+      "expected_revision": "6-77cd7efface0c082f29cfe95ea735ef4",
+      "changes": [
+        {
+          "path": [
+            "killscore_icon"
+          ],
+          "before_exists": true,
+          "before": "icon_killscore_skull",
+          "after": "icon_killscore_miasma_mine"
+        }
+      ]
+    },
+    {
+      "id": "unit_device_generic_cannon",
+      "expected_revision": "7-f28f35c9c67070d4f852c1dd339864a7",
+      "changes": [
+        {
+          "path": [
+            "killscore_icon"
+          ],
+          "before_exists": true,
+          "before": "icon_killscore_blunderbus",
+          "after": "icon_killscore_cannon_block"
+        }
+      ]
+    },
+    {
+      "id": "unit_device_generic_fire_trap",
+      "expected_revision": "30-a2021b969acf583029a657b78ee1c2e5",
+      "changes": [
+        {
+          "path": [
+            "killscore_icon"
+          ],
+          "before_exists": true,
+          "before": "icon_killscore_mine",
+          "after": "icon_killscore_flame"
+        }
+      ]
+    },
+    {
+      "id": "unit_device_generic_fire_trap_djinn",
+      "expected_revision": "11-4c7a04168007a4e0d2f84fe5bc8bc235",
+      "changes": [
+        {
+          "path": [
+            "killscore_icon"
+          ],
+          "before_exists": true,
+          "before": "icon_killscore_mine",
+          "after": "icon_killscore_flame"
+        }
+      ]
+    },
+    {
+      "id": "unit_device_generic_fire_trap_test_map",
+      "expected_revision": "6-d6802e99c6f7e267151a177081e54028",
+      "changes": [
+        {
+          "path": [
+            "killscore_icon"
+          ],
+          "before_exists": true,
+          "before": "icon_killscore_mine",
+          "after": "icon_killscore_flame"
+        }
+      ]
+    }
+  ]
+}
