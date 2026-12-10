@@ -309,6 +309,7 @@ public class MapBinary
     private void OnBlockRemoved(Vector3s blockPos)
     {
         repairDamageCredits.Remove(blockPos);
+        _damageFraction.Remove(blockPos);
         OwnedBlocks.Remove(blockPos);
         if (UnitsInsideBlock.TryGetValue(blockPos, out var unitsInside))
         {
@@ -1014,6 +1015,30 @@ public class MapBinary
     }
 
     // This expects the target block to exist
+    // A block's damage is one byte (255 = destroyed), but a hit's share of the block's health is rarely a whole byte
+    // step: dig 25 on 50 HP foam is 127.5. Truncating every hit made blocks take an extra hit (foam 3 instead of 2,
+    // sandbags 11 instead of 10; 2026-12-09 report). The part below one step is kept per cell, so hits break the block
+    // exactly when they add up to its health.
+    private readonly Dictionary<Vector3s, float> _damageFraction = new();
+    private const float BreakTolerance = 0.01f;
+
+    private float ExactDamage(Vector3s at) => this[at].Damage + _damageFraction.GetValueOrDefault(at);
+
+    private bool DamageBreaks(Vector3s at, float amount) => ExactDamage(at) + amount >= byte.MaxValue - BreakTolerance;
+
+    // Adds damage that does not break the block; returns the whole byte steps added.
+    private float AddBlockDamage(Vector3s at, float amount)
+    {
+        var block = this[at];
+        var total = MathF.Min(ExactDamage(at) + amount, byte.MaxValue - 1);
+        var whole = MathF.Floor(total);
+        var added = whole - block.Damage;
+        block.Damage = (byte)whole;
+        if (total - whole > 0f) _damageFraction[at] = total - whole;
+        else _damageFraction.Remove(at);
+        return added;
+    }
+
     public Dictionary<Vector3s, BlockUpdate> DamageBlock(Vector3s location, DamageData damage, Unit? attacker, bool ignoreToughness = false, Key? scoreSource = null)
     {
         var block = this[location];
@@ -1028,8 +1053,8 @@ public class MapBinary
                         (byte.MaxValue / blockCard.Health.MaxHealth);
 
         if (MathF.Truncate(dmgAmount) > 0)
-            attacker?.ReportDeviceBlockImpact(blockCard, block.Team, location, block.Damage + dmgAmount >= byte.MaxValue, scoreSource);
-        if (block.Damage + dmgAmount >= byte.MaxValue)
+            attacker?.ReportDeviceBlockImpact(blockCard, block.Team, location, DamageBreaks(location, dmgAmount), scoreSource);
+        if (DamageBreaks(location, dmgAmount))
         {
             if (attacker is { PlayerId: not null })
             {
@@ -1076,9 +1101,8 @@ public class MapBinary
         }
         else
         {
-            RecordRepairDamage(location, MathF.Truncate(dmgAmount), attacker?.Team);
-            block.Damage += (byte)float.Truncate(dmgAmount);
-            dict[location] = block.ToUpdate();
+            RecordRepairDamage(location, AddBlockDamage(location, dmgAmount), attacker?.Team);
+            dict[location] = this[location].ToUpdate();
         }
 
         return dict;
@@ -1189,10 +1213,10 @@ public class MapBinary
             var actDamage = dmgAmount * (byte.MaxValue / blkCard.Health.MaxHealth);
 
             if (MathF.Truncate(actDamage) > 0)
-                attacker?.ReportDeviceBlockImpact(blkCard, blk.Team, position, blk.Damage + actDamage >= byte.MaxValue, impact.SourceKey);
+                attacker?.ReportDeviceBlockImpact(blkCard, blk.Team, position, DamageBreaks(position, actDamage), impact.SourceKey);
             var cellAbsorption = blkCard.SplashFalloff > 0 ? blkCard.SplashFalloff / 100f : 0f;
 
-            if (blk.Damage + actDamage >= byte.MaxValue)
+            if (DamageBreaks(position, actDamage))
             {
                 var dmgTaken = (byte.MaxValue - blk.Damage) * (blkCard.Health.MaxHealth / byte.MaxValue);
                 if (dmgTaken > 0 && damage.BlockDamage > 0) cellAbsorption += dmgTaken / damage.BlockDamage;
@@ -1218,9 +1242,8 @@ public class MapBinary
             }
             else
             {
-                RecordRepairDamage(position, MathF.Truncate(actDamage), attackingTeam ?? attacker?.Team);
-                blk.Damage += (byte)float.Truncate(actDamage);
-                dict[position] = blk.ToUpdate();
+                RecordRepairDamage(position, AddBlockDamage(position, actDamage), attackingTeam ?? attacker?.Team);
+                dict[position] = this[position].ToUpdate();
             }
 
             if (cellAbsorption > 0) absorption[position] = cellAbsorption;
@@ -1504,8 +1527,8 @@ public class MapBinary
                 checkOpenFaces = (blkCard.IsVisualSlope && blk.VData != 0) || blkCard.IsVisualPrefab ||
                                  blkCard.Visual?.CanBePassedByShot is true;
                 if (MathF.Truncate(actDamage) > 0)
-                    attacker?.ReportDeviceBlockImpact(blkCard, blk.Team, propInfo.prop.Position, blk.Damage + actDamage >= byte.MaxValue, impact.SourceKey);
-                if (blk.Damage + actDamage >= byte.MaxValue)
+                    attacker?.ReportDeviceBlockImpact(blkCard, blk.Team, propInfo.prop.Position, DamageBreaks(propInfo.prop.Position, actDamage), impact.SourceKey);
+                if (DamageBreaks(propInfo.prop.Position, actDamage))
                 {
                     dmgTaken = (byte.MaxValue - blk.Damage) * (blkCard.Health.MaxHealth / byte.MaxValue);
 
@@ -1530,9 +1553,8 @@ public class MapBinary
                 }
                 else
                 {
-                    RecordRepairDamage(propInfo.prop.Position, MathF.Truncate(actDamage), attackingTeam ?? attacker?.Team);
-                    blk.Damage += (byte)float.Truncate(actDamage);
-                    dict[propInfo.prop.Position] = blk.ToUpdate();
+                    RecordRepairDamage(propInfo.prop.Position, AddBlockDamage(propInfo.prop.Position, actDamage), attackingTeam ?? attacker?.Team);
+                    dict[propInfo.prop.Position] = this[propInfo.prop.Position].ToUpdate();
 
                     onlyOpenFaces = checkOpenFaces;
                     if (!onlyOpenFaces)
@@ -1613,6 +1635,7 @@ public class MapBinary
             !(blockCard.Health?.MaxHealth > 0)) return dict;
 
         var previousDamage = block.Damage;
+        _damageFraction.Remove(location);
         var healAmount = amount * (byte.MaxValue / blockCard.Health.MaxHealth);
         if (float.Truncate(healAmount) > block.Damage)
         {
