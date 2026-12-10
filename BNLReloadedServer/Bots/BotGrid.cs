@@ -22,9 +22,43 @@ public sealed class BotGrid(MapBinary map, TeamType team)
 
     private bool Inside(int x, int y, int z) => x >= 0 && z >= 0 && y >= 0 && x < map.SizeX && z < map.SizeZ && y < map.SizeY;
 
+    // Water (MapBinary.WaterFloor): the client holds heroes on a 1-block slab whose top is 0.3 below the surface, so
+    // they swim with their feet on it and never sink. The cell under the swim cell is that slab: a floor, never open.
+    private readonly int _slabCell = map.WaterFloor is { } w ? (int)MathF.Floor(w) - 1 : int.MinValue;
+    public float? WaterFloor => map.WaterFloor;
+    public bool WaterSlab(int x, int y, int z) => y == _slabCell && x >= 0 && z >= 0 && x < map.SizeX && z < map.SizeZ;
+
+    // Anything the feet rest on: a supporting block or the water slab.
+    public bool Floor(int x, int y, int z) => Supports(x, y, z) || WaterSlab(x, y, z);
+
+    // A rest height inside the swim cell is lifted to the water floor (a block top just under the surface is below it).
+    public float OnWater(float y) => map.WaterFloor is { } w && y < w && y >= _slabCell + 1 ? w : y;
+
+    // MovementController.IsSwimming: below the surface, deeper than MaxWadingDepth or with no block top within that
+    // depth of the surface to wade on. Swimmers move at swim speed and take no fall damage on landing.
+    public const float MaxWadingDepth = 1.05f;
+    public bool Swimming(Vector3 feet)
+    {
+        if (map.WaterPlane is not { } plane) return false;
+        var depth = plane - feet.Y;
+        if (depth <= 0f) return false;
+        if (depth > MaxWadingDepth) return true;
+        int x = (int)MathF.Floor(feet.X), z = (int)MathF.Floor(feet.Z);
+        float fx = feet.X - x, fz = feet.Z - z;
+        for (var cy = (int)MathF.Floor(plane + 0.05f); cy >= (int)MathF.Floor(plane - MaxWadingDepth) - 1; cy--)
+        {
+            if (IsRamp(x, cy, z, out _)) { var top = cy + RampHeight(x, cy, z, fx, fz); if (top <= plane + 0.05f) return plane - top > MaxWadingDepth; continue; }
+            if (Supports(x, cy, z)) return plane - (cy + 1) > MaxWadingDepth;
+        }
+        return true;
+    }
+
+    // A swim cell for routing: standing in it on the slab, not on a block (slower than walking).
+    public bool SwimCell(int x, int y, int z) => y == _slabCell + 1 && !Supports(x, y - 1, z) && !RampTop(x, y - 1, z) && !RampFloor(x, y, z);
+
     public bool Clear(int x, int y, int z)
     {
-        if (UnitCell(x, y, z) || BarrierColumn(x)) return false;
+        if (UnitCell(x, y, z) || BarrierColumn(x) || WaterSlab(x, y, z)) return false;
         if (y >= map.SizeY && x >= 0 && z >= 0 && x < map.SizeX && z < map.SizeZ) return true;
         if (!Inside(x, y, z)) return false;
         var block = map[x, y, z];
@@ -192,7 +226,7 @@ public sealed class BotGrid(MapBinary map, TeamType team)
     // Standing in a cell: open at feet and head, on a solid block below, on a ramp below whose top edge reaches the
     // cell, or on the ramp surface inside the cell itself (terrain is mostly slope blocks, often stacked).
     public bool Standable(int x, int y, int z) =>
-        Clear(x, y, z) && Clear(x, y + 1, z) && (Supports(x, y - 1, z) || RampTop(x, y - 1, z) || RampFloor(x, y, z));
+        Clear(x, y, z) && Clear(x, y + 1, z) && (Floor(x, y - 1, z) || RampTop(x, y - 1, z) || RampFloor(x, y, z));
 
     private bool IsRamp(int x, int y, int z, out byte corners)
     {
@@ -234,15 +268,16 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         var top = (int)MathF.Floor(at.Y + stepUp);
         for (var cy = top; cy >= top - maxDrop - 1; cy--)
         {
+            if (WaterSlab(x, cy, z)) return map.WaterFloor <= at.Y + stepUp + 0.001f ? map.WaterFloor : null;
             if (!Inside(x, cy, z)) continue;
             if (IsRamp(x, cy, z, out _))
             {
                 var surface = cy + RampHeight(x, cy, z, fx, fz);
                 if (surface > cy + 0.001f || RampFloor(x, cy, z))
-                    if (surface <= at.Y + stepUp + 0.001f) return surface;
+                    if (surface <= at.Y + stepUp + 0.001f) return OnWater(surface);
                 continue;
             }
-            if (Supports(x, cy, z) && cy + 1 <= at.Y + stepUp + 0.001f) return cy + 1;
+            if (Supports(x, cy, z) && cy + 1 <= at.Y + stepUp + 0.001f) return OnWater(cy + 1);
             if (Supports(x, cy, z)) return null;   // a wall in the way above the step height
         }
         return null;
@@ -586,7 +621,7 @@ public sealed class BotGrid(MapBinary map, TeamType team)
                     if (diagonal && (!_grid.Clear(cx + Dx[i], cy, cz) || !_grid.Clear(cx, cy, cz + Dz[i]))) continue;
                     if (!_grid.StepTarget(cx, cy, cz, nx, nz, out var ny, out var jump)) continue;
                     var next = Key(nx, ny, nz);
-                    var cost = gc + (diagonal ? 1.414f : 1f) + (jump ? 1.5f : 0f) + (ny < cy ? 0.3f * (cy - ny) : 0f);
+                    var cost = gc + (diagonal ? 1.414f : 1f) * (_grid.SwimCell(nx, ny, nz) ? 2f : 1f) + (jump ? 1.5f : 0f) + (ny < cy ? 0.3f * (cy - ny) : 0f);
                     if (_g.TryGetValue(next, out var known) && known <= cost) continue;
                     _g[next] = cost;
                     _parent[next] = current;

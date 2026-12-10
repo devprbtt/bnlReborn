@@ -60,6 +60,13 @@ public class MapBinary
 
     private float _liquidPlane;
 
+    // The client's MapPlane carries a 1-block box collider whose top is MovementBoundDeep (0.3) below the water
+    // surface: heroes float on it (PlayerMovementSwimming) and can never sink. Set by the zone on WaterPlane maps only;
+    // lava and acid planes kill at or above it.
+    public const float WaterBoundDepth = 0.3f;
+    public float? WaterPlane { get; set; }
+    public float? WaterFloor => WaterPlane - WaterBoundDepth;
+
     public readonly Dictionary<Vector3s, Unit> OwnedBlocks = new();
 
     public readonly Dictionary<Vector3s, Unit?[]> AttachedUnits = new();

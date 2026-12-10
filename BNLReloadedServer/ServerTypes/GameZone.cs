@@ -256,6 +256,7 @@ public partial class GameZone : Updater
             1.2f);
 
         _zoneData.BlocksData.Units = _unitOctree;
+        if (mapData.Properties is { Plane: "WaterPlane" } waterProps) _zoneData.BlocksData.WaterPlane = waterProps.PlanePosition;
 
         _respawnTime = _zoneData.MatchCard.RespawnLogic?.BaseRespawnTime ?? 10f;
 

@@ -561,6 +561,10 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
     //    against a hero in a tree, while a hero on open ground at the same distance gets the zaps.
     var (feetC, _) = TopOf(88, 69);
     var midC = feetC + new Vector3(0f, 1f, 0f);
+    // The vantage this case was written against is a held point 26 m up over the lake (no ground in reach below).
+    // With the water floor the scan lands on the water and picks a spot that sees the crown directly, so the case
+    // keeps the dry map it was built on; the water itself is covered by BotSwimFixture.
+    var lake = mb.WaterPlane; mb.WaterPlane = null;
     Vector3? spot = null;
     for (var a = 0; a < 72 && spot == null; a++)
     {
@@ -601,6 +605,7 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
         Check(ballRule.Weight < zapRule.Weight && ballRule.Weight * 1.5f > zapRule.Weight,
             $"zaps beat ball lightning on open ground ({zapRule.Weight} vs {ballRule.Weight}) but not against a tree camper ({ballRule.Weight * 1.5f})");
     }
+    mb.WaterPlane = lake;
 }
 
 // 10. Route work: walled in by a 3-high wooden ring it digs out with the dig tool; in a 2-high metal ring (which it
@@ -609,7 +614,7 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
     var wg = new BotGrid(mb, TeamType.Team1);
     (int X, int Y, int Z)? Flat((int X, int Y, int Z)? awayFrom)
     {
-        // Standable at one block level over a 7 x 9 area (ramp floors count), open above, no tree, away from cubes.
+        // Standable at one block level over a 7 x 9 area (ramp floors count, open water does not), open above, no tree, away from cubes.
         for (var x = 6; x <= 248; x += 2)
         for (var z = 6; z <= 86; z += 2)
         {
@@ -622,7 +627,7 @@ Check(nearTicks > 10 && cubeWhileNear <= 1 && fightTicks > nearTicks / 2 && atta
             var ok = true;
             for (var dx = -3; dx <= 3 && ok; dx++)
             for (var dz = -3; dz <= 5 && ok; dz++)
-                ok = wg.Standable(x + dx, y, z + dz) && wg.Clear(x + dx, y + 3, z + dz) &&
+                ok = wg.Standable(x + dx, y, z + dz) && !wg.SwimCell(x + dx, y, z + dz) && wg.Clear(x + dx, y + 3, z + dz) &&
                      wg.TreeUnder(new Vector3(x + dx + 0.5f, y, z + dz + 0.5f)) == null;
             if (ok) return (x, y, z);
         }

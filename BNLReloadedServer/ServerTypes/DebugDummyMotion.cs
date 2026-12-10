@@ -148,7 +148,8 @@ public sealed class DebugDummyMotion
         }
         if (grounded)
         {
-            LandingHeight = Math.Max(0, _fallPeak.Value - position.Y);
+            // MovementController.OnLand sends no fall hit while swimming.
+            LandingHeight = map.WaterPlane.HasValue && new Bots.BotGrid(map, team).Swimming(position) ? 0 : Math.Max(0, _fallPeak.Value - position.Y);
             _fallPeak = position.Y;
         }
         return position;
@@ -183,6 +184,8 @@ public sealed class DebugDummyMotion
         var width = TeleportPlacement.PlayerHalfWidth - ContactSkin;
         var min = (Vector3s)(feet + new Vector3(-width, ContactSkin, -width));
         var max = (Vector3s)(feet + new Vector3(width, TeleportPlacement.PlayerHalfHeight * 2 - ContactSkin, width));
+        // The water's 1-block slab (MapPlane movement bound) under its floor.
+        if (map.WaterFloor is { } water && feet.Y + ContactSkin < water && feet.Y + TeleportPlacement.PlayerHalfHeight * 2 - ContactSkin > water - 1) return false;
         for (var x = min.x; x <= max.x; x++)
         for (var y = min.y; y <= max.y; y++)
         for (var z = min.z; z <= max.z; z++)
