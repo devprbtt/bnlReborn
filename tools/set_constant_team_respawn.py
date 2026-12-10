@@ -1,9 +1,12 @@
-"""Constant respawn timer with team respawn sync on the shield-rush match cards (2026-12-08 owner).
+"""Configure respawn timing on the shield-rush match cards.
 
 Casual/custom/friendly/graveyard (match_shield_rush_v2) and Ranked (match_shield_rush_v2_ranked) get a
 constant 15 s timer (empty increment sequences) and sync_team_respawns on with no cap: a teammate's death
 moves every waiting teammate's timer out to the new one. Both sync fields are server-only (RespawnLogic);
 a server without them ignores the fields.
+
+``--blockbuster-scaling`` keeps the current base timer and team sync, and adds 5 s after each
+Blockbuster drop through 35:00 of assault. Deploy server support before applying that mode.
 
 Read-only by default; ``--apply`` writes revision-checked documents with a private backup and readback.
 ``--revert <backup dir>`` puts back the respawn_logic saved in that backup's before.json.
@@ -24,12 +27,23 @@ RESPAWN_SECONDS = 15
 SYNC_MAX_EXTRA_SECONDS = None   # no cap for this release
 
 
-def plan(card, restore=None):
+def plan(card, restore=None, blockbuster_scaling=False):
     changed = copy.deepcopy(card)
     logic = changed["respawn_logic"]
     if restore is not None:
         changed["respawn_logic"] = copy.deepcopy(restore)
         return changed
+    if blockbuster_scaling:
+        logic.update(
+            increment_sequence=[],
+            increment_repeat_sequence=[],
+            increment_repeat_limit=None,
+            blockbuster_respawn_increase_seconds=5,
+            blockbuster_respawn_cutoff_seconds=35 * 60,
+        )
+        return changed
+    logic.pop("blockbuster_respawn_increase_seconds", None)
+    logic.pop("blockbuster_respawn_cutoff_seconds", None)
     logic["base_respawn_time"] = RESPAWN_SECONDS
     logic["increment_sequence"] = []
     logic["increment_repeat_sequence"] = []
@@ -68,14 +82,16 @@ if "--revert" in sys.argv:
     restore = {match_id: saved_before[match_id]["respawn_logic"] for match_id in MATCH_IDS}
 
 before = {match_id: request(match_id) for match_id in MATCH_IDS}
-after = {match_id: plan(card, restore and restore[match_id]) for match_id, card in before.items()}
+blockbuster_scaling = "--blockbuster-scaling" in sys.argv
+after = {match_id: plan(card, restore and restore[match_id], blockbuster_scaling) for match_id, card in before.items()}
 changes = {k: v for k, v in after.items() if v != before[k]}
 print(json.dumps({"write": list(changes), "revisions": {k: v["_rev"] for k, v in before.items()},
                   "after": audit(after)}, indent=2), flush=True)
 if "--apply" not in sys.argv or not changes:
     sys.exit()
 
-backup = Path("/root/config-backups") / ("constant-team-respawn-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+backup_prefix = "blockbuster-respawn" if blockbuster_scaling else "constant-team-respawn"
+backup = Path("/root/config-backups") / (backup_prefix + "-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
 backup.mkdir(mode=0o700)
 (backup / "before.json").write_text(json.dumps(before, indent=2))
 for match_id, card in changes.items():

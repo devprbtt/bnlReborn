@@ -195,3 +195,8 @@ Supersede the November 22 recipient-owned receipt rule: award the caster for eac
 ## 2026-11-24 - Vander partial RMB bursts
 
 Keep native per-ball12 damage and vary projectile count with available magazine (1-5), preserving InfiniteAmmo and six-round perk leftovers. Derive affordable count on the server and reject excess or duplicate shot IDs before recording or broadcasting; consume actual accepted projectile count. Client predicts the same count and uses one-round reload/use gates. No new protocol field or blanket weapon ammo change.
+
+
+## 2026-12-09 - Scale respawns on scheduled Blockbuster creation
+
+Configure the increment and inclusive cutoff in server-only match-card respawn fields. Apply the increase on the zone queue after successful Blockbuster creation. Compare the cumulative scheduled supply time with the cutoff so timer drift cannot exclude a drop scheduled exactly at the cutoff. Keep resource drops and blocked or missing Blockbuster spawns out of the calculation. Use the existing respawn length and team sync for subsequent deaths.

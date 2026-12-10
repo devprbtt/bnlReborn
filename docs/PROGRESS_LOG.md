@@ -380,3 +380,10 @@ Owner clarified that Tony earns five base points per affected teammate and his s
 ## 2026-11-24 - Beta100 combined release prepared
 
 Integrated Roly death cooldown, replay rewind, BB drop exclusion, Tony caster points and map preferences. Added authoritative Vander RMB partial bursts (one ball per ammo, capped five; 12 damage each); both variants, zero-ammo and InfiniteAmmo rules retained. Actual-zone41 checks and client45 checks pass. Three-document guarded catalogue plan expands Friendly18 to26 and updates weapon descriptions. See docs/RELEASE_BETA100.md and client reports/release-beta100 for full validation and deployment status.
+
+
+## 2026-12-09 - Blockbuster respawn scaling prepared
+
+- Shared shield rush respawns start at 15 seconds. Each spawned Blockbuster adds five seconds through the scheduled 35-minute assault milestone. Casual reaches 30 seconds at 35:00. Ranked reaches 25 seconds at 30:00 and its next drop is at 40:00. Team respawn sync stays enabled with its current settings.
+- After deploying the server revision, preview the two CDB changes with `python3 tools/set_constant_team_respawn.py --blockbuster-scaling`. Add `--apply` to write with backup and readback. No production changes applied.
+- SupplyScheduleFixture covers the real zone drop callback, both schedules, resource drops, skipped drops and the inclusive cutoff. ClassPerksExpandedFixture covers team respawn sync and Rapid Reset.

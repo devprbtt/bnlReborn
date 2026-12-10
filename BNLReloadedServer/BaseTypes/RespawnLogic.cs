@@ -23,6 +23,10 @@ public class RespawnLogic
     public bool SyncTeamRespawns { get; set; }
     public float? SyncMaxExtraSeconds { get; set; }
 
+    // Server-only. The cutoff is inclusive and measured from the start of assault.
+    public float BlockbusterRespawnIncreaseSeconds { get; set; }
+    public float BlockbusterRespawnCutoffSeconds { get; set; }
+
     public void Write(BinaryWriter writer)
     {
         new BitField(true, IncrementSequence != null, IncrementRepeatSequence != null, IncrementRepeatLimit.HasValue, true, true).Write(writer);

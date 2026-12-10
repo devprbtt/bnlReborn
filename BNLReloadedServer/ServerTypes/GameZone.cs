@@ -107,6 +107,7 @@ public partial class GameZone : Updater
     private Timer? _respawnIncreaseTimer;
 
     private int _supplyTimes;
+    private float _scheduledSupplySeconds;
     private Vector3? _lastBlockbusterDropPoint;
     private Timer? _supplyTimer;
 
@@ -599,10 +600,10 @@ public partial class GameZone : Updater
             ApplyCountLimit(projectileCard, projectile);
     }
 
-    private void CreateSupplyUnit(Key supplyKey, Vector3 position)
+    private Unit? CreateSupplyUnit(Key supplyKey, Vector3 position)
     {
-        if (_conquest != null && supplyKey.GetCard<CardUnit>()?.Labels?.Contains(UnitLabel.SupplyBlockbuster) == true) return;
-        if (_zoneData.MatchCard.SupplyLogic is not { } supplyLogic) return;
+        if (_conquest != null && supplyKey.GetCard<CardUnit>()?.Labels?.Contains(UnitLabel.SupplyBlockbuster) == true) return null;
+        if (_zoneData.MatchCard.SupplyLogic is not { } supplyLogic) return null;
         var spawnPoint = position with { Y = position.Y + supplyLogic.SpawnHeight };
         var transform = ZoneTransformHelper.ToZoneTransform(spawnPoint, Quaternion.Identity);
 
@@ -611,7 +612,7 @@ public partial class GameZone : Updater
             supplyKey = CatalogueHelper.SuperSupplyDrop;
         }
 
-        CatalogueFactory.CreateUnit(NewUnitId(), supplyKey, transform, TeamType.Neutral, null, _defaultUnitUpdater);
+        return CatalogueFactory.CreateUnit(NewUnitId(), supplyKey, transform, TeamType.Neutral, null, _defaultUnitUpdater);
     }
 
     private Vector3 GetSpawnPosition(Vector3 spawnPoint, float spawnRadius)
@@ -987,12 +988,12 @@ public partial class GameZone : Updater
 
                 if (ConquestSupplies(_zoneData.MatchCard.SupplyLogic?.Sequence) is { Count: > 0 } supplySequence)
                 {
-                    _zoneData.UpdateSupplyTime(supplySequence[0], GetSupplyPosition(supplySequence[0]));
+                    PublishNextSupply(supplySequence[0]);
                     _supplyTimer = StartTimer(TimeSpan.FromSeconds(supplySequence[0].Seconds).TotalMilliseconds, OnSupplyTimerElapsed);
                 }
                 else if (ConquestSupplies(_zoneData.MatchCard.SupplyLogic?.RepeatSequence) is { Count: > 0 } repSequence)
                 {
-                    _zoneData.UpdateSupplyTime(repSequence[0], GetSupplyPosition(repSequence[0]));
+                    PublishNextSupply(repSequence[0]);
                     _supplyTimer = StartTimer(TimeSpan.FromSeconds(repSequence[0].Seconds).TotalMilliseconds, OnSupplyTimerElapsed);
                 }
                 break;
@@ -2997,6 +2998,12 @@ public partial class GameZone : Updater
         }
     }
 
+    private void PublishNextSupply(SupplySequenceItem next)
+    {
+        _scheduledSupplySeconds += next.Seconds;
+        _zoneData.UpdateSupplyTime(next, GetSupplyPosition(next));
+    }
+
     private void OnSupplyTimerElapsed(object? sender, ElapsedEventArgs e)
     {
         // StartTimer is one-shot. Only the zone queue may inspect units, publish the
@@ -3021,7 +3028,13 @@ public partial class GameZone : Updater
             var supplyDrop = _zoneData.SupplyInfo.NextSupplyDrop;
             var position = _zoneData.SupplyInfo.Position;
             if (supplyDrop.HasValue && position.HasValue)
-                CreateSupplyUnit(supplyDrop.Value, position.Value);
+            {
+                var supply = CreateSupplyUnit(supplyDrop.Value, position.Value);
+                if (supply?.UnitCard?.Labels?.Contains(UnitLabel.SupplyBlockbuster) == true &&
+                    _zoneData.MatchCard.RespawnLogic is { BlockbusterRespawnIncreaseSeconds: > 0 } respawn &&
+                    _scheduledSupplySeconds <= respawn.BlockbusterRespawnCutoffSeconds)
+                    _respawnTime += respawn.BlockbusterRespawnIncreaseSeconds;
+            }
 
             _supplyTimes++;
             var sequence = ConquestSupplies(_zoneData.MatchCard.SupplyLogic.Sequence);
@@ -3038,7 +3051,7 @@ public partial class GameZone : Updater
                 return;
             }
 
-            _zoneData.UpdateSupplyTime(next, GetSupplyPosition(next));
+            PublishNextSupply(next);
             timer.Interval = Math.Max(1, TimeSpan.FromSeconds(next.Seconds).TotalMilliseconds);
             timer.Start();
         }

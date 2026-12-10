@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using BNLReloadedServer.BaseTypes;
 using BNLReloadedServer.Database;
+using BNLReloadedServer.ProtocolHelpers;
 using BNLReloadedServer.ServerTypes;
 using Timer = System.Timers.Timer;
 
@@ -15,7 +16,7 @@ void Set(object obj, string field, object? value, Type? type = null) =>
 object? Get(object obj, string field) => obj.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(obj);
 void Fire(GameZone zone, Timer timer) => typeof(GameZone).GetMethod("OnSupplyTimerElapsed", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(zone, [timer, null]);
 var resource = new CardUnit { Id = "fixture_resource", Data = new UnitDataCommon() };
-var bb = new CardUnit { Id = "fixture_bb", Data = new UnitDataCommon() };
+var bb = new CardUnit { Id = "fixture_bb", Data = new UnitDataCommon(), Labels = [UnitLabel.SupplyBlockbuster] };
 var marker = new CardUnit { Id = "fixture_marker", Labels = [UnitLabel.DropPointBlockbuster, UnitLabel.DropPointResource], Data = new UnitDataCommon() };
 var match = new CardMatch { Id = "fixture_supply_match", SupplyLogic = new() { SpawnHeight = 100 } };
 ((ServerCatalogue)Databases.Catalogue).Replicate([resource, bb, marker, match]);
@@ -137,6 +138,40 @@ Check(Choose(Item(bb)) == null && Equals(remembered, Get(zone, "_lastBlockbuster
 units[1] = Marker(1, a); units[2] = Marker(2, b);
 Set(zone, "_lastBlockbusterDropPoint", c);
 Check(Choose(Item(bb)).HasValue, "removed previous marker does not prevent selecting remaining locations");
+
+// Drive the actual zone queue at the configured supply milestones without waiting for wall-clock time.
+match.RespawnLogic = """
+    {"base_respawn_time":15,"blockbuster_respawn_increase_seconds":5,"blockbuster_respawn_cutoff_seconds":2100}
+    """.Deserialize<RespawnLogic>()!;
+SupplySequenceItem Drop(CardUnit card, float seconds)
+{
+    var drop = Item(card);
+    drop.Seconds = seconds;
+    return drop;
+}
+var publish = typeof(GameZone).GetMethod("PublishNextSupply", BindingFlags.Instance | BindingFlags.NonPublic)!;
+void CheckRespawnScaling(List<SupplySequenceItem> sequence, int[] expected, int skipDrop = -1)
+{
+    match.SupplyLogic.Sequence = sequence;
+    match.SupplyLogic.RepeatSequence = null;
+    Set(zone, "_supplyTimes", 0);
+    Set(zone, "_scheduledSupplySeconds", 0f);
+    Set(zone, "_respawnTime", match.RespawnLogic.BaseRespawnTime);
+    using var testTimer = new Timer(150000) { AutoReset = false };
+    Set(zone, "_supplyTimer", testTimer);
+    publish.Invoke(zone, [sequence[0]]);
+    for (var i = 0; i < sequence.Count; i++)
+    {
+        if (i == skipDrop) data.SupplyInfo.Position = null;
+        Fire(zone, testTimer);
+        Drain();
+        Check((float)Get(zone, "_respawnTime")! == expected[i], $"respawn is {expected[i]}s after drop {i + 1}");
+    }
+}
+CheckRespawnScaling([Drop(resource, 300), Drop(bb, 600), Drop(bb, 600), Drop(bb, 600), Drop(bb, 300)], [15, 20, 25, 30, 30]);
+CheckRespawnScaling([Drop(bb, 1200), Drop(bb, 600), Drop(bb, 600)], [20, 25, 25]);
+CheckRespawnScaling([Drop(bb, 900), Drop(bb, 600), Drop(bb, 600)], [15, 20, 25], skipDrop: 0);
+
 queue.Writer.Complete();
 using var closed = new Timer(150000);
 Fire(zone, closed);
