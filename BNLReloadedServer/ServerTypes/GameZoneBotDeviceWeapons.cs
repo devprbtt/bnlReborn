@@ -90,7 +90,11 @@ public partial class GameZone
             if (buildPhase && unit.OwnerPlayerId is { } owner && IsBotPlayer(owner)) continue;
             if (unit.TurretUnitData is { } turret) TickBotTurret(unit, turret, Grid(unit.Team), dt);
             else if (unit.TeslaUnitData is { } tesla) TickBotTesla(unit, tesla, Grid(unit.Team));
-            else if (unit.DrillUnitData is { } drill) TickDeviceDrill(unit, drill, Grid(unit.Team), dt);
+            else if (unit.DrillUnitData is { } drill)
+            {
+                EnsureDrillFall(unit);
+                TickDeviceDrill(unit, drill, Grid(unit.Team), dt);
+            }
         }
         foreach (var id in _botTurrets.Keys.Where(id => !_units.TryGetValue(id, out var u) || u.IsDead).ToList()) _botTurrets.Remove(id);
         foreach (var id in _botTeslas.Keys.Where(id => !_units.TryGetValue(id, out var u) || u.IsDead).ToList()) _botTeslas.Remove(id);

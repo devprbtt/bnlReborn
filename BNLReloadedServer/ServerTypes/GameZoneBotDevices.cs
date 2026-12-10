@@ -28,9 +28,6 @@ public partial class GameZone
     {
         if (unit.PlayerId != null || unit.OwnerPlayerId is not { } owner || !IsBotPlayer(owner) && !HasServerDeviceWeapons(unit)) return;
         if (unit.UnitCard?.Movement is not UnitMovementFalling falling) return;
-        // A drill bores along its own axis (DrillLogic keeps it kinematic). Breaking the block it was placed on must
-        // not drop a wall-placed torpedo out of the air cell in front of the wall.
-        if (unit.DrillUnitData != null) return;
         var pos = unit.Transform.Position;
         // Built units stand at their cell's centre; a floor-attached one rests on top of the block below it.
         var bottom = attachedTo is { } at && at.y < pos.Y - 0.01f ? pos.Y - (at.y + 1) : 0.5f;
@@ -38,6 +35,15 @@ public partial class GameZone
         {
             Speed = MathF.Max(0f, falling.StartSpeed), Highest = pos.Y, BottomOffset = Math.Clamp(bottom, 0f, 2f)
         };
+    }
+
+    // A torpedo (block_binding none) is never attached, so its movement is active from the moment it is built and
+    // the owner's client ran DeviceFallingMovement alongside DrillLogic: it bored forward and dropped under gravity
+    // whenever nothing was under it. The server drives drills, so it must also start their fall (2026-12-09 report:
+    // torpedoes went in a straight line and never fell).
+    private void EnsureDrillFall(Unit drill)
+    {
+        if (drill.AttachedTo == null && !_botFalling.ContainsKey(drill.Id)) StartBotDeviceFall(drill, null);
     }
 
     private void TickBotDeviceFalls()
@@ -89,7 +95,8 @@ public partial class GameZone
                 Rotation = unit.Transform.Rotation,
                 LocalVelocity = Vector3s.Zero
             };
-            ReceivedMoveRequest(unit.Id, (ulong)DateTimeOffset.Now.ToUnixTimeMilliseconds(), transform);
+            // A drill moves itself in the same tick; a move stamped with an earlier one's millisecond is dropped as stale.
+            ReceivedMoveRequest(unit.Id, Math.Max((ulong)DateTimeOffset.Now.ToUnixTimeMilliseconds(), unit.LastMoveUpdateTime + 1), transform);
             if (unit.IsDead) { _botFalling.Remove(id); continue; }
             fall.Highest = MathF.Max(fall.Highest, unit.Transform.Position.Y);
             if (landY == null) continue;

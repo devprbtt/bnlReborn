@@ -229,10 +229,11 @@ string RunTorpedo(string name, ushort vdata, int thickness)
     {
         Place(enemy, new Vector3(ox + 1.5f, oy + 5f, oz - 4f));
         for (var x = wallX; x < wallX + thickness; x++) Wall(x, vdata);
-        var u = (Unit)Call("CreateUnit", torpedoCard, ZoneTransformHelper.ToZoneTransform(start, IntoPlusX()), owner, null, true, true)!;
+        // Ground in front of the wall: the torpedo is built standing on it, against the wall's face. Its card's
+        // block_binding is none, so the build never attaches it to a block.
+        SetBlock(wallX - 1, oy - 1, oz, stoneId, 0);
+        var u = (Unit)Call("CreateUnit", torpedoCard, ZoneTransformHelper.ToZoneTransform(start, IntoPlusX()), owner, null, false, true)!;
         u.IsActive = true;
-        // Built on the wall's face, as the build tool places it: breaking that block detaches it (OnDetached).
-        if (!mb.AttachToBlock(u, new Vector3s(wallX, oy, oz), BlockFace.Left)) throw new Exception("attach failed");
         return u;
     });
     var dir = Vector3.Transform(-Vector3.UnitY, ZoneTransformHelper.ToQuaternion(torpedo.Transform.Rotation));
@@ -241,7 +242,8 @@ string RunTorpedo(string name, ushort vdata, int thickness)
     {
         OnZone(() => { Call("StepBotDeviceWeapons", 0.05f); Call("StepBotDeviceFalls", 0.05f); return true; });
         if (torpedo.IsDead) break;
-        lowest = MathF.Min(lowest, torpedo.Transform.Position.Y);
+        // Inside the tunnel only: out of the far side of the wall it is in open air and falls.
+        if (torpedo.Transform.Position.X < wallX + thickness - 0.5f) lowest = MathF.Min(lowest, torpedo.Transform.Position.Y);
     }
     for (var x = wallX; x < wallX + thickness; x++) if (mb[x, oy, oz].IsAir) dug++;
     var end = torpedo.Transform.Position;
@@ -250,13 +252,54 @@ string RunTorpedo(string name, ushort vdata, int thickness)
     Check(torpedo.HitCount > 0, $"{name}: the torpedo drills the wall it was placed on");
     Check(dug == thickness, $"{name}: it tunnels through all {thickness} cells within 6 s, as the 50 Hz client drill did ({dug})");
     Check(end.X > start.X + 1.5f || torpedo.IsDead && dug >= 2, $"{name}: it advances into its tunnel");
-    Check(torpedo.AttachedTo == null, $"{name}: breaking the block it was placed on detached it");
-    Check(lowest > start.Y - 0.01f, $"{name}: it keeps its line instead of dropping out of the tunnel (lowest y {lowest:0.00} from {start.Y})");
-    OnZone(() => { if (!torpedo.IsDead) Call("RemoveUnit", torpedo.Id, "fixture"); for (var x = wallX; x < wallX + thickness; x++) Unwall(x); return true; });
+    Check(lowest > start.Y - 0.01f, $"{name}: standing on the tunnel floor it keeps its line (lowest y {lowest:0.00} from {start.Y})");
+    OnZone(() => { if (!torpedo.IsDead) Call("RemoveUnit", torpedo.Id, "fixture"); for (var x = wallX; x < wallX + thickness; x++) Unwall(x); Clear(wallX - 1, oy - 1, oz); return true; });
     return line;
 }
 RunTorpedo("full stone wall", 0, 4);
 RunTorpedo("cut-slope stone wall", cornerC111Cut, 4);
+
+// 4. Torpedoes fall (2026-12-09 report: "torpedoes go in a straight line and dont fall"). The owner's client ran
+// DeviceFallingMovement beside DrillLogic: start speed 3, gravity 10, landing on the first solid block below.
+(Vector3 Start, Vector3 End, float Lowest, bool Dead) RunFall(string name, Vector3 start, int floorCells, float seconds)
+{
+    var torpedo = OnZone(() =>
+    {
+        Place(enemy, new Vector3(ox + 1.5f, oy + 5f, oz - 4f));
+        for (var x = 0; x < floorCells; x++) SetBlock((int)MathF.Floor(start.X) + x, (int)MathF.Floor(start.Y) - 1, oz, stoneId, 0);
+        var u = (Unit)Call("CreateUnit", torpedoCard, ZoneTransformHelper.ToZoneTransform(start, IntoPlusX()), owner, null, false, true)!;
+        u.IsActive = true;
+        return u;
+    });
+    var lowest = start.Y;
+    for (var t = 0f; t < seconds; t += 0.05f)
+    {
+        OnZone(() => { Call("StepBotDeviceFalls", 0.05f); Call("StepBotDeviceWeapons", 0.05f); return true; });
+        if (torpedo.IsDead) break;
+        lowest = MathF.Min(lowest, torpedo.Transform.Position.Y);
+    }
+    var end = torpedo.Transform.Position;
+    Console.WriteLine($"{name}: start {start} end {end} lowest y {lowest:0.00} dead {torpedo.IsDead}");
+    OnZone(() =>
+    {
+        if (!torpedo.IsDead) Call("RemoveUnit", torpedo.Id, "fixture");
+        for (var x = 0; x < floorCells; x++) Clear((int)MathF.Floor(start.X) + x, (int)MathF.Floor(start.Y) - 1, oz);
+        return true;
+    });
+    return (start, end, lowest, torpedo.IsDead);
+}
+// On a 2-cell ledge, then open air: it runs along the ledge, then drops off its end.
+var ledgeStart = new Vector3(ox + 1.5f, oy + 3.5f, oz + 0.5f);
+var onLedge = RunFall("torpedo off a ledge", ledgeStart, 2, 0.15f);
+Check(onLedge.Lowest > ledgeStart.Y - 0.01f, $"on the ledge it runs level (lowest y {onLedge.Lowest:0.00} from {ledgeStart.Y})");
+var offLedge = RunFall("torpedo off a ledge", ledgeStart, 2, 1f);
+Check(offLedge.End.X > ledgeStart.X + 2f, $"it runs forward off the ledge (x {ledgeStart.X:0.0} -> {offLedge.End.X:0.0})");
+Check(offLedge.Lowest < ledgeStart.Y - 1f, $"past the ledge it falls (lowest y {offLedge.Lowest:0.00} from {ledgeStart.Y})");
+// Built in mid-air: after 0.6 s at start speed 3 and gravity 10 it has dropped about 3.6 m.
+var airStart = new Vector3(ox + 1.5f, oy + 3.5f, oz + 0.5f);
+var inAir = RunFall("torpedo in mid-air", airStart, 0, 0.6f);
+Check(airStart.Y - inAir.Lowest is > 2.5f and < 4.5f, $"in mid-air it falls under gravity ({airStart.Y - inAir.Lowest:0.00} m in 0.6 s)");
+Check(inAir.End.X > airStart.X + 2.5f, $"and keeps moving forward while it falls (x {airStart.X:0.0} -> {inAir.End.X:0.0})");
 
 zone.Stop();
 Console.WriteLine(failures == 0 ? $"BNL_DEVICE_TERRAIN_FIXTURE_OK checks={checks}" : $"BNL_DEVICE_TERRAIN_FIXTURE_FAILED {failures}/{checks}");
