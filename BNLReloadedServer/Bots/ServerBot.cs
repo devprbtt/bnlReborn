@@ -108,7 +108,7 @@ public sealed class ServerBot
 
     // Counters for tests and logs.
     public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused, Reactions, Shoved, Teleports;
-    public int Climbs, Unsticks, ObjectiveShots, StationPlans, ForwardPlans, ChargeShots, Breaches, BreachBombs;
+    public int Climbs, Unsticks, ObjectiveShots, StationPlans, ForwardPlans, ChargeShots, Breaches, BreachBombs, Swims;
     private float _stuckFor, _lastUnstick = -10f;
     public bool Sprinting { get; private set; }
     public string LastMode { get; private set; } = "idle";
@@ -1202,7 +1202,12 @@ public sealed class ServerBot
         var firing = target != null && target.Id != me.Id && _current != null;
         var reactBlind = mode == "react" && Threat is { } blindTo && !grid.Visible(Eye(me), blindTo.GetMidpoint());
         var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" or "objective" or "stations" or "forward" or "cut-tree" or "retreat" or "ping" or "evade-bomb" || reactBlind) && sprintSpeed > 0f;
-        var speed = sprint
+        // In water at swim speed (PlayerMovementSwimming), sprinting at the swim sprint speed.
+        var swimming = grid.Swimming(pos);
+        if (swimming) Swims++;
+        var speed = swimming
+            ? MathF.Max(1f, (sprint ? me.PlayerUnitData?.SwimSprintSpeed ?? 3.5f : me.PlayerUnitData?.SwimSpeed ?? 1.75f) * MathF.Max(0f, 1f + me.GetBuff(BuffType.SwimSpeed)))
+            : sprint
             ? MathF.Max(1f, sprintSpeed * MathF.Max(0f, 1f + me.GetBuff(BuffType.SprintSpeed)))
             : MathF.Max(1f, (me.PlayerUnitData?.RunSpeed ?? 3.5f) * MathF.Max(0f, 1f + me.GetBuff(BuffType.RunSpeed)));
         var rooted = me.IsBuff(BuffType.Root);
@@ -1358,7 +1363,7 @@ public sealed class ServerBot
     {
         int x = (int)MathF.Floor(at.X), y = (int)MathF.Floor(at.Y + 0.1f), z = (int)MathF.Floor(at.Z);
         if (!grid.Clear(x, y, z) || !grid.Clear(x, y + 1, z)) return false;
-        return grid.Supports(x, y - 1, z) || (grid.Clear(x, y - 1, z) && grid.Supports(x, y - 2, z));
+        return grid.Floor(x, y - 1, z) || (grid.Clear(x, y - 1, z) && grid.Floor(x, y - 2, z));
     }
 
     // After a follow-up, back to the opener (the sniper) once the fight is at its range again.
@@ -1376,7 +1381,7 @@ public sealed class ServerBot
     {
         int x = (int)MathF.Floor(at.X), z = (int)MathF.Floor(at.Z), y = (int)MathF.Floor(at.Y + 0.1f);
         for (var d = 0; d <= 6; d++)
-            if (grid.Supports(x, y - d - 1, z) && grid.Clear(x, y - d, z)) return y - d;
+            if (grid.Floor(x, y - d - 1, z) && grid.Clear(x, y - d, z)) return grid.OnWater(y - d);   // water: on the slab
         return float.NegativeInfinity;   // nothing within reach below: keep falling, never hover
     }
 
