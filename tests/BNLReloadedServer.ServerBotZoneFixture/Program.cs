@@ -198,11 +198,23 @@ Run(0.2f);
 Check(Vector3.Distance(botUnit.Transform.Position, new Vector3(10.5f, 1f, 30.5f)) < 2f && bot.Teleports > teleportsBefore,
     $"a teleport moves it and it replans from there ({botUnit.Transform.Position})");
 
-// 5. A bounce pad on its hunting route launches it.
+// 5. A lone bounce pad on the straight line to its enemy: the route goes round it. Stepping onto it launches the bot
+//    once; it holds the way it was going in the air and lands clear instead of bouncing on the pad for ever.
 OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 3.5f)); Place(enemy, new Vector3(24.5f, 1f, 40.5f)); return true; });
-var padPeak = 0f; var shovedAtPad = bot.Shoved;
-for (var i = 0; i < 30; i++) { Run(0.05f); padPeak = MathF.Max(padPeak, botUnit.Transform.Position.Y); }
-Check(bot.Shoved > shovedAtPad && padPeak > 3f, $"walking onto a bounce pad launches it (peak y {padPeak:0.0})");
+var shovedAtPad = bot.Shoved;
+for (var i = 0; i < 30; i++) Run(0.05f);
+Check(bot.Shoved == shovedAtPad && botUnit.Transform.Position.Z > 7f, $"walking past a lone bounce pad it goes round it (z {botUnit.Transform.Position.Z:0.0}, shoved {bot.Shoved - shovedAtPad})");
+OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 6.5f)); Place(enemy, new Vector3(24.5f, 1f, 40.5f)); return true; });
+var padPeak = 0f; shovedAtPad = bot.Shoved; var padLaunches = 0; var wasShoved = false; var lastShoved = bot.Shoved;
+for (var i = 0; i < 100; i++)
+{
+    Run(0.05f); padPeak = MathF.Max(padPeak, botUnit.Transform.Position.Y);
+    var shoved = bot.Shoved > lastShoved; if (shoved && !wasShoved) padLaunches++; wasShoved = shoved; lastShoved = bot.Shoved;
+}
+Check(bot.Shoved > shovedAtPad && padPeak > 3f, $"stepping onto a bounce pad launches it (peak y {padPeak:0.0})");
+var padLanded = botUnit.Transform.Position;
+Check(padLaunches == 1 && !bot.LastMode.StartsWith("shoved") && Vector2.Distance(new(padLanded.X, padLanded.Z), new(24.5f, 6.5f)) > 2f,
+    $"it bounces once and lands clear of the pad ({padLaunches} launches, at {padLanded}, {bot.LastMode})");
 
 // 6. Root holds it in place; a slow cuts its speed (BuffHelper: base x (1 + buff), at least 1 m/s).
 OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 10.5f)); Place(enemy, new Vector3(24.5f, 1f, 45.5f)); buffs[BuffType.Root] = 1; return true; });
@@ -300,8 +312,9 @@ Check(hunterUnit.CurrentGear?.Card.Id == "gear_hunter_rifle", $"at range again h
     OnZone(() => { enemy.IsActive = true; return true; });
 }
 
-// 10. A tall vertical bounce: the bot comes back down instead of hovering at the top.
-OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 3.5f)); Place(enemy, new Vector3(24.5f, 1f, 40.5f)); return true; });
+// 10. A tall vertical bounce: the bot comes back down instead of hovering at the top (it steps on the pad: a route
+//     goes round a lone one).
+OnZone(() => { Place(botUnit, new Vector3(24.5f, 1f, 6.5f)); Place(enemy, new Vector3(24.5f, 1f, 40.5f)); return true; });
 var apex = 0f;
 for (var i = 0; i < 100; i++) { Run(0.05f); apex = MathF.Max(apex, botUnit.Transform.Position.Y); }
 Check(apex > 6f && botUnit.Transform.Position.Y < 1.2f, $"after a {apex - 1:0.0} m bounce it lands (y {botUnit.Transform.Position.Y:0.00}, {bot.LastMode})");

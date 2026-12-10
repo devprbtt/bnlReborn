@@ -22,6 +22,7 @@ public sealed class DebugDummyMotion
     // velocity is momentarily zero, and handing back there left a server bot hovering in the air.
     public bool Active => _airborne || _velocity.LengthSquared() > 0.0025f || Pull != null || _slip != null;
     private bool _airborne;
+    private bool _padLaunch;   // in the air from a bounce pad: a bot steers until it lands
 
     public void Stop()
     {
@@ -29,6 +30,7 @@ public sealed class DebugDummyMotion
         _slip = null;
         _fallPeak = null;
         _airborne = false;
+        _padLaunch = false;
     }
 
     // A bounce pad under or around the feet launches the hero once per pad entered; returns the pad's centre.
@@ -82,8 +84,10 @@ public sealed class DebugDummyMotion
         else if (launch.Y < 0) _velocity.Y = Math.Min(_velocity.Y, launch.Y);
     }
 
+    // airWish: the direction a server bot holds while a bounce pad has it in the air (null: no input, as the dummy).
     public Vector3 Step(MapBinary map, TeamType team, Vector3 position, float dt, float airResistance,
-        float friction, Vector3? pullOrigin, out bool grounded, out Vector3? bouncedPad)
+        float friction, Vector3? pullOrigin, out bool grounded, out Vector3? bouncedPad,
+        Vector3? airWish = null, float forwardAcceleration = 0f, float jumpSpeed = 0f)
     {
         bouncedPad = null;
         LandingHeight = 0;
@@ -106,6 +110,21 @@ public sealed class DebugDummyMotion
             _slipElapsed += dt;
             var turn = slip.RotationTime <= 0 ? 1 : Math.Min(1, _slipElapsed / slip.RotationTime);
             SlipYaw = MathF.IEEERemainder(_slipStartYaw + yawChange * turn, 360);
+        }
+        else if (_padLaunch && (!grounded || bouncedPad.HasValue) && airWish is { } wish && new Vector2(wish.X, wish.Z).LengthSquared() > 0.0001f)
+        {
+            // PlayerMovementJump with a direction held: accelerate along it (up to the current speed or the hero's jump
+            // speed), while air resistance takes the velocity toward its projection on that direction. With no input
+            // the projection is zero and a hero dropped back on the pad it came from, bouncing there for ever.
+            var dir = Vector2.Normalize(new Vector2(wish.X, wish.Z));
+            var limit = Math.Max(speed, jumpSpeed);
+            var next = horizontal + dir * forwardAcceleration * dt;
+            if (next.Length() > limit) next = Vector2.Normalize(next) * limit;
+            var toward = dir * Vector2.Dot(next, dir) - next;
+            var change = airResistance * dt;
+            next = toward.Length() <= change ? next + toward : next + Vector2.Normalize(toward) * change;
+            _velocity.X = next.X;
+            _velocity.Z = next.Y;
         }
         else if (speed > 0)
         {
@@ -146,6 +165,7 @@ public sealed class DebugDummyMotion
                 _velocity.Z *= 0.3f;
             }
         }
+        if (grounded && !bouncedPad.HasValue) _padLaunch = false;
         if (grounded)
         {
             // MovementController.OnLand sends no fall hit while swimming.
@@ -225,6 +245,7 @@ public sealed class DebugDummyMotion
                 var axis = Vector3.Normalize(force);
                 _velocity += force - axis * Vector3.Dot(_velocity, axis);
                 _fallPeak = position.Y;
+                _padLaunch = true;
                 bouncedPad = cell.ToVector3() + new Vector3(0.5f);
             }
             return;
