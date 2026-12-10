@@ -50,7 +50,8 @@ public interface IBotZone
     bool DashCast(uint playerId, byte toolIndex);         // false when the zone refused it (nothing paid)
     void DashHit(uint playerId, byte toolIndex, HitData hit);
     // Knockback, pulls, slips and bounce pads, applied by the zone as the hero's client would.
-    bool ForcedMotion(uint playerId, float dt, Vector3s rotation);   // true: the zone moved the hero this tick
+    // true: the zone moved the hero this tick. airWish: the way the bot holds while a bounce pad has it in the air.
+    bool ForcedMotion(uint playerId, float dt, Vector3s rotation, Vector3 airWish);
     void TouchPads(uint playerId, Vector3 velocity);
     void ResetMotion(uint playerId);
     // The Blockbuster: living supply crates (objective health, so only a hero tool's melee breaks them), the pickups
@@ -110,6 +111,11 @@ public sealed class ServerBot
     public int Shots, Hits, Moves, Plans, GearSwitches, Reloads, Channels, AllyHits, Pulses, Orbs, Dashes, DashHits, DashTries, DashRefused, Reactions, Shoved, Teleports;
     public int Climbs, Unsticks, ObjectiveShots, StationPlans, ForwardPlans, ChargeShots, Breaches, BreachBombs, Swims;
     private float _stuckFor, _lastUnstick = -10f;
+    private Vector3 _heading;   // the way it last walked
+
+    // Launched by a bounce pad it holds the way it was walking (else where it faces), as a player holds forward:
+    // the air control carries it off the pad instead of dropping it back on for another bounce.
+    private Vector3 AirWish() => _heading != Vector3.Zero ? _heading : new Vector3(MathF.Sin(_yaw), 0f, MathF.Cos(_yaw));
     public bool Sprinting { get; private set; }
     public string LastMode { get; private set; } = "idle";
     // Tick failures, kept by the zone for log rate limiting.
@@ -643,7 +649,7 @@ public sealed class ServerBot
             SwitchTo(zone, me, 1); _lastBusy = _clock;
         }
         // Knockback, a pull, a slip or a bounce pad moves the hero; it keeps aiming and firing meanwhile.
-        if (zone.ForcedMotion(PlayerId, dt, FaceRotation(me, target)))
+        if (zone.ForcedMotion(PlayerId, dt, FaceRotation(me, target), AirWish()))
         {
             Shoved++; _velocity = Vector3.Zero; Sprinting = false; _path.Clear(); _wp = 0;
             LastMode = "shoved" + (_current != null ? " " + _current.Label : "");
@@ -672,7 +678,7 @@ public sealed class ServerBot
         (_forcedGoal, _forcedFace, _forcedSight) = Builder.Tick(zone, me, grid, PlayerId, _clock);
         Cost.Add(BotCost.Part.BuilderTick, builderStart);
         _current = null; _healGoal = null; _forced = true; _forcedMode = mode;
-        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch), AirWish())) { Shoved++; _path.Clear(); _wp = 0; }
         else Steer(zone, me, grid, dt, null);
         _forced = false;
         _lastPosition = me.Transform.Position;
@@ -1255,6 +1261,7 @@ public sealed class ServerBot
             wish = StrafeDirection(grid, pos, target!, _current!.Rule) * speed;
         if (mode == "scoped") { wish = Vector3.Zero; Scoped++; }
 
+        if (wish.X * wish.X + wish.Z * wish.Z > 0.01f) _heading = Vector3.Normalize(wish with { Y = 0f });
         // Horizontal step, refused when the hero's body would overlap a closed cell (a block, a cube, a barrier) at
         // feet or head height; along a wall it slides on the free axis. Vertical follows the next waypoint's floor.
         var next = pos + new Vector3(wish.X, 0, wish.Z) * dt;
@@ -1858,7 +1865,7 @@ public sealed class ServerBot
             _forcedGoal = near ? null : new Vector3(cell.X + 0.5f, pos.Y, cell.Z + 0.5f) + (toward.LengthSquared() > 0.01f ? Vector3.Normalize(toward) : Vector3.UnitX) * 1.6f;
             _forcedFace = centre; _forcedSight = 0f;
             _current = null; _healGoal = null; _forced = true; _forcedMode = "ice";
-            if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+            if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch), AirWish())) { Shoved++; _path.Clear(); _wp = 0; }
             else Steer(zone, me, grid, dt, null);
             _forced = false;
             _lastPosition = me.Transform.Position;
@@ -1905,7 +1912,7 @@ public sealed class ServerBot
         if (Threat != null || _threat != null || EnemyNearby(me, Foes(zone)) || _current != null || _abilityGoal != null) return false;
         _forcedGoal = at; _forcedFace = null; _forcedSight = 0f;
         _current = null; _healGoal = null; _forced = true; _forcedMode = "ping";
-        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch), AirWish())) { Shoved++; _path.Clear(); _wp = 0; }
         else Steer(zone, me, grid, dt, null);
         _forced = false;
         _lastPosition = me.Transform.Position;
@@ -1989,7 +1996,7 @@ public sealed class ServerBot
         LoopOff(zone);
         _forcedGoal = _evadeTo; _forcedFace = null; _forcedSight = 0f;
         _current = null; _healGoal = null; _forced = true; _forcedMode = "evade-bomb";
-        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch), AirWish())) { Shoved++; _path.Clear(); _wp = 0; }
         else Steer(zone, me, grid, dt, null);
         _forced = false;
         _lastPosition = me.Transform.Position;
@@ -2453,7 +2460,7 @@ public sealed class ServerBot
         }
         _forcedGoal = goal; _forcedFace = face; _forcedSight = 0f; _forcedMode = "cut-tree";
         _current = null; _healGoal = null; _forced = true;
-        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch))) { Shoved++; _path.Clear(); _wp = 0; }
+        if (zone.ForcedMotion(PlayerId, dt, BotRotation(_yaw, _pitch), AirWish())) { Shoved++; _path.Clear(); _wp = 0; }
         else Steer(zone, me, grid, dt, null);
         _forced = false;
     }

@@ -28,6 +28,12 @@ public sealed class BotGrid(MapBinary map, TeamType team)
     public float? WaterFloor => map.WaterFloor;
     public bool WaterSlab(int x, int y, int z) => y == _slabCell && x >= 0 && z >= 0 && x < map.SizeX && z < map.SizeZ;
 
+    // A bounce pad under the feet (or the pad block at feet height): stepping here launches the hero, so a route only
+    // crosses one when it has to.
+    public bool OnPad(int x, int y, int z) => IsPad(x, y - 1, z) || IsPad(x, y, z);
+    private bool IsPad(int x, int y, int z) => Inside(x, y, z) && map[x, y, z] is { IsAir: false } b && b.Card.Special is BlockSpecialBounce;
+    private const float PadCost = 8f;
+
     // Anything the feet rest on: a supporting block or the water slab.
     public bool Floor(int x, int y, int z) => Supports(x, y, z) || WaterSlab(x, y, z);
 
@@ -621,7 +627,7 @@ public sealed class BotGrid(MapBinary map, TeamType team)
                     if (diagonal && (!_grid.Clear(cx + Dx[i], cy, cz) || !_grid.Clear(cx, cy, cz + Dz[i]))) continue;
                     if (!_grid.StepTarget(cx, cy, cz, nx, nz, out var ny, out var jump)) continue;
                     var next = Key(nx, ny, nz);
-                    var cost = gc + (diagonal ? 1.414f : 1f) * (_grid.SwimCell(nx, ny, nz) ? 2f : 1f) + (jump ? 1.5f : 0f) + (ny < cy ? 0.3f * (cy - ny) : 0f);
+                    var cost = gc + (diagonal ? 1.414f : 1f) * (_grid.SwimCell(nx, ny, nz) ? 2f : 1f) + (jump ? 1.5f : 0f) + (_grid.OnPad(nx, ny, nz) ? PadCost : 0f) + (ny < cy ? 0.3f * (cy - ny) : 0f);
                     if (_g.TryGetValue(next, out var known) && known <= cost) continue;
                     _g[next] = cost;
                     _parent[next] = current;

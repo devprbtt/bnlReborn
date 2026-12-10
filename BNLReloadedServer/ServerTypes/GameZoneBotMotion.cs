@@ -41,7 +41,7 @@ public partial class GameZone
         _serviceZone.SendUnitManeuver(unitId, maneuver);
     }
 
-    bool IBotZone.ForcedMotion(uint playerId, float dt, Vector3s rotation)
+    bool IBotZone.ForcedMotion(uint playerId, float dt, Vector3s rotation, Vector3 airWish)
     {
         if (!_playerIdToUnitId.TryGetValue(playerId, out var unitId) || !_playerUnits.TryGetValue(unitId, out var unit) ||
             BotMotion(unit) is not { Active: true } motion) return false;
@@ -51,7 +51,8 @@ public partial class GameZone
             pullOrigin = source.Transform.Position;
         var previous = unit.Transform;
         var position = motion.Step(MapBinary, unit.Team, previous.Position, dt,
-            movement?.JumpAirResistance ?? 0, movement?.GroundFriction ?? 10, pullOrigin, out var grounded, out var pad);
+            movement?.JumpAirResistance ?? 0, movement?.GroundFriction ?? 10, pullOrigin, out var grounded, out var pad,
+            airWish, movement?.JumpForwardAcceleration ?? 15f, unit.PlayerUnitData?.JumpSpeed ?? 0f);
         var next = new ZoneTransform { Position = position, Rotation = rotation, IsJump = !grounded };
         if (motion.SlipYaw is { } yaw) next.Rotation = next.Rotation with { y = ZoneTransformHelper.PackToShort(yaw) };
         next.SetLocalVelocity(Vector3.Transform(motion.Velocity, Quaternion.Inverse(next.GetRotation())));
