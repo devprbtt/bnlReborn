@@ -68,7 +68,7 @@
           ],
           "before_exists": true,
           "before": "icon_killscore_mine",
-          "after": "icon_killscore_flame"
+          "after": "icon_killscore_fire_trap"
         }
       ]
     },
@@ -82,7 +82,7 @@
           ],
           "before_exists": true,
           "before": "icon_killscore_mine",
-          "after": "icon_killscore_flame"
+          "after": "icon_killscore_fire_trap_djinn"
         }
       ]
     },
@@ -96,7 +96,7 @@
           ],
           "before_exists": true,
           "before": "icon_killscore_mine",
-          "after": "icon_killscore_flame"
+          "after": "icon_killscore_fire_trap"
         }
       ]
     }

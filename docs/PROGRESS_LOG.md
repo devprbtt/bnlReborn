@@ -385,3 +385,8 @@ Integrated Roly death cooldown, replay rewind, BB drop exclusion, Tony caster po
 ## 2026-12-09 - Device kill feed icons editable in CouchDB
 
 The client now resolves these device kills through each source card's existing `killscore_icon` field. The seven-card plan covers Miasma Mine and its acid cloud and test-map variant, Cannon Block, and the three Fire Trap cards. The two new 40 x 24 silhouettes are already embedded in the client. Fire Trap uses the native flame. The production plan is guarded by each card's current revision and prior icon. Apply alongside the signed client that contains the two silhouettes and reads the catalogue field.
+
+
+## 2026-12-09 - Device-model silhouettes for kill-feed icons
+
+Replaced the generic drawings with white silhouettes traced from the existing device portraits. Standard Fire Trap now uses the coal-bed silhouette and Djinn Fire Trap has its own vase silhouette. The seven-card patch continues to use `killscore_icon`. The Fire Trap card and its test-map variant use `icon_killscore_fire_trap`, and the Djinn variant uses `icon_killscore_fire_trap_djinn`. Publish the catalogue patch with the client carrying the four sprites.
