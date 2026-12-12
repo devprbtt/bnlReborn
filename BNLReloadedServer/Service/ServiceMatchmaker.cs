@@ -323,7 +323,14 @@ public class ServiceMatchmaker(ISender sender) : IServiceMatchmaker
                 if (update.TestDummies.HasValue)
                 {
                     writer.Write(0x44554D31u); writer.Write(update.TestDummies.Value);
-                    if (update.FillBots.HasValue) { writer.Write(0x424F5431u); writer.Write(update.FillBots.Value); }   // BOT1
+                    if (update.FillBots.HasValue)
+                    {
+                        writer.Write(0x424F5431u); writer.Write(update.FillBots.Value);
+                        if (update.BotLimit is byte limit)
+                        {
+                            writer.Write(0x424F5432u); writer.Write(limit); writer.Write(update.BotCapacity);
+                        }
+                    }
                 }
             }
         }
@@ -493,7 +500,8 @@ public class ServiceMatchmaker(ISender sender) : IServiceMatchmaker
                 break;
             case ServiceMatchmakerId.MessageSetCustomFillBots:
                 var fillBots = reader.ReadBoolean();
-                if (sender.AssociatedPlayerId is { } fillOwnerId) _serverDatabase.UpdateCustomFillBots(fillOwnerId, fillBots);
+                var botLimit = reader.BaseStream.Position < reader.BaseStream.Length ? reader.ReadByte() : (byte)10;
+                if (sender.AssociatedPlayerId is { } fillOwnerId) _serverDatabase.UpdateCustomFillBots(fillOwnerId, fillBots, botLimit);
                 break;
             case ServiceMatchmakerId.MessageSpawnCustomTestDummy:
                 var dummyHealth = reader.ReadInt32();

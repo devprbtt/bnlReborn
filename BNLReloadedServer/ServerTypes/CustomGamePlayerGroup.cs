@@ -290,12 +290,16 @@ public class CustomGamePlayerGroup(IServiceMatchmaker matchService) : IGameIniti
         }
     }
 
-    // The owner, while the lobby prepares: bots fill both teams in the match.
-    public bool UpdateFillBots(uint playerId, bool enabled)
+    // Maximum total across both teams. Humans always take precedence at match time.
+    private byte BotCapacity => (byte)Math.Clamp(GameInfo.MaxPlayers / 2 * 2, 1, 10);
+
+    public bool UpdateFillBots(uint playerId, bool enabled, byte limit = 10)
     {
         lock (_lock)
         {
             if (GameInfo.Status != CustomGameStatus.Preparing || !_players.Any(p => p.Id == playerId && p.Owner)) return false;
+            if (enabled && limit is 0 or > 10) return false;
+            GameInfo.BotLimit = enabled ? Math.Min(limit, BotCapacity) : BotCapacity;
             GameInfo.FillBots = enabled;
             Send(BuildUpdate());
             return true;
@@ -479,7 +483,7 @@ public class CustomGamePlayerGroup(IServiceMatchmaker matchService) : IGameIniti
                 TeamKilling = GameInfo.TeamKilling,
                 TeamSwitching = GameInfo.TeamSwitching,
                 TestDummies = GameInfo.TestDummies,
-                FillBots = GameInfo.FillBots
+                FillBots = GameInfo.FillBots, BotLimit = GameInfo.BotLimit, BotCapacity = BotCapacity
             };
         }
     }
@@ -522,6 +526,8 @@ public class CustomGamePlayerGroup(IServiceMatchmaker matchService) : IGameIniti
         if (update == null) return;
         update.TestDummies = GameInfo.TestDummies;
         update.FillBots = GameInfo.FillBots;
+        update.BotLimit = GameInfo.BotLimit;
+        update.BotCapacity = BotCapacity;
         update.TeamCombat = GameInfo.TeamCombat;
         update.TeamKilling = GameInfo.TeamKilling;
         update.TeamSwitching = GameInfo.TeamSwitching;

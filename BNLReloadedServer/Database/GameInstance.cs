@@ -629,6 +629,7 @@ public partial class GameInstance : IGameInstance
 
         var zone = new GameZone(new ServiceZone(bufferedSender), new ServiceZone(_zoneSender), bufferedSender, _zoneSender,
             MapData, GameInitiator, _zonePlayerInfo, mapKey);
+        if (zone.BotsAllowed) _ = zone.LoadBotNamesAsync();
         zone.AssistLeadSender = AssistLeadConnection;
         zone.BuildPreviewSender = BroadcastBuildPreview;
         zone.SpectatorResultSender = SendSpectatorResults;

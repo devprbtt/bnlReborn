@@ -7,6 +7,8 @@ public class CustomGameUpdate
     // Optional message-level extension, outside the legacy record framing.
     public bool? TeamCombat { get; set; }
         public bool? TestDummies { get; set; }
+    public byte? BotLimit { get; set; }
+    public byte BotCapacity { get; set; }
     public bool? FillBots { get; set; }
     public bool? TeamKilling { get; set; }
         public bool? TeamSwitching { get; set; }

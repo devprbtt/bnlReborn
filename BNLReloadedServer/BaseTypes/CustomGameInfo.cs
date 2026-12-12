@@ -8,6 +8,7 @@ public class CustomGameInfo
     public bool RandomHeroes { get; set; }
     public bool TestDummies { get; set; }
     // Server bots keep both teams full (GameZone.TickFillBots); a player who joins takes a bot's seat.
+    public byte BotLimit { get; set; } = 10;
     public bool FillBots { get; set; }
     public bool TeamKilling { get; set; }
     public bool TeamSwitching { get; set; }

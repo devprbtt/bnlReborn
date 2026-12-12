@@ -598,6 +598,9 @@ static void Tick(GameZone z, ulong n) => ((Action)typeof(GameZone).GetMethod("On
         "only the lobby owner turns fill bots on");
     custom.RemovePlayer(43);
 
+    Check(!custom.UpdateFillBots(43, true, 3) && !custom.UpdateFillBots(41, true, 11) && !custom.UpdateFillBots(41, true, 0)
+        && custom.UpdateFillBots(41, true, 3) && custom.GameInfo.BotLimit == 3, "bot limit validates owner and range");
+    custom.UpdateFillBots(41, true);
     // The update's message tail: older clients stop after the test-dummies flag; newer ones read BOT1 and the flag.
     var capture = new CaptureSender();
     new ServiceMatchmaker(capture).SendUpdateCustomGame(new CustomGameUpdate
@@ -606,6 +609,14 @@ static void Tick(GameZone z, ulong n) => ((Action)typeof(GameZone).GetMethod("On
     Check(tail.Length >= 10 && BitConverter.ToUInt32(tail, tail.Length - 5) == 0x424F5431u && tail[^1] == 1 &&
           BitConverter.ToUInt32(tail, tail.Length - 10) == 0x44554D31u,
         "the custom game update carries fill bots after the test-dummies flag (BOT1)");
+
+    new ServiceMatchmaker(capture).SendUpdateCustomGame(new CustomGameUpdate
+        { TeamCombat = false, TeamKilling = false, TeamSwitching = false, TestDummies = false,
+          FillBots = true, BotLimit = 3, BotCapacity = 10 });
+    var counted = capture.Last!;
+    Check(BitConverter.ToUInt32(counted, counted.Length - 11) == 0x424F5431u && counted[^7] == 1 &&
+          BitConverter.ToUInt32(counted, counted.Length - 6) == 0x424F5432u && counted[^2] == 3 && counted[^1] == 10,
+        "BOT2 appends the count and capacity after the unchanged BOT1 flag");
 
     // The match: owner 41 plays Sarge (brawn) on Team 1.
     var fillPlayers = new ConcurrentDictionary<uint, PlayerLobbyState>();
@@ -646,6 +657,16 @@ static void Tick(GameZone z, ulong n) => ((Action)typeof(GameZone).GetMethod("On
     OnFill(() => { fz.ReconcileFillBots(); return true; });
     Check(fz.Bots.Count(b => b.Team == TeamType.Team2) == 5, "a player who leaves is replaced by a bot");
 
+    OnFill(() => {
+        typeof(GameZone).GetField("_botNames", Any)!.SetValue(fz, new string[] { "DemoAlias" });
+        custom.GameInfo.BotLimit = 1; fz.ReconcileFillBots();
+        Check(fz.Bots.Count == 1 && fz.Bots.Single().Team == TeamType.Team2, "one bot balances a solo host");
+        custom.GameInfo.BotLimit = 3; fz.ReconcileFillBots();
+        Check(fz.Bots.Count == 3 && fz.Bots.Count(x => x.Team == TeamType.Team2) == 2 &&
+            fz.Bots.Count(x => x.Name == "[BOT] DemoAlias") == 1, "three total bots balance and never duplicate the sampled name");
+        custom.GameInfo.BotLimit = 10; fz.ReconcileFillBots();
+        return true;
+    });
     // Off: the zone neither adds nor removes.
     custom.GameInfo.FillBots = false;
     custom.AddPlayer(42, false, new ProfileData { Nickname = "joiner" });

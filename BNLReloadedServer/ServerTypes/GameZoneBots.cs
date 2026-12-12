@@ -18,6 +18,20 @@ public partial class GameZone : IBotZone
 {
     public const uint FirstBotPlayerId = 0xF0000000;
     private static int _botCounter;
+    private volatile string[] _botNames = [];
+
+    internal async Task LoadBotNamesAsync()
+    {
+        try
+        {
+            var board = await Databases.MasterServerDatabase.GetPlayerLeaderboard(PlayerLeaderboardStat.Matches, false);
+            _botNames = board.Rows.Where(r => r.Matches > 0).Select(r => r.Nickname)
+                .Where(n => !string.IsNullOrWhiteSpace(n) && n.Length <= 24 && !n.Any(char.IsControl)
+                    && n.IndexOfAny(['<', '>', '[', ']']) < 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+        catch (Exception ex) { Log.Warn(LogCat.Match, $"Using hero names for bots: {ex.Message}"); }
+    }
+
     private readonly Dictionary<uint, ServerBot> _bots = new();
     private long _lastBotTick, _lastBotReport;
     private double _botTickMs, _botTickMaxMs, _botDeviceMs;
@@ -88,6 +102,9 @@ public partial class GameZone : IBotZone
 
         var playerId = FirstBotPlayerId + (uint)Interlocked.Increment(ref _botCounter);
         var name = "[BOT] " + (hero.Name?.Text ?? hero.Id ?? "Hero").Split(' ', 2)[0].Trim('\'', '"');
+        var occupied = _playerLobbyInfo.Values.Select(p => p.Nickname).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var available = _botNames.Where(n => !occupied.Contains(n) && !occupied.Contains("[BOT] " + n)).ToArray();
+        if (available.Length > 0) name = "[BOT] " + available[Random.Shared.Next(available.Length)];
         var devices = new Dictionary<int, Key>();
         var deviceLevels = new Dictionary<Key, int>();   // the build path reads a level for every device group
         if (data.DefaultDevices != null)
@@ -195,13 +212,23 @@ public partial class GameZone : IBotZone
         if (_gameInitiator is not CustomGamePlayerGroup custom) return;
         var teamSize = Math.Max(1, custom.GameInfo.MaxPlayers / 2);
         var roster = custom.PlayersSnapshot();
+        TeamType TeamOf(CustomGamePlayer p) => _playerLobbyInfo.TryGetValue(p.Id, out var l) ? l.Team : p.Team;
+        int left = roster.Count(p => TeamOf(p) == TeamType.Team1);
+        int right = roster.Count(p => TeamOf(p) == TeamType.Team2);
+        int leftBots = 0, rightBots = 0;
+        for (int i = 0; i < custom.GameInfo.BotLimit; i++)
+        {
+            if (left + leftBots >= teamSize && right + rightBots >= teamSize) break;
+            if (left + leftBots <= right + rightBots) leftBots++;
+            else rightBots++;
+        }
         BotTeamComp.HeroClass? ClassOf(uint id) => _playerLobbyInfo.TryGetValue(id, out var lobby) ? BotTeamComp.ClassOf(lobby.Hero) : null;
         foreach (var team in new[] { TeamType.Team1, TeamType.Team2 })
         {
             // A player's team in the match (team switching may have moved them), else the lobby's.
-            var humans = roster.Where(p => (_playerLobbyInfo.TryGetValue(p.Id, out var l) ? l.Team : p.Team) == team).Select(p => p.Id).ToList();
+            var humans = roster.Where(p => TeamOf(p) == team).Select(p => p.Id).ToList();
             var humanClasses = humans.Select(ClassOf).ToList();
-            var want = Math.Max(0, teamSize - humans.Count);
+            var want = team == TeamType.Team1 ? leftBots : rightBots;
             for (var guard = 0; guard < 10; guard++)
             {
                 var bots = _bots.Values.Where(b => b.Team == team).OrderBy(b => b.PlayerId).ToList();
