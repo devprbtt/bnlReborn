@@ -2799,9 +2799,7 @@ public partial class GameZone : Updater
                     case UnitDataPlayer:
                         if (unit is { RespawnTime: not null, IsDead: true, PlayerId: not null, IsActive: true, IsDropped: true } &&
                             unit.RespawnTime < DateTimeOffset.Now &&
-                            _zoneData.PlayerSpawnPoints.TryGetValue(unit.PlayerId.Value, out var spawn) &&
-                            spawn is not null && _zoneData.SpawnPoints.TryGetValue(spawn.Value, out var spawnPoint) &&
-                            spawnPoint.Lock is SpawnPointLockType.Free)
+                            SelectedSpawnForRespawn(unit.PlayerId.Value, unit.Team) is { Lock: SpawnPointLockType.Free } spawnPoint)
                         {
                             if (_mapSpawnPoints.TryGetValue(spawnPoint.Id, out var mapSpawnPoint))
                             {

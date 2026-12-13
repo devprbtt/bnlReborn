@@ -48,6 +48,7 @@ foreach (var course in CatalogueHelper.GlobalLogic.TimeTrial!.Courses!)
     var normal = (GameZone)RuntimeHelpers.GetUninitializedObject(typeof(GameZone));
     var normalData = new ZoneData(new ZoneUpdater(_ => {})) { MatchKey = cards.OfType<CardMatch>().First(c => c.Data?.Type == MatchType.Tutorial).Key, GameModeKey = Key.None, MapData = map, BlocksData = blocks };
     typeof(GameZone).GetField("_zoneData", flags)!.SetValue(normal, normalData);
+    typeof(GameZone).GetField("_playerUnits", flags)!.SetValue(normal, new Dictionary<uint, Unit>());
     typeof(GameZone).GetField("_unitOctree", flags)!.SetValue(normal, new BoundsOctreeEx<Unit>(256, new Vector3(128), 1, 1.2f));
     var samples = Enumerable.Range(0, 128).Select(_ => (Vector3)positionMethod.Invoke(normal, [start.Position, 2f])!).ToHashSet();
     Check(samples.Count > 1, "non-TA spawn scatter retained");

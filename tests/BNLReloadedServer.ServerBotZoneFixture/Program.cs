@@ -647,6 +647,37 @@ static void Tick(GameZone z, ulong n) => ((Action)typeof(GameZone).GetMethod("On
     OnFill(() => { fz.ReconcileFillBots(); return true; });
     Check(fz.Bots.Select(b => b.PlayerId).ToHashSet().SetEquals(before), "a full match is left alone");
 
+    // No objective on this map. A destroyed forward spawn clears the selection before the timer expires.
+    OnFill(() =>
+    {
+        var state = (ZoneData)fzd;
+        var guest = fz.Bots.First(x => x.Team == TeamType.Team2);
+        var unit = (Unit)typeof(GameZone).GetMethod("PlayerUnitOf", Any)!.Invoke(fz, [guest.PlayerId])!;
+        var home = state.SpawnPoints.Values.Single(x => x.Team == guest.Team);
+        const uint forward = 999;
+        state.SpawnPoints.Add(forward, new SpawnPoint { Id = forward, Team = guest.Team, Lock = SpawnPointLockType.Free });
+        state.UpdatePlayerSelectedSpawn(guest.PlayerId, forward);
+        unit.IsDead = true;
+        unit.IsDropped = true;
+        state.RemoveSpawn(forward);
+        void Tick() => ((Action)typeof(GameZone).GetMethod("OnTick", Any)!.Invoke(fz, [1UL])!)();
+        unit.RespawnTime = DateTimeOffset.Now.AddMinutes(1);
+        Tick();
+        Check(unit.IsDead, "losing a spawn does not bypass the bot respawn timer");
+        unit.RespawnTime = DateTimeOffset.Now.AddSeconds(-1);
+        state.SpawnPoints[forward].Lock = SpawnPointLockType.Free; // stale entry without a live device
+        home.Lock = SpawnPointLockType.ServerBlocked;
+        Tick();
+        Check(unit.IsDead && state.PlayerSpawnPoints[guest.PlayerId] == null, "no enemy or blocked spawn while all friendly spawns are unavailable");
+        home.Lock = SpawnPointLockType.Free;
+        Tick();
+        Check(!unit.IsDead && unit.RespawnTime == null && state.PlayerSpawnPoints[guest.PlayerId] == home.Id,
+            "bot respawns at its available base after its selected device is destroyed");
+        Check(Vector3.Distance(unit.Transform.Position, home.Pos) < 4f, "bot actually returns at the friendly spawn");
+        state.SpawnPoints.Remove(forward);
+        return true;
+    });
+
     // A player joins the lobby mid-match (Team 2, the team with fewer players): a Team 2 bot leaves for them.
     custom.AddPlayer(42, false, new ProfileData { Nickname = "joiner" });
     OnFill(() => { fz.ReconcileFillBots(); return true; });

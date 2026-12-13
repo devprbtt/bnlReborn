@@ -355,17 +355,38 @@ public partial class GameZone : IBotZone
         }
     }
 
+    private bool AvailableBotSpawn(SpawnPoint point, TeamType team) =>
+        point.Team == team && point.Lock == SpawnPointLockType.Free && !_rallyPlayers.ContainsKey(point.Id) &&
+        (_mapSpawnPoints.ContainsKey(point.Id) || _playerSpawnPoints.TryGetValue(point.Id, out var device) && !device.IsDead);
+
+    // A device can disappear or become blocked after the last bot selection pass.
+    // Resolve it on the respawn tick without changing a player's choice or restarting the timer.
+    private SpawnPoint? SelectedSpawnForRespawn(uint playerId, TeamType team)
+    {
+        var selected = _zoneData.PlayerSpawnPoints.GetValueOrDefault(playerId) is uint id
+            ? _zoneData.SpawnPoints.GetValueOrDefault(id) : null;
+        if (!_bots.TryGetValue(playerId, out var bot) || bot.FreeForAll || _gameInitiator is WaitingArenaInitiator ||
+            _zoneData.MatchCard.Data?.Type == BaseTypes.MatchType.TimeTrial)
+            return selected;
+        if (selected != null && AvailableBotSpawn(selected, team)) return selected;
+        if (BotSpawnFor(team) is not uint replacement) return null;
+        ReceivedSelectSpawnPoint(playerId, replacement);
+        BotSpawnChoices++;
+        return _zoneData.SpawnPoints[replacement];
+    }
+
     internal uint? BotSpawnFor(TeamType team)
     {
         var cube = ((IBotZone)this).ExposedObjectives(team).FirstOrDefault()
                    ?? ((IBotZone)this).Objectives().FirstOrDefault(o => o.Team == team);
-        if (cube == null) return null;
+        var available = _zoneData.SpawnPoints.Values.Where(sp => AvailableBotSpawn(sp, team));
+        if (cube == null)
+        {
+            var home = _defaultSpawnId[(int)team];
+            return available.OrderByDescending(sp => sp.Id == home).FirstOrDefault()?.Id;
+        }
         var at = BotBuilder.FootprintCentre(cube);
-        return _zoneData.SpawnPoints.Values
-            .Where(sp => sp.Team == team && sp.Lock == SpawnPointLockType.Free && !_rallyPlayers.ContainsKey(sp.Id) &&
-                         (_mapSpawnPoints.ContainsKey(sp.Id) || _playerSpawnPoints.TryGetValue(sp.Id, out var device) && !device.IsDead))
-            .OrderBy(sp => System.Numerics.Vector3.Distance(sp.Pos, at))
-            .Select(sp => (uint?)sp.Id).FirstOrDefault();
+        return available.MinBy(sp => System.Numerics.Vector3.DistanceSquared(sp.Pos, at))?.Id;
     }
 
     private List<PlayerLobbyState> BotLoadouts() => _bots.Keys.Select(id => _playerLobbyInfo[id]).ToList();
