@@ -128,6 +128,32 @@ OnZone(() => { Unwall(ox + 5); Unwall(ox + 6); return true; });
 for (var i = 0; i < 60; i++) OnZone(() => { Call("StepBotDeviceWeapons", 0.05f); return true; });
 Console.WriteLine($"wall removed: enemy hp {hpBefore:0.00} -> {enemy.HealthPercentage:0.00}");
 Check(enemy.HealthPercentage < hpBefore, "with the wall gone the same turret hits the enemy (the setup can hit)");
+// A one-block wall hides a crouched avatar after the device already acquired it standing.
+OnZone(() =>
+{
+    void Steps(int n) { for (int i = 0; i < n; i++) Call("StepBotDeviceWeapons", 0.05f); }
+    int Shots() => (int)typeof(GameZone).GetField("BotDeviceShots", Any)!.GetValue(zone)!;
+    Refill(enemy);
+    SetBlock(ox + 8, oy, oz, stoneId, 0);
+    Steps(8);
+    Check(turret.TurretTargetId == enemy.Id, "standing Trond is visible over one block");
+    enemy.Transform.IsCrouch = true;
+    var beforeShots = Shots();
+    var beforeHealth = enemy.HealthPercentage;
+    Steps(30);
+    Check(turret.TurretTargetId != enemy.Id, "crouching behind a block clears an existing target");
+    Check(Shots() == beforeShots && enemy.HealthPercentage == beforeHealth, "no further shots or damage while crouched behind cover");
+    enemy.Transform.IsCrouch = false;
+    Steps(8);
+    Check(turret.TurretTargetId == enemy.Id, "standing back up restores visibility");
+    enemy.Transform.IsCrouch = true;
+    Clear(ox + 8, oy, oz);
+    Refill(enemy);
+    Steps(40);
+    Check(enemy.HealthPercentage < 1f, "crouching in the open does not hide a player");
+    enemy.Transform.IsCrouch = false;
+    return true;
+});
 OnZone(() => { Call("RemoveUnit", turret.Id, "fixture"); return true; });
 
 // 2b. The owner's second report: turrets shooting a player one block underground. The enemy stands in a tunnel under a

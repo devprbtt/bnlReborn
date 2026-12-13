@@ -13,7 +13,7 @@ public partial class GameZone
     {
         public uint? Target;
         public float NextScan, SpinLeft, CycleStart = -1f, SpunUntil = -1f;
-        public bool Fired;
+        public bool Fired, TargetCrouched;
     }
 
     private sealed class BotTesla
@@ -142,9 +142,11 @@ public partial class GameZone
     private bool TurretSees(Unit turret, UnitDataTurret data, Unit target, BotGrid grid, out Vector3 aim)
     {
         var muzzle = Muzzle(turret);
-        foreach (var h in new[] { 0.5f, 1.5f })
+        // The upper sample is above the entire crouching avatar (0.9 high).
+        int samples = target.Transform.IsCrouch ? 1 : 2;
+        for (int i = 0; i < samples; i++)
         {
-            aim = target.Transform.Position + Vector3.UnitY * h;
+            aim = target.Transform.Position + Vector3.UnitY * (0.5f + i);
             var to = aim - muzzle;
             if (to.Length() > data.AttackRange) continue;
             if (data.ZenithAngle is > 0f and < 360f)
@@ -175,7 +177,7 @@ public partial class GameZone
     {
         if (!_botTurrets.TryGetValue(turret.Id, out var state)) _botTurrets[turret.Id] = state = new BotTurret { SpinLeft = data.SpinupTime };
         var target = state.Target is { } tid ? _units.GetValueOrDefault(tid) : null;
-        if (_deviceClock >= state.NextScan)
+        if (_deviceClock >= state.NextScan || (target != null && target.Transform.IsCrouch != state.TargetCrouched))
         {
             state.NextScan = _deviceClock + DeviceScanEvery;
             var disabled = turret.IsBuff(BuffType.Disabled);
@@ -185,6 +187,7 @@ public partial class GameZone
             if (data.RequiresTarget && target == null && !disabled)
                 target = TurretCandidates(turret).OrderBy(u => Vector3.DistanceSquared(u.Transform.Position, turret.Transform.Position))
                     .FirstOrDefault(u => TurretSees(turret, data, u, grid, out _));
+            state.TargetCrouched = target?.Transform.IsCrouch == true;
             if (target?.Id != state.Target)
             {
                 state.Target = target?.Id;
