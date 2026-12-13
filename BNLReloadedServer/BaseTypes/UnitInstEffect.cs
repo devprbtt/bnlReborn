@@ -253,6 +253,7 @@ public partial class Unit
                 var gearAmmo = gear.Ammo[i];
                 ammoUpdate[gear.Key].Add(new Ammo
                 { Index = gearAmmo.AmmoIndex, Pool = gearAmmo.Pool });
+                if (Vesper != null && VesperState.IsDashAmmo(gear.Key, i)) continue;
                 if (gearAmmo.Pool >= gearAmmo.PoolSize) continue;
                 if (ammoData[i].Pool is not { } pool) continue;
                 var newPool = Math.Min(float.FusedMultiplyAdd(this.AmmoGainAmount(amount), pool.BaseRegen, gearAmmo.Pool),
@@ -297,6 +298,7 @@ public partial class Unit
                 var gearAmmo = gear.Ammo[i];
                 ammoUpdate[gear.Key].Add(new Ammo
                 { Index = gearAmmo.AmmoIndex, Pool = gearAmmo.Pool });
+                if (Vesper != null && VesperState.IsDashAmmo(gear.Key, i)) continue;
                 if (gearAmmo.Pool >= gearAmmo.PoolSize) continue;
                 if (ammoData[i].Pool is not { } pool) continue;
                 ammoUpdate[gear.Key][i].Pool =
@@ -336,6 +338,7 @@ public partial class Unit
             var gearAmmo = currentGear.Ammo[i];
             var fromPool = !fromMag || !gearAmmo.IsMag;
             ammoUpdate[currentGear.Key].Add(new Ammo { Index = gearAmmo.AmmoIndex, Mag = gearAmmo.Mag, Pool = gearAmmo.Pool });
+            if (Vesper != null && VesperState.IsDashAmmo(currentGear.Key, i)) continue;
             switch (fromPool)
             {
                 case true when gearAmmo.Pool == 0:
@@ -541,6 +544,8 @@ public partial class Unit
     private void TakeDamage(DamageData damage, ImpactData impact, bool splash, Unit? attacker, TeamType? attackingTeam, UnitUpdate update)
     {
         if (ConquestDamageBlocked?.Invoke() == true || !IsHealth || IsDead) return;
+        if (Vesper != null && !damage.IgnoreInvincibility && !HasSpawnProtection && GetBuff(BuffType.Invulnerability) > 0)
+            Vesper.Absorb(damage.EnemyDamage, attackingTeam ?? attacker?.Team, Environment.TickCount64);
         if ((!damage.IgnoreInvincibility && GetBuff(BuffType.Invulnerability) > 0) ||
             ((((UnitCard?.Health?.Health?.MeleeOnly ?? false) && !damage.Melee) ||
             ((UnitCard?.Health?.Health?.MiningOnly ?? false) && !damage.Mining) ||
@@ -1163,6 +1168,7 @@ public partial class Unit
         RespawnTime = null;
         WinningTeam = TeamType.Neutral;
         IsDead = false;
+        if (Vesper != null) Vesper = new VesperState(this);
         Id = _updater.OnChangeId(this);
         LastMoveTime = DateTimeOffset.Now;
         WasAfkWarned = false;

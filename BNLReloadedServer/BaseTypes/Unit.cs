@@ -880,6 +880,7 @@ public partial class Unit
     {
         Id = id;
         Key = unitInit.Key;
+        if (Key == VesperState.Hero) Vesper = new VesperState(this);
         if (unitInit.Transform != null)
             Transform = unitInit.Transform;
         Controlled = unitInit.Controlled;

@@ -680,7 +680,7 @@ public partial class GameZone
         var tool = player.CurrentGear?.GetTool(toolIndex);
 
         if (!player.DashCharge.Consume(player, toolIndex, DateTimeOffset.UtcNow, out bool maximum) ||
-            tool?.Tool is not ToolDash toolDash)
+            tool?.Tool is not ToolDash toolDash || player.Vesper?.Spend(Environment.TickCount64) == false)
         { ReconcileDashAmmo(player); return; }
         MarkClassPerkCombat(player);
         player.LastDashChargeMax = maximum;
@@ -702,6 +702,7 @@ public partial class GameZone
             Shots = []
         });
 
+        if (player.Vesper != null) return;
         var ammoUpdate = tool.TakeAmmoUpdate(toolDash.Ammo?.Rate *
                                              (player.LastDashChargeMax
                                                  ? toolDash.MaxAmmoRateMultiplier
@@ -984,6 +985,20 @@ public partial class GameZone
             return;
         }
 
+        if (player.Vesper is { } vesper)
+        {
+            // Dash uses the charge/cast RPCs exclusively. Guard never accepts client hit data.
+            if (player.CurrentGear?.GetTool(castData.ToolIndex)?.Tool is ToolDash) return;
+            if (player.CurrentGearKey == VesperState.Guard)
+            {
+                if (castData.ToolIndex == 0 && vesper.Begin(Environment.TickCount64))
+                {
+                    MarkClassPerkCombat(player);
+                    _serviceZone.SendCast(playerUnitId, castData);
+                }
+                return;
+            }
+        }
         _serviceZone.SendCast(playerUnitId, castData);
 
         if (castData.Shots is not { Count: > 0 } shots) return;

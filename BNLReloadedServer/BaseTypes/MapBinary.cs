@@ -1674,6 +1674,9 @@ public class MapBinary
     private bool RaycastCheck(Vector3 start, Vector3 end, float stepAmount, Func<BlockBinary, bool> blockCheck) =>
         StepThroughLine(start, end, stepAmount).All(pos => !ContainsBlock(pos) || blockCheck(this[pos]));
 
+    internal bool ReversalClear(Vector3 start, Vector3 end) =>
+        RaycastCheck(start, end, .05f, block => !block.IsSolid || block.Card.Visual?.CanBePassedByShot == true);
+
     public HashSet<Unit> CheckVisibility(Vector3 location, IEnumerable<Unit> units, ICollection<Unit> blockingUnits)
     {
         var contained = GetContainedInUnits(blockingUnits, 0, true);

@@ -2405,6 +2405,7 @@ public partial class GameZone : Updater
                 }
 
                 unit.CleanUpExpired();
+                unit.Vesper?.Tick(Environment.TickCount64, _playerUnits.Values, MapBinary);
                 var unitSource = unit.GetSelfSource(unit.CreateImpactData());
 
                 if (unit is { CurrentChannelData: { } channelData, TicksPerChannel: > 0 } &&
