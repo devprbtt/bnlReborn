@@ -81,7 +81,7 @@ public partial class GameZone
         }
         var grids = new Dictionary<TeamType, BotGrid>();
         BotGrid Grid(TeamType team) => grids.TryGetValue(team, out var g) ? g
-            : grids[team] = new BotGrid(MapBinary, team).WithCubes(_units.Values.Where(u => !u.IsDead && u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective));
+            : grids[team] = new BotGrid(MapBinary, team).WithBarriers(((IBotZone)this).Barriers()).WithCubes(_units.Values.Where(u => !u.IsDead && u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective));
         var buildPhase = _zoneData.Phase.PhaseType is ZonePhaseType.Build or ZonePhaseType.Build2;
         foreach (var unit in _units.Values.Where(u => !u.IsDead && HasServerDeviceWeapons(u)).ToList())
         {
@@ -141,6 +141,8 @@ public partial class GameZone
     // and seen. A chest point the client never tested let turrets lock on where neither passed.
     private bool TurretSees(Unit turret, UnitDataTurret data, Unit target, BotGrid grid, out Vector3 aim)
     {
+        aim = default;
+        if (!grid.SameSide(turret.Transform.Position, target.Transform.Position)) return false;
         var muzzle = Muzzle(turret);
         // The upper sample is above the entire crouching avatar (0.9 high).
         int samples = target.Transform.IsCrouch ? 1 : 2;
@@ -221,6 +223,7 @@ public partial class GameZone
     private void FireBotTurret(Unit turret, UnitDataTurret data, Vector3 aim, BotGrid grid)
     {
         var muzzle = Muzzle(turret);
+        if (!grid.SameSide(turret.Transform.Position, muzzle)) return;
         var dir = Vector3.Normalize(aim - muzzle);
         var count = Math.Max(1, data.Bullets?.Count ?? 1);
         var spread = data.Bullets?.Angle ?? 0f;
@@ -239,7 +242,7 @@ public partial class GameZone
             }
             var end = muzzle + d * data.AttackRange;
             var (point, unit) = FirstHit(turret.Team, turret, muzzle, end, 0.05f, grid);
-            if (point is { } p)
+            if (point is { } p && grid.SameSide(muzzle, p))
             {
                 shots.Add(new ShotData { ShotId = shotId, TargetPos = p });
                 hits[shotId] = new HitData { InsidePoint = p + d * 0.05f, OutsideShift = BlockShift.None, Normal = Vector3s.Zero, TargetId = unit?.Id, Crit = false };
@@ -313,7 +316,7 @@ public partial class GameZone
             {
                 ReceivedProjDropRequest(s.ShotId); _deviceShots.RemoveAt(i); continue;
             }
-            var grid = grids.TryGetValue(s.Team, out var g) ? g : grids[s.Team] = new BotGrid(MapBinary, s.Team);
+            var grid = grids.TryGetValue(s.Team, out var g) ? g : grids[s.Team] = new BotGrid(MapBinary, s.Team).WithBarriers(((IBotZone)this).Barriers());
             var steps = Math.Max(1, (int)MathF.Ceiling(dt / DeviceShotStep));
             var h = dt / steps;
             var done = false;
@@ -324,6 +327,8 @@ public partial class GameZone
                 var to = from + s.Velocity * h;
                 s.Age += h;
                 var (point, unit) = FirstHit(s.Team, device, from, to, s.Radius, grid);
+                // A phase field consumes the crossing without creating an impact beyond it.
+                if (!grid.SameSide(from, point ?? to)) { done = true; break; }
                 if (point is { } p)
                 {
                     SendDeviceHit(s, p, unit);
@@ -382,6 +387,8 @@ public partial class GameZone
         for (; budget >= DrillStep && !drill.IsDead; budget -= DrillStep)
         {
             var (point, target) = DrillAhead(drill, position, direction, grid);
+            var next = position + direction * data.MoveSpeed * DrillStep;
+            if (!grid.SameSide(position, point ?? next)) { budget = 0; break; }
             if (point is { } hit)
             {
                 var shotId = BotShotIds.Next();
@@ -397,7 +404,7 @@ public partial class GameZone
             }
             else if (data.MoveSpeed > 0)
             {
-                position += direction * data.MoveSpeed * DrillStep;
+                position = next;
                 moved = true;
             }
         }
@@ -467,6 +474,7 @@ public partial class GameZone
     private bool TeslaSees(Unit coil, Unit target, BotGrid grid)
     {
         var from = NodePoint(coil);
+        if (!grid.SameSide(from, target.Transform.Position)) return false;
         float[] heights = target.PlayerId != null ? [0.2f, 0.5f, 1f, 1.5f] : [1f];
         return heights.Any(h => grid.Visible(from, target.Transform.Position + Vector3.UnitY * h));
     }

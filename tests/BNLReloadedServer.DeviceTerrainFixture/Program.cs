@@ -152,6 +152,15 @@ OnZone(() =>
     Steps(40);
     Check(enemy.HealthPercentage < 1f, "crouching in the open does not hide a player");
     enemy.Transform.IsCrouch = false;
+    var phase = (ZonePhase)zoneData.GetType().GetField("Phase")!.GetValue(zoneData)!;
+    map.SetBarrier(BarrierLabel.Build1Team1, ox + 5);
+    phase.PhaseType = ZonePhaseType.Build;
+    Refill(enemy);
+    Steps(40);
+    Check(turret.TurretTargetId != enemy.Id && enemy.HealthPercentage == 1f, "build field interrupts an existing lock");
+    phase.PhaseType = ZonePhaseType.Assault;
+    Steps(40);
+    Check(enemy.HealthPercentage < 1f, "assault removes the field for devices");
     return true;
 });
 OnZone(() => { Call("RemoveUnit", turret.Id, "fixture"); return true; });
@@ -355,6 +364,12 @@ float RunTiki(string name, Vector3 enemyFeet, bool crate, float seconds)
 }
 // On a 2-cell ledge, then open air: it runs along the ledge, then drops off its end.
 var ledgeStart = new Vector3(ox + 1.5f, oy + 3.5f, oz + 0.5f);
+var fieldPhase = (ZonePhase)zoneData.GetType().GetField("Phase")!.GetValue(zoneData)!;
+map.SetBarrier(BarrierLabel.Build2Team2, ox + 5);
+fieldPhase.PhaseType = ZonePhaseType.Build2;
+var stopped = RunFall("second build field", ledgeStart, 10, 0.7f);
+Check(stopped.End.X > ledgeStart.X && stopped.End.X < ox + 5.5f, $"second field stops torpedo at {stopped.End.X}");
+fieldPhase.PhaseType = ZonePhaseType.Assault;
 var onLedge = RunFall("torpedo off a ledge", ledgeStart, 2, 0.15f);
 Check(onLedge.Lowest > ledgeStart.Y - 0.01f, $"on the ledge it runs level (lowest y {onLedge.Lowest:0.00} from {ledgeStart.Y})");
 var offLedge = RunFall("torpedo off a ledge", ledgeStart, 2, 1f);
