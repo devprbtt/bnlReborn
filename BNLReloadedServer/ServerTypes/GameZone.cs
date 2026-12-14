@@ -1672,6 +1672,7 @@ public partial class GameZone : Updater
         if (_units.TryGetValue(unitId, out var unit))
         {
             if (unit.IsTestDummy) _testDummyMotion.Remove(unit);
+            unit.ReleaseRadarSpots();
             _removedUnitDiagnostics[unitId] = new RemovedUnitDiagnostic(
                 unit.Key,
                 unit.UnitCard?.Data?.GetType().Name ?? "unknown",

@@ -342,9 +342,32 @@ public partial class Unit
              source is not UnitSource caster || caster.Unit.Id != Id);
     }
 
-    public bool DoesAuraTargetApply(ConstEffectAura aura, Unit caster) =>
-        aura.Targeting is not { } targeting ||
-        (DoesEffectApply(targeting, caster) && (!targeting.IgnoreCaster || caster.Id != Id));
+    private static readonly Key RadarSpot = Catalogue.Key("effect_device_radar_spot");
+
+    internal void ReleaseRadarSpots()
+    {
+        // Direct removal can bypass the ordinary aura exit tick.
+        foreach (var (aura, targets) in UnitsInAuraSinceLastUpdate)
+        {
+            if (aura.ConstantEffects is not [var key] || key != RadarSpot) continue;
+            foreach (var target in targets)
+                target.RemoveEffects([new ConstEffectInfo(key)], Team, SelfSource);
+        }
+    }
+
+    public bool DoesAuraTargetApply(ConstEffectAura aura, Unit caster)
+    {
+        if (aura.Targeting is { } targeting &&
+            (!DoesEffectApply(targeting, caster) || (targeting.IgnoreCaster && caster.Id == Id)))
+            return false;
+
+        // Radar puts its opponent filter on the spot, not the outer aura. Include
+        // it in membership so a stationary device enters/exits on each Jinx flip.
+        if (aura.ConstantEffects is [var key] && key == RadarSpot &&
+            Databases.Catalogue.GetCard<CardEffect>(key)?.Effect?.Targeting is { } spot)
+            return DoesEffectApply(spot, caster) && (!spot.IgnoreCaster || caster.Id != Id);
+        return true;
+    }
 
     public bool DoesEffectApply(EffectTargeting targeting, Unit source) =>
         DoesEffectApply(targeting, source.Team, new UnitSource(source));

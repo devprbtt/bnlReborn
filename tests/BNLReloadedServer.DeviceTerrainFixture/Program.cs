@@ -401,6 +401,48 @@ var inAir = RunFall("torpedo in mid-air", airStart, 0, 0.6f);
 Check(airStart.Y - inAir.Lowest is > 2.5f and < 4.5f, $"in mid-air it falls under gravity ({airStart.Y - inAir.Lowest:0.00} m in 0.6 s)");
 Check(inAir.End.X > airStart.X + 2.5f, $"and keeps moving forward while it falls (x {airStart.X:0.0} -> {inAir.End.X:0.0})");
 
+// Keep all devices stationary. Only the allegiance changes between aura ticks.
+OnZone(() =>
+{
+    Unit Spawn(string id, float x, Unit builder)
+    {
+        var card = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key(id))!;
+        var device = (Unit)Call("CreateUnit", card, new ZoneTransform { Position = turretAt + Vector3.UnitX * x }, builder, null, false, true)!;
+        device.IsActive = true;
+        return device;
+    }
+    void Tick() => ((Action)Call("OnTick", 1UL)!)();
+    var target = Spawn("unit_device_engineer_turret", 3, owner);
+    var first = Spawn("unit_device_generic_radar", 0, owner);
+    var second = Spawn("unit_device_generic_radar", 6, owner);
+    var jinx = new ConstEffectInfo(Catalogue.Key("effect_hero_djinn_jinx_confused"));
+    void Jinx() => target.AddEffects([jinx], enemy.Team, enemy.GetSelfSource());
+    void Restore() => target.RemoveEffects([jinx], enemy.Team, enemy.GetSelfSource());
+    bool Marked() => target.IsBuff(BuffType.VisionMark);
+    Jinx();
+    Tick();
+    Check(target.Team == enemy.Team && Marked(), "overlapping radars spot the jinxed device");
+    Restore();
+    Tick();
+    Check(target.Team == owner.Team && !Marked(), "both radar marks clear when Jinx ends in range");
+    Jinx();
+    Tick();
+    Check(target.Team == enemy.Team && Marked(), "a second Jinx restores the radar spot without movement");
+    Call("RemoveUnit", first.Id, "fixture");
+    Tick();
+    Check(Marked(), "remaining radar still marks the opponent");
+    Restore();
+    Tick();
+    Check(!Marked(), "the remaining radar clears on the second return to friendly");
+    var opposing = Spawn("unit_device_generic_radar", 5, enemy);
+    Tick();
+    Check(Marked(), "an enemy radar can still spot the restored device");
+    Call("RemoveUnit", opposing.Id, "fixture");
+    Tick();
+    Check(!Marked(), "friendly radar does not retain another radar's mark");
+    return true;
+});
+
 zone.Stop();
 Console.WriteLine(failures == 0 ? $"BNL_DEVICE_TERRAIN_FIXTURE_OK checks={checks}" : $"BNL_DEVICE_TERRAIN_FIXTURE_FAILED {failures}/{checks}");
 return failures == 0 ? 0 : 1;
