@@ -1,6 +1,7 @@
 using System.Numerics;
 using BNLReloadedServer.BaseTypes;
 using BNLReloadedServer.Database;
+using BNLReloadedServer.Bots;
 using BNLReloadedServer.Octree_Extensions;
 using BNLReloadedServer.ProtocolHelpers;
 using BNLReloadedServer.Service;
@@ -867,10 +868,11 @@ public partial class GameZone
                 foreach (var tesla in actualUnitList)
                 {
                     tesla.ChargeTesla(instEffectChargeTesla.Charges);
-                    var (props, target, tes) = PropagateTesla(tesla, [], []);
-                    if (target is not null && props is not null)
+                    var grid = DeviceGrid(tesla.Team);
+                    var (props, target, tes) = PropagateTesla(tesla, [], [], grid);
+                    if (target is not null && props is not null && _units.TryGetValue(tes, out var attacker))
                     {
-                        ReceivedUpdateTesla(tes, target, props);
+                        ResolveTesla(attacker, target, props, grid, orderedPath: true);
                     }
                 }
                 return true;
@@ -2231,14 +2233,15 @@ public partial class GameZone
         }
     }
 
-    private (List<uint>? teslas, uint? target, uint tesla) PropagateTesla(Unit tesla, List<Unit> propPath, HashSet<Unit> checkedTeslas)
+    private (List<uint>? teslas, uint? target, uint tesla) PropagateTesla(Unit tesla, List<Unit> propPath, HashSet<Unit> checkedTeslas, BotGrid grid)
     {
         if (tesla.TeslaUnitData is not { } data) return (null, null, tesla.Id);
         var unitsNearby = _unitOctree.GetColliding(new BoundingSphere(tesla.GetMidpoint(), data.AttackRange));
         var nearbyEnemies = MapBinary.CheckVisibility(tesla.GetMidpoint(),
                 unitsNearby.Where(u => data.AttackTargeting is null || u.DoesEffectApply(data.AttackTargeting, tesla)),
                 unitsNearby.Where(u => u != tesla && !checkedTeslas.Contains(u) && u.PlayerId is null).ToList())
-            .Select(u => u?.Id);
+            .Where(u => TeslaSees(tesla, u, grid))
+            .Select(u => (uint?)u.Id);
 
         var target = nearbyEnemies.FirstOrDefault();
         if (target is not null)
@@ -2251,13 +2254,13 @@ public partial class GameZone
 
         var nearbyTeslas = MapBinary.CheckVisibility(tesla.GetMidpoint(),
                 propNearby.Where(u => u.TeslaUnitData is not null && u.OwnerPlayerId == tesla.OwnerPlayerId),
-                propNearby);
+                propNearby).Where(u => TeslaSees(tesla, u, grid));
 
         var newProp = propPath.ToList();
         newProp.Add(tesla);
         checkedTeslas.Add(tesla);
 
-        var solutions = nearbyTeslas.Select(t => PropagateTesla(t, newProp, checkedTeslas)).ToList();
+        var solutions = nearbyTeslas.Select(t => PropagateTesla(t, newProp, checkedTeslas, grid)).ToList();
         return solutions.Any(t => t.teslas is not null) ? solutions.MinBy(t => t.teslas?.Count) : (null, null, tesla.Id);
     }
 

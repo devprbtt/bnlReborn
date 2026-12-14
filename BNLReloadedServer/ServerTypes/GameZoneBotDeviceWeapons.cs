@@ -83,7 +83,7 @@ public partial class GameZone
         }
         var grids = new Dictionary<TeamType, BotGrid>();
         BotGrid Grid(TeamType team) => grids.TryGetValue(team, out var g) ? g
-            : grids[team] = new BotGrid(MapBinary, team).WithBarriers(((IBotZone)this).Barriers()).WithCubes(_units.Values.Where(u => !u.IsDead && u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective));
+            : grids[team] = DeviceGrid(team);
         var buildPhase = _zoneData.Phase.PhaseType is ZonePhaseType.Build or ZonePhaseType.Build2;
         foreach (var unit in _units.Values.Where(u => !u.IsDead && HasServerDeviceWeapons(u)).ToList())
         {
@@ -498,14 +498,21 @@ public partial class GameZone
 
     // Tesla coils ----------------------------------------------------------------------------------------------
 
-    private static Vector3 NodePoint(Unit u) => u.Transform.Position + Vector3.UnitY * (u.PlayerId != null ? 0.5f : 1f);
+    private BotGrid DeviceGrid(TeamType team) => new BotGrid(MapBinary, team)
+        .WithBarriers(((IBotZone)this).Barriers())
+        .WithCubes(_units.Values.Where(u => !u.IsDead && u.UnitCard?.Health?.Health?.HealthType == HealthType.Objective));
 
-    private bool TeslaSees(Unit coil, Unit target, BotGrid grid)
+    // Keep the node just inside the top of the two-block coil. Exactly +1 lands in the cell above.
+    private static Vector3 TeslaNode(Unit coil) => coil.Transform.Position + Vector3.UnitY * 0.99f;
+
+    private static bool TeslaSees(Unit coil, Unit target, BotGrid grid)
     {
-        var from = NodePoint(coil);
-        if (!grid.SameSide(from, target.Transform.Position)) return false;
-        float[] heights = target.PlayerId != null ? [0.2f, 0.5f, 1f, 1.5f] : [1f];
-        return heights.Any(h => grid.Visible(from, target.Transform.Position + Vector3.UnitY * h));
+        var from = TeslaNode(coil);
+        if (target.PlayerId == null) return grid.ClearTeslaArc(from, TeslaNode(target));
+        ReadOnlySpan<float> heights = target.Transform.IsCrouch ? [0.2f, 0.5f] : [0.2f, 0.5f, 1f, 1.5f];
+        foreach (float height in heights)
+            if (grid.ClearTeslaArc(from, target.Transform.Position + Vector3.UnitY * height)) return true;
+        return false;
     }
 
     // TeslaLogic.UpdateTesla: the nearest unit its targeting matches and the team's coils in propagation range, sent
@@ -530,6 +537,6 @@ public partial class GameZone
         if (target?.Id == state.Target && coils.SequenceEqual(state.Coils)) return;
         state.Target = target?.Id; state.Coils = coils;
         BotTeslaReports++;
-        ReceivedUpdateTesla(coil.Id, target?.Id, coils);
+        ResolveTesla(coil, target?.Id, coils, grid, orderedPath: false);
     }
 }

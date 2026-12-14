@@ -164,6 +164,87 @@ OnZone(() =>
     return true;
 });
 OnZone(() => { Call("RemoveUnit", turret.Id, "fixture"); return true; });
+// A coil is two blocks tall with its pivot at the centre.
+OnZone(() =>
+{
+    var card = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key("unit_device_magnus_tesla_coil"))!;
+    Unit Coil(int dx, int dz = 0)
+    {
+        var at = new Vector3(ox + dx + 0.5f, oy + 1f, oz + dz + 0.5f);
+        var coil = (Unit)Call("CreateUnit", card, new ZoneTransform { Position = at }, owner, null, false, false)!;
+        coil.IsActive = true;
+        return coil;
+    }
+    var coil = Coil(1);
+    void Charge() => coil.ChargeTesla(1);
+    void Scan() { for (int i = 0; i < 6; i++) Call("StepBotDeviceWeapons", 0.05f); }
+    bool Protected() => enemy.HealthPercentage == 1f && coil.TeslaCharge == TeslaChargeType.FullSelfCharge;
+    Place(enemy, enemyAt);
+    Refill(enemy);
+    Charge();
+    SetBlock(ox + 8, oy, oz, stoneId, 0);
+    enemy.Transform.IsCrouch = true;
+    Scan();
+    Check(Protected(), "Tesla cannot target above a crouching player behind one block");
+    Charge();
+    Refill(enemy);
+    enemy.Transform.IsCrouch = false;
+    Scan();
+    Check(enemy.HealthPercentage < 1f, "Tesla sees a standing player over low cover");
+    Charge();
+    Refill(enemy);
+    SetBlock(ox + 8, oy + 1, oz, stoneId, 0);
+    Scan();
+    zone.ReceivedUpdateTesla(coil.Id, enemy.Id, []);
+    Check(Protected(), "Tesla rejects a stale attack through a two-block wall without consuming charge");
+    Clear(ox + 8, oy, oz);
+    Charge();
+    Refill(enemy);
+    Scan();
+    Check(enemy.HealthPercentage < 1f, "Tesla hits through an opening at the player's feet");
+    Clear(ox + 8, oy + 1, oz);
+    Wall(ox + 4, 0);
+    Scan();
+    Unwall(ox + 4);
+    // The line clips the corner of a wall only within the last metre.
+    Place(enemy, new Vector3(ox + 9.4f, oy, oz + 3.2f));
+    Charge();
+    Refill(enemy);
+    SetBlock(ox + 8, oy, oz + 3, stoneId, 0);
+    SetBlock(ox + 8, oy + 1, oz + 3, stoneId, 0);
+    Scan();
+    Check(Protected(), "Tesla checks the final metre at a wall corner");
+    Clear(ox + 8, oy, oz + 3);
+    Clear(ox + 8, oy + 1, oz + 3);
+    Place(enemy, enemyAt);
+    var relay = Coil(6);
+    Charge();
+    Refill(enemy);
+    Wall(ox + 4, 0);
+    zone.ReceivedUpdateTesla(relay.Id, enemy.Id, [coil.Id]);
+    Check(Protected(), "Tesla relay cannot draw charge through a solid wall");
+    Unwall(ox + 4);
+    zone.ReceivedUpdateTesla(relay.Id, enemy.Id, [coil.Id]);
+    Check(enemy.HealthPercentage < 1f && coil.TeslaCharge != TeslaChargeType.FullSelfCharge, "Tesla relay works when the path opens");
+    var bend = Coil(4, 4);
+    var arcGrid = Call("DeviceGrid", relay.Team)!;
+    void Relay() => Call("ResolveTesla", relay, enemy.Id, new List<uint> { coil.Id, bend.Id }, arcGrid, true);
+    Charge();
+    Refill(enemy);
+    SetBlock(ox + 4, oy + 1, oz, stoneId, 0);
+    SetBlock(ox + 3, oy + 1, oz + 3, stoneId, 0);
+    Relay();
+    Check(Protected(), "Tesla charge cannot skip a blocked intermediate hop");
+    Clear(ox + 3, oy + 1, oz + 3);
+    Relay();
+    Check(enemy.HealthPercentage < 1f && coil.TeslaCharge == TeslaChargeType.NoCharge,
+        "Tesla can route around a wall when each individual hop is clear");
+    Clear(ox + 4, oy + 1, oz);
+    Call("RemoveUnit", bend.Id, "fixture");
+    Call("RemoveUnit", relay.Id, "fixture");
+    Call("RemoveUnit", coil.Id, "fixture");
+    return true;
+});
 OnZone(() =>
 {
     var phase = (ZonePhase)zoneData.GetType().GetField("Phase")!.GetValue(zoneData)!;

@@ -414,6 +414,20 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         return true;
     }
 
+    // Tesla arcs must clear the entire segment, including the last metre next to the target.
+    public bool ClearTeslaArc(Vector3 a, Vector3 b)
+    {
+        if (!SameSide(a, b)) return false;
+        // Walk every crossed cell, even when a corner falls between the slope samples.
+        int Kind(int x, int y, int z) => ShotClear(x, y, z) ? map.ShotCellKind(x, y, z) : 1;
+        if (ShotBoundaryTrace.Trace(a.X, a.Y, a.Z, b.X, b.Y, b.Z, Kind, out _) ||
+            FirstShotStop(a, b).HasValue) return false;
+        foreach (var c in _cubes)
+            if (BotAim.SegmentHitsBox(a, b, c.Centre, c.Half, out var at) && (at - a).LengthSquared() > 0.01f)
+                return false;
+        return true;
+    }
+
     // Clear line of fire from a to b through the block grid, sampled every 0.2 m; cells within 1 m of b are ignored
     // (the target may itself stand in them). No cube may stand in between either.
     public bool Visible(Vector3 a, Vector3 b)

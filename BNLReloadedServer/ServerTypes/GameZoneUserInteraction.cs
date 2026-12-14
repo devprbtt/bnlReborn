@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Globalization;
 using BNLReloadedServer.BaseTypes;
 using BNLReloadedServer.Database;
+using BNLReloadedServer.Bots;
 using BNLReloadedServer.Logging;
 using BNLReloadedServer.ProtocolHelpers;
 using BNLReloadedServer.Service;
@@ -1514,8 +1515,26 @@ public partial class GameZone
             return;
         }
 
+        ResolveTesla(tesla, targetId, teslasInRange, DeviceGrid(tesla.Team), orderedPath: false);
+    }
+
+    private void ResolveTesla(Unit tesla, uint? targetId, List<uint> teslasInRange, BotGrid grid, bool orderedPath)
+    {
+        // Scan reports list direct neighbours. Charge propagation lists successive hops
+        // from the charged source to the attacking coil, which can turn a corner.
         var actualPropTeslas = teslasInRange.Select(t => _units.GetValueOrDefault(t)).OfType<Unit>()
             .Where(u => u.TeslaUnitData is not null).ToList();
+        if (orderedPath)
+        {
+            if (actualPropTeslas.Count != teslasInRange.Count) return;
+            var next = tesla;
+            for (int i = actualPropTeslas.Count - 1; i >= 0; --i)
+            {
+                if (!TeslaSees(actualPropTeslas[i], next, grid)) return;
+                next = actualPropTeslas[i];
+            }
+        }
+        else actualPropTeslas.RemoveAll(u => !TeslaSees(tesla, u, grid));
 
         var firstCharged = tesla.TeslaCharge is TeslaChargeType.SelfCharge or TeslaChargeType.FullSelfCharge
             ? tesla
@@ -1533,7 +1552,7 @@ public partial class GameZone
         }
         else if (targetId.HasValue)
         {
-            if (!_units.TryGetValue(targetId.Value, out var target))
+            if (!_units.TryGetValue(targetId.Value, out var target) || !TeslaSees(tesla, target, grid))
             {
                 return;
             }
@@ -1578,7 +1597,7 @@ public partial class GameZone
                 ApplyInstEffect(source, [firstCharged], firstCharged.TeslaUnitData.AttackEffect, impact);
             }
 
-            _serviceZone.SendTeslaAttack(teslaId, targetId.Value, actualPropTeslas.Select(u => u.Id).ToList());
+            _serviceZone.SendTeslaAttack(tesla.Id, targetId.Value, actualPropTeslas.Select(u => u.Id).ToList());
             if (tesla.TeslaUnitData?.HitEffect is not null)
             {
                 var impact = tesla.CreateImpactData(insidePoint: target.GetMidpoint());
