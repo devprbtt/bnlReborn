@@ -51,8 +51,10 @@ public partial class GameZone
 
     internal int BotDeviceShots, BotDeviceHits, BotTeslaReports, BotMortarShells;
 
+    private static readonly Key CannonKey = new("unit_device_generic_cannon");
+
     private static bool HasServerDeviceWeapons(Unit unit) =>
-        unit.OwnerPlayerId.HasValue && unit.PlayerId == null &&
+        (unit.OwnerPlayerId.HasValue || unit.Key == CannonKey) && unit.PlayerId == null &&
         (unit.TurretUnitData != null || unit.TeslaUnitData != null || unit.MortarUnitData != null || unit.DrillUnitData != null);
 
     internal bool ServerControlsDevice(uint id) => _units.TryGetValue(id, out var unit) && HasServerDeviceWeapons(unit);
@@ -175,6 +177,21 @@ public partial class GameZone
         _playerUnits.Values.Where(u => !u.IsDead && u.IsActive && AreOpponents(u, turret))
             .Concat(_units.Values.Where(u => u.IsCombatPracticeTarget && !u.IsDead && AreOpponents(u, turret)));
 
+    private bool HasEnemyInCannonZone(Unit cannon, UnitDataTurret data, BotGrid grid)
+    {
+        // The sphere enables the existing fixed-direction cycle. It never selects an aim target.
+        float radius = data.DetectionRadius ?? 10f;
+        if (!float.IsFinite(radius) || radius <= 0) return false;
+        var center = cannon.Transform.Position;
+        foreach (var candidate in TurretCandidates(cannon))
+        {
+            var pos = candidate.Transform.Position;
+            if (candidate.IsActive && grid.SameSide(center, pos) &&
+                Vector3.DistanceSquared(center, pos) <= radius * radius) return true;
+        }
+        return false;
+    }
+
     private void TickBotTurret(Unit turret, UnitDataTurret data, BotGrid grid, float dt)
     {
         if (!_botTurrets.TryGetValue(turret.Id, out var state)) _botTurrets[turret.Id] = state = new BotTurret { SpinLeft = data.SpinupTime };
@@ -204,7 +221,19 @@ public partial class GameZone
         if (data.RequiresTarget && state.SpinLeft > 0f) { state.SpinLeft -= dt; return; }
         // DoAttackTargetProcess: the fire event at the start of each cycle, the shot after the pre-attack time, the
         // next cycle after the attack time.
-        if (state.CycleStart < 0f || _deviceClock >= state.CycleStart + data.PreAttackTime + MathF.Max(data.AttackTime, 0.05f))
+        bool startCycle = state.CycleStart < 0f ||
+            _deviceClock >= state.CycleStart + data.PreAttackTime + MathF.Max(data.AttackTime, 0.05f);
+        if (turret.Key == CannonKey)
+        {
+            // Preserve cooldown across exits and recheck after any CDB wind-up.
+            if (!startCycle && (state.Fired || _deviceClock < state.CycleStart + data.PreAttackTime)) return;
+            if (!HasEnemyInCannonZone(turret, data, grid))
+            {
+                state.CycleStart = -1f;
+                return;
+            }
+        }
+        if (startCycle)
         {
             state.CycleStart = _deviceClock; state.Fired = false;
             _serviceZone.SendBroadcastZoneEvent(new ZoneEventTurretFire { TurretId = turret.Id });

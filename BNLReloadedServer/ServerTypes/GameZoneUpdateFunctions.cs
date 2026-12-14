@@ -21,6 +21,9 @@ public partial class GameZone
             _playerIdToUnitId.Add(unitInit.PlayerId.Value, unit.Id);
         }
 
+        // Map Cannons can be created before anyone connects. Late joiners
+        // must also receive the server-controlled flag from GetInitData().
+        if (unit.Key == CannonKey) unit.Controlled = unitInit.Controlled = false;
         ApplyConquestUnit(unit);
         if (unit.PlayerId != null) MarkClassPerkCombat(unit);
         if (unit.PlayerId != null) PublishWeaponSkins();

@@ -14,6 +14,9 @@ public class UnitDataTurret : UnitData
 
     public float AttackRange { get; set; }
 
+    // Server-only CDB setting. Keep the existing binary client record unchanged.
+    public float? DetectionRadius { get; set; }
+
     public float SpinupTime { get; set; }
 
     public float PreAttackTime { get; set; }

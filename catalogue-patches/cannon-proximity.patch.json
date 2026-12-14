@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "source_sha256": "b6548c52f9297a69c1c2065c3ecad647d3d144e160bcec8d37cede39ad2d4c38",
+  "cards": [
+    {
+      "id": "unit_device_generic_cannon",
+      "expected_revision": "7-f28f35c9c67070d4f852c1dd339864a7",
+      "changes": [
+        {
+          "path": [
+            "data",
+            "detection_radius"
+          ],
+          "before_exists": false,
+          "before": null,
+          "after": 10
+        }
+      ]
+    }
+  ]
+}

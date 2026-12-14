@@ -169,12 +169,88 @@ OnZone(() =>
     var phase = (ZonePhase)zoneData.GetType().GetField("Phase")!.GetValue(zoneData)!;
     var cannon = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key("unit_device_generic_cannon"))!;
     var shots = (System.Collections.IList)typeof(GameZone).GetField("_deviceShots", Any)!.GetValue(zone)!;
+    int Fired() => (int)typeof(GameZone).GetField("BotDeviceShots", Any)!.GetValue(zone)!;
+    void Step(int count = 1) { for (int i = 0; i < count; ++i) Call("StepBotDeviceWeapons", 0.05f); }
+    var source = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(args[0]))!.AsArray()
+        .First(node => node!["_id"]!.GetValue<string>() == "unit_device_generic_cannon")!;
+    void Radius(float radius)
+    {
+        source["data"]!["detection_radius"] = radius;
+        var updated = (CardUnit)source.ToJsonString().Deserialize<Card>()!;
+        ((ServerCatalogue)Databases.Catalogue).UpdateCard(updated);
+    }
+    var at = ZoneTransformHelper.ToZoneTransform(turretAt, Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2));
+    var test = (Unit)Call("CreateUnit", cannon, at, owner, null, false, false)!;
+    test.IsActive = true;
+    var baseline = Fired();
+    var ownerAt = owner.Transform.Position;
+    Refill(enemy);
+    Place(owner, turretAt + Vector3.UnitZ);
+    Place(enemy, turretAt + Vector3.UnitX * 11);
+    Radius(10);
+    Step(45);
+    Check(Fired() == baseline, "a friendly in the zone and an enemy outside do not activate a Cannon");
+    Place(enemy, turretAt + Vector3.UnitZ * 3);
+    enemy.IsDead = true;
+    Step();
+    Check(Fired() == baseline, "dead opponents do not count");
+    Refill(enemy);
+
+    Radius(2.9f);
+    Step();
+    Check(Fired() == baseline, "CDB shrink excludes the nearby opponent");
+    // Catalogue updates may reorder the frozen dictionary. Compare the wire
+    // records by key rather than relying on the order of the compressed list.
+    static byte[] Record(Card card)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        Card.WriteVariant(writer, card);
+        return stream.ToArray();
+    }
+    var records = Databases.Catalogue.All.ToDictionary(card => card.Key, Record);
+    Radius(3);
+    Check(Databases.Catalogue.All.Count() == records.Count &&
+        Databases.Catalogue.All.All(card => records[card.Key].SequenceEqual(Record(card))),
+        "changing detection radius leaves all client card records unchanged");
+    Step();
+    Check(Fired() == baseline + 1 && test.TurretTargetId != enemy.Id, "CDB boundary includes a side opponent without turning");
+    Place(enemy, turretAt + Vector3.UnitY * 4);
+    Step(4);
+    Place(enemy, turretAt + Vector3.UnitZ);
+    Step();
+    Check(Fired() == baseline + 1, "leaving and re-entering cannot bypass cooldown");
+    Place(enemy, turretAt + Vector3.UnitY * 4);
+    Step(50);
+    Check(Fired() == baseline + 1, "leaving vertically stops further cycles");
+    Radius(0);
+    Place(enemy, turretAt + Vector3.UnitZ);
+    Step();
+    Check(Fired() == baseline + 1, "zero radius disables the Cannon");
+    Radius(10);
+    Step();
+    Check(Fired() == baseline + 2, "live CDB update reactivates a placed Cannon");
+    Call("RemoveUnit", test.Id, "fixture");
+    Step();
+    ((ServerCatalogue)Databases.Catalogue).UpdateCard(cannon);
+    Place(owner, ownerAt);
+    var mapDevice = (Unit)Call("CreateUnit", cannon, at, null, null, false, false)!;
+    Check((bool)Call("ServerControlsDevice", mapDevice.Id)! && !mapDevice.GetInitData().Controlled,
+        "map Cannons use server proximity checks for late joiners");
+    Call("RemoveUnit", mapDevice.Id, "fixture");
     foreach (var mode in new[] { ZonePhaseType.Build, ZonePhaseType.Assault })
     {
         phase.PhaseType = mode;
         var facing = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2);
         var device = (Unit)Call("CreateUnit", cannon, ZoneTransformHelper.ToZoneTransform(turretAt, facing), owner, null, false, false)!;
         device.IsActive = true;
+        if (mode == ZonePhaseType.Build)
+        {
+            Place(enemy, enemyAt);
+            Step();
+            Check(shots.Count == 0, "an enemy across an active build field cannot activate the Cannon");
+        }
+        Place(enemy, turretAt + Vector3.UnitZ * 2);
         Call("StepBotDeviceWeapons", 0.05f);
         Check(shots.Count == 1, $"cannon starts flight on its own side during {mode}");
         for (int i = 0; i < 4; ++i) Call("StepBotDeviceWeapons", 0.05f);
@@ -182,6 +258,7 @@ OnZone(() =>
         Call("RemoveUnit", device.Id, "fixture");
         Call("StepBotDeviceWeapons", 0.05f);
     }
+    Place(enemy, enemyAt);
     return true;
 });
 
