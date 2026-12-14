@@ -164,6 +164,26 @@ OnZone(() =>
     return true;
 });
 OnZone(() => { Call("RemoveUnit", turret.Id, "fixture"); return true; });
+OnZone(() =>
+{
+    var phase = (ZonePhase)zoneData.GetType().GetField("Phase")!.GetValue(zoneData)!;
+    var cannon = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key("unit_device_generic_cannon"))!;
+    var shots = (System.Collections.IList)typeof(GameZone).GetField("_deviceShots", Any)!.GetValue(zone)!;
+    foreach (var mode in new[] { ZonePhaseType.Build, ZonePhaseType.Assault })
+    {
+        phase.PhaseType = mode;
+        var facing = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2);
+        var device = (Unit)Call("CreateUnit", cannon, ZoneTransformHelper.ToZoneTransform(turretAt, facing), owner, null, false, false)!;
+        device.IsActive = true;
+        Call("StepBotDeviceWeapons", 0.05f);
+        Check(shots.Count == 1, $"cannon starts flight on its own side during {mode}");
+        for (int i = 0; i < 4; ++i) Call("StepBotDeviceWeapons", 0.05f);
+        Check(shots.Count == (mode == ZonePhaseType.Build ? 0 : 1), $"cannon flight respects field state during {mode}");
+        Call("RemoveUnit", device.Id, "fixture");
+        Call("StepBotDeviceWeapons", 0.05f);
+    }
+    return true;
+});
 
 // 2b. The owner's second report: turrets shooting a player one block underground. The enemy stands in a tunnel under a
 // one-block stone roof; the turret stands on that roof a few metres away.
