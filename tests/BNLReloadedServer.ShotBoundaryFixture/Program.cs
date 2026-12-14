@@ -14,6 +14,9 @@ File.WriteAllText(Path.Combine(sandbox,"Configs/configs.json"), """{"master_host
 Directory.SetCurrentDirectory(sandbox);
 ((ServerCatalogue)Databases.Catalogue).Replicate([
     new CardBlock { Id="air", BlockId=0, Replaceable=true },
+    new CardBlock { Id="block_foam", BlockId=11, Solid=true, Destructible=true, Health=new Health { MaxHealth=10 } },
+    new CardUnit { Id="fixture_device", Health=new UnitHealth { Health=new Health { HealthType=HealthType.World } } },
+    new CardUnit { Id="fixture_player", Health=new UnitHealth { Health=new Health { HealthType=HealthType.Player } } },
     new CardBlock { Id="block_metal", BlockId=10, Solid=true, Destructible=false },
     new CardBlock { Id="block_force_gate", BlockId=50, Solid=true, Destructible=true },
     new CardBlock { Id="block_force_gate_disco", BlockId=67, Solid=true, Destructible=true }
@@ -58,5 +61,45 @@ foreach(bool raycast in new[]{false,true}) {
     Check(!result.hitUnits.Contains(covered),"behind metal takes no splash, raycast="+raycast);
     result=map.SplashDamageBlocks([new Vector3(5.5f)],damage,new ImpactData(),4,[exposed,covered],null,TeamType.Team1);
     Check(result.hitUnits.Count==0,"blast entirely inside metal cannot leak, raycast="+raycast);
+}
+// A contact blast can break cover and reach players in the same tick, but a
+// device must have an opening before that blast changes any terrain.
+var device = Dummy(new Vector3s(6,5,5)); device.Key = Catalogue.Key("fixture_device");
+var player = Dummy(new Vector3s(6,5,5)); player.Key = Catalogue.Key("fixture_player"); player.PlayerId = 1;
+var front = Dummy(new Vector3s(3,5,5)); front.Key = device.Key;
+var blast = damage with { EnemyDeviceDamage=100, BlockDamage=100 };
+foreach (var raycast in new[]{false,true})
+{
+    typeof(ConfigDatabase).GetField("_configs",Flags)!.SetValue(Databases.ConfigDatabase,
+        new Configs{MasterHost="127.0.0.1",MasterPublicHost="127.0.0.1",RegionName="fixture",RegionIcon="fixture",UseRaycastExplosions=raycast});
+    var wall = new Vector3s(5,5,5);
+    Put(5,5,5,11);
+    var hit = map.SplashDamageBlocks([new Vector3(5.01f,5.5f,5.5f),new Vector3(4.96f,5.5f,5.5f)],
+        blast,new ImpactData(),4,[front,device,player],null,TeamType.Team1);
+    Check(hit.hitUnits.Contains(player), $"player still receives splash when wall breaks, raycast={raycast}");
+    Check(hit.hitUnits.Contains(front), $"exposed device on impact side receives splash, raycast={raycast}");
+    Check(map[wall].IsAir, $"wall takes normal damage, raycast={raycast}");
+    Check(!hit.hitUnits.Contains(device), $"same blast cannot hit a device behind intact cover, raycast={raycast}");
+    hit = map.SplashDamageBlocks([new Vector3(4.5f,5.5f,5.5f)],blast,new ImpactData(),4,[device],null,TeamType.Team1);
+    Check(hit.hitUnits.Contains(device), $"next blast reaches device through opening, raycast={raycast}");
+
+    // A hole elsewhere in the wall is not enough. One exposed cell of a
+    // two-block device is enough, and it should still receive only one hit.
+    Put(5,5,5,11);
+    Put(5,6,5,0);
+    var upper = new Vector3s(6,6,5);
+    device.OverlappingMapBlocks.Add(upper);
+    hit = map.SplashDamageBlocks([new Vector3(4.5f,6.5f,5.5f)],blast,new ImpactData(),4,[device],null,TeamType.Team1);
+    Check(hit.hitUnits.Count(u => u == device) == 1, $"exposed upper cell takes one hit, raycast={raycast}");
+    device.OverlappingMapBlocks.Remove(upper);
+    Put(5,5,5,11);
+    hit = map.SplashDamageBlocks([new Vector3(4.5f,5.5f,5.5f)],blast,new ImpactData(),4,[device,player],null,TeamType.Team1);
+    Check(!hit.hitUnits.Contains(device), $"off-axis hole cannot leak through wall, raycast={raycast}");
+    Check(hit.hitUnits.Contains(player), $"player still receives ordinary splash, raycast={raycast}");
+    Put(5,6,5,10);
+    Put(5,5,5,11);
+    hit = map.SplashDamageBlocks([new Vector3(5.99f,5.5f,5.5f),new Vector3(6.04f,5.5f,5.5f)],
+        blast,new ImpactData(),4,[front,device],null,TeamType.Team1);
+    Check(hit.hitUnits.Contains(device) && !hit.hitUnits.Contains(front), $"reverse face protects opposite device, raycast={raycast}");
 }
 Console.WriteLine($"PASS {checks} checks");

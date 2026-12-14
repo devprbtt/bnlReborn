@@ -1145,11 +1145,17 @@ public class MapBinary
         locations = locations.Where(p => ShotCellKind((int)MathF.Floor(p.X), (int)MathF.Floor(p.Y), (int)MathF.Floor(p.Z)) != 1).ToArray();
         if (locations.Length == 0) return (new(), new());
         var origin = locations[0];
-        // Flood propagation may travel around a wall. Players covered by metal still
-        // require an exposed body cell; evaluate before the blast changes any blocks.
-        unitsInRadius = unitsInRadius.Where(u => u.OverlappingMapBlocks.Any(p =>
-            !ShotBoundaryTrace.Trace(origin.X, origin.Y, origin.Z, p.x + .5f, p.y + .5f, p.z + .5f,
-                (x, y, z) => ShotCellKind(x, y, z) == 1 ? 1 : 0, out _))).ToList();
+        // Snapshot exposure before either propagation mode can break cover.
+        // The first contact sample may be inside the struck wall. For devices
+        // trace from the outside sample without exempting the struck cell.
+        var deviceOrigin = locations.Length > 1 && ContainsBlock((Vector3s)origin) && this[(Vector3s)origin].IsSolid
+            ? locations[1] : origin;
+        unitsInRadius = unitsInRadius.Where(u =>
+            u.PlayerId == null && u.UnitCard?.Health?.Health?.HealthType == HealthType.World
+                ? DeviceExposed(deviceOrigin, u)
+                : u.OverlappingMapBlocks.Any(p =>
+                    !ShotBoundaryTrace.Trace(origin.X, origin.Y, origin.Z, p.x + .5f, p.y + .5f, p.z + .5f,
+                        (x, y, z) => ShotCellKind(x, y, z) == 1 ? 1 : 0, out _))).ToList();
         return Databases.ConfigDatabase.UseRaycastExplosions()
             ? SplashDamageBlocksRaycast(locations, damage, impact, radius, unitsInRadius, attacker, attackingTeam)
             : SplashDamageBlocksFlood(locations, damage, impact, radius, unitsInRadius, attacker, attackingTeam);
@@ -1298,12 +1304,32 @@ public class MapBinary
         _ => step > 0 ? (int)BlockFace.Back : (int)BlockFace.Forward
     };
 
+    private static readonly HashSet<Vector3s> NoExemptCells = [];
+
+    private bool DeviceExposed(Vector3 origin, Unit device)
+    {
+        // Check each occupied cell of tall/wide devices. A window may reveal
+        // a corner even when the center is hidden. Never aim exactly at a seam.
+        foreach (var cell in device.OverlappingMapBlocks)
+        {
+            if (TraceSplashRay(origin, cell, NoExemptCells, null, false, out _)) return true;
+            for (int i = 0; i < 8; i++)
+            {
+                var offset = new Vector3((i & 1) == 0 ? -.45f : .45f,
+                    (i & 2) == 0 ? -.45f : .45f, (i & 4) == 0 ? -.45f : .45f);
+                if (TraceSplashRay(origin, cell, NoExemptCells, null, false, out _, offset)) return true;
+            }
+        }
+        return false;
+    }
+
     private bool TraceSplashRay(Vector3 origin, Vector3s target, HashSet<Vector3s> originCells,
-        IReadOnlyDictionary<Vector3s, float> absorption, bool ignoreInvincibility, out float absorbed)
+        IReadOnlyDictionary<Vector3s, float>? absorption, bool ignoreInvincibility, out float absorbed,
+        Vector3 targetOffset = default)
     {
         absorbed = 0f;
 
-        var delta = SplashCellCenter(target) - origin;
+        var delta = SplashCellCenter(target) + targetOffset - origin;
         Span<float> direction = [delta.X, delta.Y, delta.Z];
         Span<int> cell = [((Vector3s)origin).x, ((Vector3s)origin).y, ((Vector3s)origin).z];
         Span<float> start = [origin.X, origin.Y, origin.Z];
@@ -1409,7 +1435,7 @@ public class MapBinary
                 nextCrossing[axis] += crossingDelta[axis];
             }
 
-            if (!originCells.Contains(position) && absorption.TryGetValue(position, out var cellAbsorption))
+            if (absorption != null && !originCells.Contains(position) && absorption.TryGetValue(position, out var cellAbsorption))
             {
                 absorbed += cellAbsorption * (nearest - cellEntered) * rayLength;
                 if (absorbed >= 1f) return false;

@@ -520,6 +520,36 @@ OnZone(() =>
     return true;
 });
 
+// Verify actual health after the zone drains the queued damage, not just
+// membership of the hit list. A player and radar share the same covered cell.
+var coverCell = new Vector3s(ox + 15, oy, oz);
+var behind = new Vector3s(ox + 16, oy, oz);
+var contact = coverCell.ToVector3() + new Vector3(.01f, .5f, .5f);
+var splash = DamageData.ZeroDamage with { EnemyDamage = 50, EnemyDeviceDamage = 50, BlockDamage = 1000 };
+var radar = OnZone(() =>
+{
+    var card = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key("unit_device_generic_radar"))!;
+    var device = (Unit)Call("CreateUnit", card, new ZoneTransform { Position = behind.ToVector3() + new Vector3(.5f) }, enemy, null, false, false)!;
+    device.IsActive = true;
+    Refill(enemy); enemy.SpawnProtectionTime = null;
+    Place(enemy, behind.ToVector3() + new Vector3(.5f, 0, .5f));
+    device.UpdateMapBlocks([behind]);
+    enemy.UpdateMapBlocks([behind]);
+    SetBlock(coverCell.x, coverCell.y, coverCell.z, stoneId, 0);
+    mb.SplashDamageBlocks([contact, contact - Vector3.UnitX * .05f], splash, new ImpactData(), 4,
+        [device, enemy], owner, owner.Team);
+    return device;
+});
+OnZone(() =>
+{
+    Check(mb[coverCell].IsAir, "blast broke the stone wall");
+    Check(enemy.HealthPercentage < 1f, "covered hero lost health");
+    Check(radar.HealthPercentage == 1f, "covered radar retained full health");
+    mb.SplashDamageBlocks([contact - Vector3.UnitX * .05f], splash, new ImpactData(), 4, [radar], owner, owner.Team);
+    return true;
+});
+OnZone(() => { Check(radar.HealthPercentage < 1f, "exposed radar lost health on the next blast"); return true; });
+
 zone.Stop();
 Console.WriteLine(failures == 0 ? $"BNL_DEVICE_TERRAIN_FIXTURE_OK checks={checks}" : $"BNL_DEVICE_TERRAIN_FIXTURE_FAILED {failures}/{checks}");
 return failures == 0 ? 0 : 1;
