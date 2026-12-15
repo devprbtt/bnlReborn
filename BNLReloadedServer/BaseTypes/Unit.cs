@@ -1527,11 +1527,16 @@ public partial class Unit
         ScaleRemainingAbilityCooldown(previous <= 0f ? 0f : multiplier / previous);
     }
 
-    internal void ApplyPosthumousRapidReset()
+    internal static readonly Key RapidResetKey = new("effect_perk_rapid_reset_pos");
+
+    internal void ApplyRapidReset()
     {
-        var perk = new Key("effect_perk_rapid_reset_pos");
-        if (InitialEffects?.ContainsKey(perk) != true ||
-            perk.GetCard<CardEffect>()?.Effect is not ConstEffectOnKill { Effect: InstEffectBunch { Constant: { } keys } })
+        // Death clears active effects. Only then fall back to the equipped loadout.
+        bool equipped = IsDead
+            ? InitialEffects?.ContainsKey(RapidResetKey) == true
+            : ActiveEffects.Any(effect => effect.Key == RapidResetKey && !effect.IsExpired);
+        if (!equipped ||
+            RapidResetKey.GetCard<CardEffect>()?.Effect is not ConstEffectOnKill { Effect: InstEffectBunch { Constant: { } keys } })
             return;
 
         foreach (var key in keys)

@@ -95,17 +95,46 @@ foreach(var variant in new[]{("kira","",10f,10f), ("kira","_idoru",16f,10f),
             Check(!Has(late),"delayed client hit cannot add recipients");
             if(thrills)
             {
+                // Rapid Reset and Thrills must both fire for each qualifying Accomplice assist.
+                caster.ClassPerkId = ClassPerkCatalogue.Skill2Id;
+                caster.AddEffect(new ConstEffectInfo(new Key("effect_perk_rapid_reset_pos")), caster.Team, caster.GetSelfSource());
+                double Remaining() => (caster.TimeTillNextAbilityCharge!.Value - DateTimeOffset.Now).TotalSeconds;
+                void CheckReset(double before, double factor, string label)
+                {
+                    Check(Math.Abs(Remaining() - before * factor) < .15, label);
+                    Check(!caster.ActiveEffects.Any(e => e.Key == new Key("effect_perk_rapid_reset_pos_bunch")),
+                        "Rapid Reset leaves no temporary cooldown buff");
+                }
+                foreach (int damage in new[] { 30, 70, 50 })
+                {
+                    enemy.RecentDamagers[caster] = enemy.RecentDamagers[ally] = DateTimeOffset.Now.AddSeconds(5);
+                    enemy.RecentDamageTaken[caster] = damage;
+                    enemy.RecentDamageTaken[ally] = 100 - damage;
+                    ally.ActiveEffects.Single(e => e.Key == marker).UpdateDuration(2f);
+                    var prior = ally.ActiveEffects.Single(e => e.Key == marker).ExpirationTime;
+                    double before = Remaining();
+                    enemy.Killed(ally.CreateImpactData());
+                    Buffs();
+                    CheckReset(before, damage >= 50 ? .4 : 1, "Rapid Reset assist with damage " + damage);
+                    Check((ally.ActiveEffects.Single(e => e.Key == marker).ExpirationTime > prior) == (damage >= 50),
+                        "Thrills shares Accomplice eligibility");
+                    Check(enemy.Respawn(origin + Vector3.UnitZ, Quaternion.Identity), "assist target respawns");
+                }
                 // Exercise the native opposing-player kill path while the original ally is out of range.
                 ally.ActiveEffects.Single(e=>e.Key==marker).UpdateDuration(2f);
                 var oldEnd=ally.ActiveEffects.Single(e=>e.Key==marker).ExpirationTime;
+                var directBefore = Remaining();
                 enemy.Killed(caster.CreateImpactData());Buffs();
+                CheckReset(directBefore, .4, "direct kill after qualifying assists");
                 Check(ally.ActiveEffects.Single(e=>e.Key==marker).ExpirationTime>oldEnd,"kill refreshes original distant ally");
                 Check(!Has(late),"kill refresh does not recruit nearby late entrants");
                 Check(caster.ActiveEffects.Any(e=>e.Key==new Key("effect_hero_kira_jpop_star_self_thrills_for_days_on_kill")),"kill refresh keeps native on-kill chain");
                 // Death/respawn must not allow the original grant to cross into the recipient's next life.
                 ally.Killed(ally.CreateBlankImpactData());Check(ally.Respawn(origin+Vector3.UnitX,Quaternion.Identity),"recipient respawn succeeds");
                 Check(enemy.Respawn(origin+new Vector3(0,0,2),Quaternion.Identity),"kill target respawns");
+                directBefore = Remaining();
                 enemy.Killed(caster.CreateImpactData());Buffs();
+                CheckReset(directBefore, .4, "second immediate direct kill");
                 Check(!Has(ally)&&!Has(late),"later kill does not buff respawned or newly nearby players");
                 var contexts=(System.Collections.IDictionary)typeof(GameZone).GetField("_thrillsRecipients",Hidden)!.GetValue(zone)!;
                 var context=contexts[1u]!;

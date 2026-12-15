@@ -38,14 +38,15 @@ public partial class GameZone
 
     private void ApplyOnKillEffects(Unit player)
     {
-        if (player.IsDead)
-        {
-            player.ApplyPosthumousRapidReset();
-            return;
-        }
+        // Apply the catalogue percentage once per event. Reapplying the temporary
+        // buff would merge consecutive kills and could shorten a future cooldown.
+        player.ApplyRapidReset();
+        if (player.IsDead) return;
 
         var impact = player.CreateImpactData();
-        foreach (var effect in player.ActiveEffects.GetEffectsOfType<ConstEffectOnKill>().Select(kill => kill.Effect).OfType<InstEffect>())
+        var triggers = player.ActiveEffects.Where(e => e.Key != Unit.RapidResetKey)
+            .GetEffectsOfType<ConstEffectOnKill>();
+        foreach (var effect in triggers.Select(kill => kill.Effect).OfType<InstEffect>())
             ApplyInstEffect(player.GetSelfSource(impact), [player], effect, impact);
     }
 
