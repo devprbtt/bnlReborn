@@ -146,8 +146,21 @@ var posthumous = CreateHero();
 posthumous.InitialEffects = posthumous.InitialEffects.Add(rapidReset.Key, null);
 posthumous.AbilityUsed();
 posthumous.Killed(posthumous.CreateBlankImpactData());
-var proc = typeof(Unit).GetMethod("ApplyPosthumousRapidReset",
+var proc = typeof(Unit).GetMethod("ApplyRapidReset",
     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+var living = CreateHero();
+Apply(living, rapidReset);
+proc.Invoke(living, null);
+living.AbilityUsed();
+Check(Near(Remaining(living), baseCooldown), "a kill before ability use cannot discount the next cooldown");
+cooldownUpdates.Clear();
+proc.Invoke(living, null);
+proc.Invoke(living, null);
+Check(Near(Remaining(living), 3.2) && cooldownUpdates.Count == 2,
+    "two immediate Rapid Resets each cut the remainder and publish the new deadline");
+Remove(living, rapidReset);
+proc.Invoke(living, null);
+Check(Near(Remaining(living), 3.2) && cooldownUpdates.Count == 2, "removed perk has no effect");
 cooldownUpdates.Clear();
 proc.Invoke(posthumous, null);
 Check(posthumous.IsDead && posthumous.ActiveEffects.Count == 0 && Near(Remaining(posthumous), 8),
