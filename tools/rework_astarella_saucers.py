@@ -34,7 +34,7 @@ def plan(cards):
         knock["force"] = knock["midair_force"] = 8.5
         damage = effect(c, "splash_damage")["damage"]
         assert damage["player_damage"] in (21, 24) and damage["world_damage"] == 26
-        damage["player_damage"] = 24 if key == BASE else 21
+        damage["player_damage"] = 24
         damage["world_damage"] = 26
     data = result[PERK]["data"]
     assert data["acceleration"] in (100,150) and data["max_speed"] in (100,150)
@@ -49,7 +49,14 @@ def plan(cards):
     assert result[GEAR]["reload"]["reload_time"] == 2
     assert result[PERK_GEAR]["reload"]["reload_time"] in (2,2.3)
     result[PERK_GEAR]["reload"]["reload_time"] = 2
-    description = {"text": "Saucer Launcher saucers fly 50% faster / Saucer Launcher deals 21 player damage", "data": {}}
+    # Both runtimes retain fractional reserve ammo as it regenerates.
+    base_pool = result[GEAR]["ammo"][0]["pool"]["pool_size"]
+    perk_pool = result[PERK_GEAR]["ammo"][0]["pool"]
+    reduced = base_pool * 80 / 100
+    if base_pool != 18 or perk_pool["pool_size"] not in (base_pool, reduced):
+        raise ValueError("Unexpected Saucer Launcher reserve capacity")
+    perk_pool["pool_size"] = reduced
+    description = {"text": "Saucer Launcher saucers fly 50% faster / Saucer Launcher has 20% less reserve ammo", "data": {}}
     result[CARD]["description"] = copy.deepcopy(description)
     result[SHOP]["description"] = copy.deepcopy(description)
     return result
@@ -80,7 +87,9 @@ def main():
         before={key:request(key) for key in IDS}
     after=plan(before)
     changed={k:v for k,v in after.items() if v!=before[k]}
-    print(json.dumps({"write":list(changed),"after":summary(after)},indent=2),flush=True)
+    print(json.dumps({"write": list(changed), "after": summary(after),
+                      "reserve": {key: after[key]["ammo"][0]["pool"]["pool_size"]
+                                  for key in (GEAR, PERK_GEAR)}}, indent=2), flush=True)
     if not args.apply or not changed:return
     backup=Path("/root/config-backups")/("astarella-saucer-rework-"+time.strftime("%Y%m%dT%H%M%SZ",time.gmtime()))
     backup.mkdir(mode=0o700)
