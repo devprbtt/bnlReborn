@@ -1150,15 +1150,38 @@ public class MapBinary
         // trace from the outside sample without exempting the struck cell.
         var deviceOrigin = locations.Length > 1 && ContainsBlock((Vector3s)origin) && this[(Vector3s)origin].IsSolid
             ? locations[1] : origin;
+        // Test the actual mine-to-hero segment before snapping either point
+        // to a cell centre. At a corner the snapped segment can cross metal
+        // while both endpoints are on the open side. Keep covered heroes on
+        // the ordinary splash path (including destructible cover).
+        List<Unit>? visible = null;
+        if (attacker?.LandmineUnitData != null)
+        {
+            foreach (var hero in unitsInRadius.Where(u => u.PlayerId.HasValue).Distinct())
+            {
+                var centre = hero.GetMidpoint();
+                if (Vector3.DistanceSquared(origin, centre) > radius * radius) continue;
+                var target = (Vector3s)centre;
+                if (ShotCellKind(target.x, target.y, target.z) == 1 ||
+                    !TraceSplashRay(origin, target, NoExemptCells, null, false, out _, centre - SplashCellCenter(target)))
+                    continue;
+                (visible ??= []).Add(hero);
+                if (!damage.IsZeroDamage())
+                    _mapUpdater.EnqueueAction(() => hero.TakeDamage(damage, impact, true, attacker, attackingTeam));
+            }
+            if (visible != null) unitsInRadius = unitsInRadius.Except(visible).ToList();
+        }
         unitsInRadius = unitsInRadius.Where(u =>
             u.PlayerId == null && u.UnitCard?.Health?.Health?.HealthType == HealthType.World
                 ? DeviceExposed(deviceOrigin, u)
                 : u.OverlappingMapBlocks.Any(p =>
                     !ShotBoundaryTrace.Trace(origin.X, origin.Y, origin.Z, p.x + .5f, p.y + .5f, p.z + .5f,
                         (x, y, z) => ShotCellKind(x, y, z) == 1 ? 1 : 0, out _))).ToList();
-        return Databases.ConfigDatabase.UseRaycastExplosions()
+        var result = Databases.ConfigDatabase.UseRaycastExplosions()
             ? SplashDamageBlocksRaycast(locations, damage, impact, radius, unitsInRadius, attacker, attackingTeam)
             : SplashDamageBlocksFlood(locations, damage, impact, radius, unitsInRadius, attacker, attackingTeam);
+        if (visible != null) result.hitUnits.AddRange(visible);
+        return result;
     }
 
     private (Dictionary<Vector3s, BlockUpdate> updates, List<Unit> hitUnits) SplashDamageBlocksRaycast(Vector3[] locations,
@@ -1176,21 +1199,30 @@ public class MapBinary
 
         var absorption = new Dictionary<Vector3s, float>();
 
-        foreach (var (position, _) in SplashTargets(origin, radius, radiusSqrd))
+        var targets = SplashTargets(origin, radius, radiusSqrd);
+        // Evaluate terrain against the intact map. Removing a front block or
+        // cutting a support must not erase its cost for later descendants.
+        var blockHits = new Dictionary<Vector3s, float>();
+        if (damage.BlockDamage > 0)
         {
-            var absorbed = 0f;
-            if (!originCells.Contains(position) &&
-                !TraceSplashRay(rayOrigin, position, originCells, absorption, damage.IgnoreInvincibility, out absorbed))
+            foreach (var (position, _) in targets)
             {
-                continue;
+                if (!ContainsBlock(position) || Vector3.DistanceSquared(rayOrigin, SplashCellCenter(position)) > radiusSqrd)
+                    continue;
+                var amount = VoxelSplashDamage((Vector3s)origin, position, damage.BlockDamage, damage.IgnoreInvincibility);
+                if (amount > 0) blockHits[position] = amount;
             }
+        }
 
-            if (absorbed >= 1f) continue;
-
-            var dmg = damage.ReduceByPercent(absorbed);
-
-            if (unitsForBlock.TryGetValue(position, out var units))
+        foreach (var (position, _) in targets)
+        {
+            // Keep unit exposure and damage independent of the block parent tree.
+            float absorbed = 0;
+            if (unitsForBlock.TryGetValue(position, out var units) &&
+                (originCells.Contains(position) ||
+                 TraceSplashRay(rayOrigin, position, originCells, absorption, damage.IgnoreInvincibility, out absorbed)))
             {
+                var dmg = damage.ReduceByPercent(absorbed);
                 foreach (var unit in units)
                 {
                     if (!dmg.IsZeroDamage())
@@ -1212,17 +1244,10 @@ public class MapBinary
                 unitsForBlock.Remove(position);
             }
 
-            if (!ContainsBlock(position)) continue;
-
-            if (Vector3.DistanceSquared(rayOrigin, SplashCellCenter(position)) > radiusSqrd) continue;
-
+            if (!blockHits.TryGetValue(position, out float dmgAmount)) continue;
             var blk = this[position];
             var blkCard = blk.Card;
-            if (!(blkCard.Health?.MaxHealth > 0) || dmg.BlockDamage == 0) continue;
-            if (!blkCard.Destructible && blkCard.Solid && !damage.IgnoreInvincibility) continue;
-
-            var dmgAmount = MathF.Max(dmg.BlockDamage - blkCard.Health.Toughness, 0) *
-                            ((100 - blkCard.SplashResistance) / 100f);
+            if (!(blkCard.Health?.MaxHealth > 0)) continue; // already cut
             var actDamage = dmgAmount * (byte.MaxValue / blkCard.Health.MaxHealth);
 
             if (MathF.Truncate(actDamage) > 0)
@@ -1263,6 +1288,40 @@ public class MapBinary
         }
 
         return (dict, hitUnits);
+    }
+
+    // Each voxel has exactly one parent. Move every tied longest axis
+    // one cell towards the origin, charging the parent for the length of
+    // that step. Neighbouring cells outside this chain cannot cast a shadow.
+    private float VoxelSplashDamage(Vector3s origin, Vector3s target, float incoming, bool ignoreInvincibility)
+    {
+        var card = this[target].Card;
+        if (!(card.Health?.MaxHealth > 0) || (!card.Destructible && card.Solid && !ignoreInvincibility)) return 0;
+
+        var d = target - origin;
+        while (d != Vector3s.Zero)
+        {
+            int longest = Math.Max(Math.Abs(d.x), Math.Max(Math.Abs(d.y), Math.Abs(d.z)));
+            int x = Math.Abs(d.x) == longest ? Math.Sign(d.x) : 0;
+            int y = Math.Abs(d.y) == longest ? Math.Sign(d.y) : 0;
+            int z = Math.Abs(d.z) == longest ? Math.Sign(d.z) : 0;
+            d -= new Vector3s(x, y, z);
+            if (d == Vector3s.Zero) break;
+
+            var pos = origin + d;
+            if (!ContainsBlock(pos)) continue;
+            var parent = this[pos].Card;
+            if (!parent.Solid || parent.Visual?.CanBePassedByShot == true) continue;
+            if ((!parent.Destructible && !ignoreInvincibility) || parent.Id is "block_foam" or "block_foam_soap")
+                return 0;
+            if (parent.Health is not { MaxHealth: > 0 } health) return 0;
+            float remaining = health.MaxHealth * (1f - ExactDamage(pos) / byte.MaxValue);
+            incoming -= (remaining + health.Toughness) * MathF.Sqrt(x*x + y*y + z*z);
+            if (incoming <= 0) return 0;
+        }
+
+        return MathF.Max(0, incoming - 1.1f * card.Health.Toughness) *
+               Math.Clamp(1f - card.SplashResistance / 100f, 0f, 1f);
     }
 
     private static IEnumerable<(Vector3s position, float distance)> SplashTargets(Vector3 origin, float radius, float radiusSqrd)

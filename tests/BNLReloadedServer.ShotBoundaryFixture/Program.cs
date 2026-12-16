@@ -13,6 +13,10 @@ Directory.CreateDirectory(Path.Combine(sandbox, "Configs"));
 File.WriteAllText(Path.Combine(sandbox,"Configs/configs.json"), """{"master_host":"127.0.0.1","master_public_host":"127.0.0.1","region_name":"fixture","region_icon":"fixture"}""");
 Directory.SetCurrentDirectory(sandbox);
 ((ServerCatalogue)Databases.Catalogue).Replicate([
+    new CardUnit { Id="fixture_mine", Data=new UnitDataLandmine { TriggerRadius=2 } },
+    new CardBlock { Id="fixture_brick", BlockId=12, Solid=true, Destructible=true, Health=new Health { MaxHealth=100, Toughness=6 } },
+    new CardBlock { Id="fixture_crate", BlockId=13, Solid=true, Destructible=true, Health=new Health { MaxHealth=50, Toughness=4 } },
+    new CardBlock { Id="block_foam_soap", BlockId=14, Solid=true, Destructible=true, SplashResistance=82, Health=new Health { MaxHealth=80, Toughness=8 } },
     new CardBlock { Id="air", BlockId=0, Replaceable=true },
     new CardBlock { Id="block_foam", BlockId=11, Solid=true, Destructible=true, Health=new Health { MaxHealth=10 } },
     new CardUnit { Id="fixture_device", Health=new UnitHealth { Health=new Health { HealthType=HealthType.World } } },
@@ -102,4 +106,58 @@ foreach (var raycast in new[]{false,true})
         blast,new ImpactData(),4,[front,device],null,TeamType.Team1);
     Check(hit.hitUnits.Contains(device) && !hit.hitUnits.Contains(front), $"reverse face protects opposite device, raycast={raycast}");
 }
+// Production raycast mode. A mine and a hero beside a metal corner can
+// see one another even when the line between their voxel centres is blocked.
+var mine = Dummy(new Vector3s(4,5,4));
+mine.Key = Catalogue.Key("fixture_mine");
+var near = Dummy(new Vector3s(6,5,5));
+near.Key = player.Key;
+near.PlayerId = 2;
+near.Transform = new ZoneTransform { Position = new Vector3(6.1f,5.5f,5.85f) };
+var minePoint = new Vector3(4.85f,5.5f,4.98f);
+Put(5,5,4,10); Put(5,5,5,0);
+var mineHits = map.SplashDamageBlocks([minePoint],damage,new ImpactData(),3.5f,[near],mine,TeamType.Team1);
+Check(mineHits.hitUnits.Count(u=>u==near)==1,"exposed player beside mine corner takes one hit");
+Put(5,5,5,10);
+mineHits = map.SplashDamageBlocks([minePoint],damage,new ImpactData(),3.5f,[near],mine,TeamType.Team1);
+Check(!mineHits.hitUnits.Contains(near),"solid metal still blocks mine damage");
+
+// Isolate the historical card values from current catalogue balance.
+float Remaining(int x,int y,int z)
+{
+    var pos = new Vector3s(x,y,z);
+    var block = map[pos];
+    if(block.Id==0)return 0;
+    var exact = (float)typeof(MapBinary).GetMethod("ExactDamage",Flags)!.Invoke(map,[pos])!;
+    return block.Card.Health!.MaxHealth*(1-exact/255f);
+}
+void ResetWall()
+{
+    map = new MapBinary(3,new byte[12*12*12*6].Zip(0).ToArray(),size,-1,
+        new MapUpdater((_,_)=>{},(_,_)=>{},_=>{},_=>true));
+}
+void Blast()=>map.SplashDamageBlocks([new Vector3(5.5f)],damage with {BlockDamage=200.5f},new ImpactData(),3,[],null,TeamType.Team1);
+void ExpectHp(int x,int y,int z,float hp,string label)
+{
+    float actual=Remaining(x,y,z);
+    Check(Math.Abs(actual-hp)<.15f,$"{label}: {actual} vs {hp}");
+}
+ResetWall();
+Put(6,5,5,12);Put(7,5,5,12);Put(6,6,5,12);Put(7,7,5,12);
+Put(5,5,6,14);Put(5,5,7,12);Put(5,8,5,14);Put(6,8,5,13);
+Blast();
+ExpectHp(7,5,5,12.2f,"axial brick");
+ExpectHp(7,7,5,56.1f,"diagonal brick");
+ExpectHp(5,5,6,45.5f,"near foam");
+ExpectHp(5,5,7,100,"foam shields its descendants");
+ExpectHp(5,8,5,45.5f,"open-air damage at radius");
+ExpectHp(6,8,5,50,"outside radius");
+ResetWall();
+Put(6,6,5,13);Put(7,7,5,12);Put(6,5,5,14);
+Blast();
+ExpectHp(7,7,5,0,"off-path foam does not shield crate descendants");
+ResetWall();
+Put(6,6,5,10);Put(7,7,5,12);
+Blast();
+ExpectHp(7,7,5,100,"indestructible ancestor blocks propagation");
 Console.WriteLine($"PASS {checks} checks");

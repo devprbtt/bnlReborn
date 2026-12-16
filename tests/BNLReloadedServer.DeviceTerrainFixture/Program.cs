@@ -631,6 +631,34 @@ OnZone(() =>
 });
 OnZone(() => { Check(radar.HealthPercentage < 1f, "exposed radar lost health on the next blast"); return true; });
 
+// A centred mine and a moving hero have a clear diagonal beside a metal
+// corner, even though the centre of the hero's occupied cell is hidden.
+var mine = OnZone(() =>
+{
+    var card = Databases.Catalogue.GetCard<CardUnit>(Catalogue.Key("unit_device_generic_landmine"))!;
+    var at = new Vector3(ox + 12.5f, oy + .5f, oz + .5f);
+    var source = (Unit)Call("CreateUnit", card, new ZoneTransform { Position = at }, owner, null, false, false)!;
+    source.IsActive = true;
+    Refill(enemy);
+    enemy.SpawnProtectionTime = null;
+    Place(enemy, new Vector3(ox + 13.01f, oy, oz + 2.3f));
+    enemy.UpdateMapBlocks([new Vector3s(ox + 13, oy, oz + 2)]);
+    SetBlock(ox + 13, oy, oz + 1, 10, 0);
+    mb.SplashDamageBlocks([at], splash with { BlockDamage = 15 }, source.CreateImpactData(), 3.5f,
+        [enemy], source, owner.Team);
+    return source;
+});
+OnZone(() =>
+{
+    Check(enemy.HealthPercentage < 1f, "mine damages an exposed hero at the metal corner");
+    Refill(enemy);
+    SetBlock(ox + 12, oy, oz + 1, 10, 0);
+    mb.SplashDamageBlocks([mine.GetMidpoint()], splash with { BlockDamage = 15 }, mine.CreateImpactData(), 3.5f,
+        [enemy], mine, owner.Team);
+    return true;
+});
+OnZone(() => { Check(enemy.HealthPercentage == 1f, "metal across the opening protects the hero"); return true; });
+
 zone.Stop();
 Console.WriteLine(failures == 0 ? $"BNL_DEVICE_TERRAIN_FIXTURE_OK checks={checks}" : $"BNL_DEVICE_TERRAIN_FIXTURE_FAILED {failures}/{checks}");
 return failures == 0 ? 0 : 1;
