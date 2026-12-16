@@ -218,6 +218,10 @@ OnZone(() =>
     Clear(ox + 8, oy + 1, oz + 3);
     Place(enemy, enemyAt);
     var relay = Coil(6);
+    // Some catalogues spawn coils charged. Isolate propagation from a
+    // local shot by making the far coil the only possible power source.
+    relay.ChargeTesla(-relay.TeslaUnitData!.MaxCharges);
+    Check(relay.TeslaCharge == TeslaChargeType.NoCharge, "relay has no charge of its own");
     Charge();
     Refill(enemy);
     Wall(ox + 4, 0);
@@ -227,6 +231,7 @@ OnZone(() =>
     zone.ReceivedUpdateTesla(relay.Id, enemy.Id, [coil.Id]);
     Check(enemy.HealthPercentage < 1f && coil.TeslaCharge != TeslaChargeType.FullSelfCharge, "Tesla relay works when the path opens");
     var bend = Coil(4, 4);
+    bend.ChargeTesla(-bend.TeslaUnitData!.MaxCharges);
     var arcGrid = Call("DeviceGrid", relay.Team)!;
     void Relay() => Call("ResolveTesla", relay, enemy.Id, new List<uint> { coil.Id, bend.Id }, arcGrid, true);
     Charge();
