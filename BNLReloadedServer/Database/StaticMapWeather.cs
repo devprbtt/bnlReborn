@@ -17,9 +17,31 @@ public static class StaticMapWeather
         }
     }
 
+    // Same resolved value for new matches and the public menu feed.
+    // An absent file or "auto" follows the original UTC December rotation.
+    private static readonly object SeasonLock = new();
+    private static long nextRead;
+    private static string? rule;
+
+    public static bool WinterActive(DateTimeOffset now)
+    {
+        lock (SeasonLock)
+        {
+            if (Environment.TickCount64 >= nextRead)
+            {
+                var path = Path.Combine(Databases.ConfigsFolderPath, "season.txt");
+                try { rule = File.Exists(path) ? File.ReadAllText(path).Trim().ToLowerInvariant() : null; }
+                catch (IOException) { } // Keep the previous rule during a file replacement.
+                catch (UnauthorizedAccessException) { }
+                nextRead = Environment.TickCount64 + 2000;
+            }
+            return rule switch { "regular" => false, "winter" => true, _ => now.UtcDateTime.Month == 12 };
+        }
+    }
+
     internal static void ApplyDecemberRotation(MapData map, GameRankingType? ranking, DateTimeOffset now)
     {
-        if (now.UtcDateTime.Month != 12 || ranking is not (GameRankingType.Friendly or GameRankingType.Ranked))
+        if (!WinterActive(now) || ranking is not (GameRankingType.Friendly or GameRankingType.Ranked))
             return;
         map.Properties ??= new MapDataProps();
         map.Properties.Render = Preset + "_winter";

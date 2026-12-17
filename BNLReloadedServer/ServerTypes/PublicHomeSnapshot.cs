@@ -3,6 +3,7 @@ namespace BNLReloadedServer.ServerTypes;
 // Deliberate public projection: no Steam IDs, sessions, IPs, role, or private profile fields.
 public record PublicHomeSnapshot(int Schema, string Scope, string GeneratedAt, PublicHomePlayer[] Players)
 {
+    public string Season { get; init; } = Database.StaticMapWeather.WinterActive(DateTimeOffset.UtcNow) ? "winter" : "regular";
     public PublicPlaySnapshot? Play { get; init; }
     public static string Classify(bool spectator, bool custom, bool game, bool queue) =>
         spectator ? "spectating" : custom ? "custom" : game ? "game" : queue ? "queue" : "menu";
