@@ -23,10 +23,17 @@ public static class PublicHomeStream
         using var subscription = ControlPanelEvents.Subscribe();
         var disconnected = ObserveDisconnect(socket, lifetime.Token);
         bool retry = false;
+        string? lastSeason = null;
         async Task SendSnapshot()
         {
             string json;
-            try { json = JsonSerializer.Serialize(snapshot(), Json); retry = false; }
+            try
+            {
+                var home = snapshot();
+                json = JsonSerializer.Serialize(home, Json);
+                lastSeason = home.Season;
+                retry = false;
+            }
             catch (Exception) { json = "{\"unavailable\":true}"; retry = true; }
             await Send(socket, json, lifetime.Token);
         }
@@ -56,7 +63,7 @@ public static class PublicHomeStream
                 }
                 catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
                 {
-                    if (retry) await SendSnapshot();
+                    if (retry || (lastSeason == "winter") != Database.StaticMapWeather.WinterActive(DateTimeOffset.UtcNow)) await SendSnapshot();
                     else await Send(socket, "{\"heartbeat\":true}", lifetime.Token);
                     heartbeat = DateTimeOffset.UtcNow.AddSeconds(15);
                 }
