@@ -43,8 +43,9 @@ public partial class GameZone
         foreach (var (spawnId, playerId) in _rallyPlayers)
         {
             var host = GetPlayerFromPlayerId(playerId);
-            if (host == null || !HasBrawnRally(host))
+            if (host == null || host.IsDead || !host.IsActive || host.IsDropped || !HasBrawnRally(host))
             {
+                _rallyGrounded.Remove(playerId);
                 if (_zoneData.SpawnPoints.TryGetValue(spawnId, out var oldPoint) && oldPoint.Team != TeamType.Neutral)
                 {
                     _zoneData.RemoveSpawn(spawnId);

@@ -183,6 +183,14 @@ OnZone(() => {
     Check(zoneData.SpawnPoints[rallyId].Pos==host.Transform.Position,"minimap marker starts at carrier");
     Move(host,host.Transform.Position+Vector3.UnitX);clock+=100;Call("RefreshRallySpawns");
     Check(zoneData.SpawnPoints[rallyId].Pos==host.Transform.Position,"minimap marker follows movement");
+    zone.ReceivedSelectSpawnPoint(guest.PlayerId!.Value,rallyId);
+    Check(zoneData.PlayerSpawnPoints[guest.PlayerId.Value]==rallyId,"live rally can be reserved");
+    host.IsDead=true;clock+=100;Call("RefreshRallySpawns");
+    Check(zoneData.SpawnPoints[rallyId].Team==TeamType.Neutral && zoneData.PlayerSpawnPoints[guest.PlayerId.Value]==null,"dead carrier hides marker and releases guest");
+    zone.ReceivedSelectSpawnPoint(guest.PlayerId.Value,rallyId);
+    Check(zoneData.PlayerSpawnPoints[guest.PlayerId.Value]==null,"dead carrier cannot be reserved again");
+    host.IsDead=false;clock+=100;Call("RefreshRallySpawns");
+    Check(zoneData.SpawnPoints[rallyId].Team==host.Team,"revived carrier restores marker");
     using(var wire=new MemoryStream()) {
         zoneData.SpawnPoints[rallyId].Write(new BinaryWriter(wire));wire.Position=0;
         var decoded=SpawnPoint.ReadRecord(new BinaryReader(wire));
