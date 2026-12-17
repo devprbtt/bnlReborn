@@ -1385,7 +1385,7 @@ public partial class GameZone
             var host = GetPlayerFromPlayerId(hostId);
             // Reservation ignores temporary locks. The respawn loop still checks clearance,
             // combat, movement and the guest's respawn timer before placing the player.
-            if (host == null || !HasBrawnRally(host) || hostId == playerId ||
+            if (host == null || host.IsDead || !host.IsActive || host.IsDropped || !HasBrawnRally(host) || hostId == playerId ||
                 host.Team == TeamType.Neutral || host.Team != player.Team || AreOpponents(player, host)) return;
         }
         _zoneData.UpdatePlayerSelectedSpawn(playerId, spawnId);
