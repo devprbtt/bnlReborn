@@ -121,6 +121,8 @@ public partial class Unit
     internal static Func<long> LifeStealClock = () => Environment.TickCount64;
 
     // Count only health actually restored, including the max-health clamp.
+    private static readonly Key LifeStealPerk = new("perk_off_life_steal");
+
     public float RestoreLifeSteal(float damage) => RestoreLifeSteal(damage, null, 0);
 
     internal float RestoreLifeSteal(float damage, LifeStealVolley? volley, ulong shotId)
@@ -140,8 +142,7 @@ public partial class Unit
         if (gained > 0)
         {
             Healed(gained, GetSelfSource(), this);
-            if (PlayerId is { } player)
-                _updater.OnPlayerHealing?.Invoke(player, null, "Life steal", gained);
+            if (PlayerId.HasValue) SendHealAttribution(this, gained, LifeStealPerk, healingReason: "Life steal");
         }
         return gained;
     }

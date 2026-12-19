@@ -54,8 +54,7 @@ public partial class Unit
     // station placed with the map, or one whose builder has left) names that unit as caster with no player,
     // so clients can show its icon. Released clients
     // ignore card-less impacts on players: every hit handler requires an impact card. Heals whose source is
-    // the healed player itself (its abilities, passives and perks: Miracle Cure, True Grit, Power Surge) name
-    // that player, so clients show its own portrait.
+    // the healed player itself name that player. SourceKey distinguishes individual self-heal icons.
     public static Unit? HealCredit(EffectSource? source, Unit? healerPlayer, Unit healed)
     {
         if (healed.PlayerId is null || source is UnitSource { Unit.PickupUnitData: not null }) return null;
@@ -399,7 +398,18 @@ public partial class Unit
                 var restored = AddHealth(digHpBuff, update, out _, maxHeal: MaxMiningInstantHeal);
                 UpdateStat(ScoreType.MiningHealthRestored, restored);
                 if (restored > 0 && PlayerId is { } miner)
-                    _updater.OnPlayerHealing?.Invoke(miner, null, "Health restored by mining", restored);
+                {
+                    // Mining can also come from Heigh Ho. Only label known sources.
+                    var perk = this.ActiveGainBonus(new Key("effect_perk_dig_that_health_and_ammo_pos"), BuffType.MiningHealthRefill);
+                    var song = this.ActiveGainBonus(new Key("effect_hero_trondson_heigh_ho_buff"), BuffType.MiningHealthRefill);
+                    var perkShare = perk > 0 ? restored * (perk / (perk + Math.Max(0, song))) : 0;
+                    if (perkShare > 0)
+                        SendHealAttribution(this, perkShare, new Key("perk_off_dig_that_health_and_ammo"), healingReason: "Health restored by mining");
+                    if (song > 0)
+                        SendHealAttribution(this, restored - perkShare, new Key("ability_trondson_heigh_ho"), healingReason: "Health restored by mining");
+                    else if (perkShare == 0)
+                        _updater.OnPlayerHealing?.Invoke(miner, null, "Health restored by mining", restored);
+                }
             }
 
             var digAmmoBuff = buffedAmount * GetBuff(BuffType.MiningAmmoRefill);

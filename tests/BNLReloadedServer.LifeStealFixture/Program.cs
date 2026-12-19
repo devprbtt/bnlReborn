@@ -26,6 +26,11 @@ var callbacks = constructor.GetParameters().Select(p =>
         invoke.GetParameters().Select(a => Expression.Parameter(a.ParameterType, a.Name))).Compile();
 }).ToArray();
 var updater = (UnitUpdater)constructor.Invoke(callbacks);
+var heals = new List<(uint? Caster, Key? Source, float Amount, uint Target)>();
+updater = updater with { OnImpactOccur = (_, shot, _, caster, source, card, hits, _) =>
+{
+    if (card == null && hits != null) heals.Add((caster?.PlayerId, source, shot.X, hits.Single()));
+} };
 var catalogue = (ServerCatalogue)Databases.Catalogue;
 var hero = new CardUnit { Id = "fixture_ls_hero", Data = new UnitDataPlayer(), Health = new UnitHealth { Health = new Health { MaxHealth = 100, HealthType = HealthType.Player } } };
 var everyone = new EffectTargeting { AffectedTeam = RelativeTeamType.Both };
@@ -46,12 +51,15 @@ attacker.AddEffect(new ConstEffectInfo(steal.Key), attacker.Team, attacker.GetSe
 Check(Applies(attacker, victim), "buffed living player hitting another player's unit qualifies");
 Check(Math.Abs(attacker.LifeStealAmount(40f) - 20f) < 0.01f, "50% life steal returns half the damage");
 attacker.RestoreLifeSteal(40f);
+Check(heals.Count == 1 && heals[0] == (attacker.PlayerId, new Key("perk_off_life_steal"), 20f, attacker.Id),
+    "life steal emits one self-heal impact naming its perk and actual HP");
 Check(attacker.Stats!.GetValueOrDefault(ScoreType.HealPlayerByHero) == 20f, "lifesteal contributes actual restored health to match healing");
 Check(Math.Abs(attacker.HealthPercentage * 100f - 60f) < 0.01f, "the heal lands on the attacker");
 clock += Unit.LifeStealCooldownMilliseconds;
 attacker.RestoreLifeSteal(1000f);
 Check(attacker.Stats!.GetValueOrDefault(ScoreType.HealPlayerByHero) == 60f, "overheal excluded from lifesteal healing stats");
 attacker.RestoreLifeSteal(50f);
+Check(heals.Count == 2 && heals[1].Amount == 40f, "no duplicate or excess healing in HUD attribution");
 Check(attacker.Stats!.GetValueOrDefault(ScoreType.HealPlayerByHero) == 60f, "full-health lifesteal adds no healing stats");
 Check(Math.Abs(attacker.HealthPercentage * 100f - 100f) < 0.01f, "life steal never exceeds max health");
 attacker.AddEffect(new ConstEffectInfo(more.Key), attacker.Team, attacker.GetSelfSource());

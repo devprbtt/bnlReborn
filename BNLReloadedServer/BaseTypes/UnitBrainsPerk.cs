@@ -35,7 +35,7 @@ public partial class Unit
         if (gained > 0)
         {
             healer.Healed(gained, healer.GetSelfSource(), healer);
-            healer.SendHealAttribution(healer, gained, healer.Key, healingReason: "Shared Recovery");
+            healer.SendHealAttribution(healer, gained, new Key(ClassPerkCatalogue.BrainsId), healingReason: "Shared Recovery");
         }
     }
 
