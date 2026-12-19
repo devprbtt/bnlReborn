@@ -557,6 +557,36 @@ public sealed class ServerBot
     private static ulong NewShotId() => Interlocked.Increment(ref _shotSeed);
     private static ulong NowMs() => (ulong)DateTimeOffset.Now.ToUnixTimeMilliseconds();
 
+    // A burst refreshes the alert without discarding the route on every hit.
+    private const float DefenseSeconds = 12f;
+    private Unit? _alertCube, _defending, _cubeAttacker;
+    private Vector3 _attackFrom;
+    private float _defendUntil;
+
+    internal void AlertCube(Unit cube, Unit attacker)
+    {
+        _alertCube = cube;
+        _cubeAttacker = attacker;
+        _attackFrom = attacker.Transform.Position;
+        _defendUntil = _clock + DefenseSeconds;
+    }
+
+    private void UpdateDefense(IBotZone zone, Unit me)
+    {
+        if (_alertCube == null && _defending == null) return;
+        if (_clock >= _defendUntil || !zone.CombatAllowed ||
+            _alertCube is not { IsDead: false, IsActive: true } || _alertCube.Team != Team)
+            _alertCube = _cubeAttacker = null;
+        if (_alertCube == _defending) return;
+
+        _defending = _alertCube;
+        _path.Clear(); _wp = 0; _search = null; _routeFailedUntil = 0;
+        _lastPlan = -10f; _nextPlan = _nextDecision = _clock;
+        _current = null; _cut = null; _workIndex = -1;
+        if (me.CurrentBuildInfo != null) zone.CancelBuild(PlayerId);
+        _maintaining = _forwarding = _icing = false;
+    }
+
     public void Tick(IBotZone zone, float dt)
     {
         _clock += dt;
@@ -592,6 +622,8 @@ public sealed class ServerBot
         // A portal, recall or teleport moved the hero: the old route starts somewhere else now.
         if (_lastPosition is { } last && Vector3.Distance(last, me.Transform.Position) > 4f) { _path.Clear(); _wp = 0; _search = null; Teleports++; }
 
+        UpdateDefense(zone, me);
+
         // Build phase: the builder plans once per build phase and drives movement; nothing to fight yet.
         if (zone.BuildAllowed && !FreeForAll)
         {
@@ -616,10 +648,12 @@ public sealed class ServerBot
         }
         if (EvadeBombs(zone, me, grid, dt)) return;
         UpdateRetreat(zone, me);
-        if (!_retreating && !FreeForAll && MaintainStations(zone, me, grid, dt)) return;
-        if (!_retreating && !FreeForAll && MaintainForward(zone, me, grid, dt)) return;
-        if (!_retreating && MaintainIce(zone, me, grid, dt)) return;
-        if (!_retreating && FollowPing(zone, me, grid, dt)) return;
+        if (!_retreating && _defending == null)
+        {
+            if (!FreeForAll && MaintainStations(zone, me, grid, dt)) return;
+            if (!FreeForAll && MaintainForward(zone, me, grid, dt)) return;
+            if (MaintainIce(zone, me, grid, dt) || FollowPing(zone, me, grid, dt)) return;
+        }
 
         NoteThreat(me);
         UseAbility(zone, me, grid);
@@ -639,7 +673,7 @@ public sealed class ServerBot
             zone.StartReload(PlayerId); _reloading = true; _reloadDone = _clock + held.GetReloadTime();
         }
         if (_reloading && _current == null && _clock >= _reloadDone) { zone.FinishReload(PlayerId); _reloading = false; Reloads++; }
-        if (UpdateTreeCut(zone, me, grid, dt)) { _lastPosition = me.Transform.Position; return; }
+        if (_defending == null && UpdateTreeCut(zone, me, grid, dt)) { _lastPosition = me.Transform.Position; return; }
 
         // Back to the primary weapon once there has been nothing to fire at for a moment (a sniper after its revolver).
         if (_current != null) _lastBusy = _clock;
@@ -916,7 +950,7 @@ public sealed class ServerBot
         // Enemy heroes nearby come first. With none within NearbyEnemy, the enemy cube that can be damaged now is a
         // target too (shielded cubes take no damage).
         var attackTargets = enemies;
-        if (!EnemyNearby(me, enemies) && !_retreating)
+        if (_defending == null && !EnemyNearby(me, enemies) && !_retreating)
             attackTargets = enemies.Concat(ExposedEnemyCubes(zone)).ToList();
         // Enemy devices are targets too. One that can hit the bot where it stands (a turret, a tesla coil, a mortar,
         // in its reach and sight) ranks with an enemy hero, above one when the bot is being hurt (the zone credits a
@@ -939,7 +973,7 @@ public sealed class ServerBot
                 foreach (var rule in BotProfiles.For(key, t))
                 {
                     if (Resting(rule) || rule.WhenEmpty && !OtherModeEmpty(gear, t)) continue;
-                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, Threat, attackTargets, logic.Tool,
+                    var c = Evaluate(rule, me, enemies, allies, eye, grid, defaults, _cubeAttacker ?? Threat, attackTargets, logic.Tool,
                         rule.Intent == "charge_device" ? Chargeable(zone) : null, devicePriority,
                         u => _shotBlockedUntil.TryGetValue(u.Id, out var until) && _clock < until);
                     if (c == null) continue;
@@ -952,7 +986,7 @@ public sealed class ServerBot
                 }
             }
         }
-        if (!_retreating && CubeChoice(zone, me, enemies) is { } cubeHit) best = cubeHit;
+        if (_defending == null && !_retreating && CubeChoice(zone, me, enemies) is { } cubeHit) best = cubeHit;
         // An enemy device within DeviceDigWalk: the dig tool on it, walked up to, as a player tears a turret down
         // (2026-12-08 owner: always dig devices; shoot them only from further away). It takes over from any shot at
         // a device or the cube; an enemy hero still comes first.
@@ -1122,6 +1156,22 @@ public sealed class ServerBot
             // Into the station's heal aura and wait there; it still shoots anything far off it can see.
             goal = Floor(station); goalRadius = StationStand; mode = "retreat";
         }
+        else if (_defending is { } home)
+        {
+            // Hold the approach. Continue shooting in range without chasing a
+            // distant attacker away from the objective.
+            var center = CubeGoal(home);
+            goal = center;
+            goalRadius = CubeReach(home) + 2f;
+            // Check the side that was hit if the cube blocks the shot. A last
+            // known position keeps defenders local even if the attacker flees.
+            if (target == null && Vector3.Distance(center, _attackFrom) <= CubeReach(home) + 7f)
+            {
+                goal = _attackFrom;
+                goalRadius = 1.5f;
+            }
+            mode = "defend";
+        }
         else if (_abilityGoal is { IsDead: false } saving)
         {
             // Into ability range of a low ally (it keeps firing on the way); the cast follows once they are inside it.
@@ -1207,7 +1257,7 @@ public sealed class ServerBot
         var sprintSpeed = me.PlayerUnitData?.SprintSpeed ?? 0f;
         var firing = target != null && target.Id != me.Id && _current != null;
         var reactBlind = mode == "react" && Threat is { } blindTo && !grid.Visible(Eye(me), blindTo.GetMidpoint());
-        var sprint = goal.HasValue && !firing && (mode is "hunt" or "to-heal" or "objective" or "stations" or "forward" or "cut-tree" or "retreat" or "ping" or "evade-bomb" || reactBlind) && sprintSpeed > 0f;
+        var sprint = goal.HasValue && !firing && (mode is "defend" or "hunt" or "to-heal" or "objective" or "stations" or "forward" or "cut-tree" or "retreat" or "ping" or "evade-bomb" || reactBlind) && sprintSpeed > 0f;
         // In water at swim speed (PlayerMovementSwimming), sprinting at the swim sprint speed.
         var swimming = grid.Swimming(pos);
         if (swimming) Swims++;
@@ -2250,7 +2300,7 @@ public sealed class ServerBot
     private bool _working, _planWork, _stairPlanned;
     public int Digs, StairCrates, WorkAborts, WorkPlans;
 
-    private static bool WorkMode(string mode) => mode is "hunt" or "objective" or "to-heal" or "retreat" or "stations" or "build" or "forward" or "cut-tree" or "ping";
+    private static bool WorkMode(string mode) => mode is "defend" or "hunt" or "objective" or "to-heal" or "retreat" or "stations" or "build" or "forward" or "cut-tree" or "ping";
 
     // The bot is at a work waypoint: dig or place, and hold still. Returns the point to face, or null when there is no
     // work here (walk on).

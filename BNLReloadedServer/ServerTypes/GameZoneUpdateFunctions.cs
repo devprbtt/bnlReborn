@@ -1564,6 +1564,12 @@ public partial class GameZone
         {
             MarkClassPerkCombat(target);
             MarkClassPerkCombat(combatSource);
+            // Only actual hostile damage, after shields and damage reduction.
+            if (_bots.Count != 0 && ServerBot.IsObjective(target) && !ServerBot.IsBlockbuster(target) &&
+                !target.IsDead && target.IsActive && ((IBotZone)this).CombatAllowed)
+                foreach (var bot in _bots.Values)
+                    if (bot.Team == target.Team && !bot.FreeForAll)
+                        bot.AlertCube(target, combatSource);
         }
         // Fall damage has no attacker but still interrupts out-of-combat recovery.
         else if (damage > 0 && target.PlayerId != null && impact.SourceKey == CatalogueHelper.FallSource)

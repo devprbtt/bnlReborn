@@ -52,7 +52,13 @@ var defensive = new CardPerk { Id = "fixture_bot_defensive", SlotType = PerkSlot
 var offensive = new CardPerk { Id = "fixture_bot_offensive", SlotType = PerkSlotType.Offensive };
 var eligibleHeroPerk = new CardPerk { Id = "fixture_bot_sarge", SlotType = PerkSlotType.Hero, HeroDependency = Catalogue.Key(sargeHero.Id!) };
 var foreignHeroPerk = new CardPerk { Id = "fixture_bot_hunter", SlotType = PerkSlotType.Hero, HeroDependency = Catalogue.Key(hunterHero.Id!) };
-((ServerCatalogue)Databases.Catalogue).Replicate([gear, hero, mode, air, stone, pad, slope, m60, rifle, revolver, sargeHero, hunterHero, cannon, gatling, cogHero, new CardGameMode { Id = "game_mode_custom" },
+var homeCard = new CardUnit
+{
+    Id = "fixture_home_cube", Labels = [UnitLabel.Objective], Data = new UnitDataCommon(),
+    Size = new Vector3s(3,3,3), PivotType = UnitPivotType.CenterBottom,
+    Health = new UnitHealth { Health = new Health { MaxHealth = 500, HealthType = HealthType.Objective } }
+};
+((ServerCatalogue)Databases.Catalogue).Replicate([homeCard, gear, hero, mode, air, stone, pad, slope, m60, rifle, revolver, sargeHero, hunterHero, cannon, gatling, cogHero, new CardGameMode { Id = "game_mode_custom" },
     new CardMatch { Id = "fixture_match", Data = new MatchDataShieldCapture() }, new CardGlobalLogic { Id = "global_logic" },
     defensive, offensive, eligibleHeroPerk, foreignHeroPerk]);
 ((UnitDataPlayer)hero.Data!).Gears = [gear.Key];
@@ -240,11 +246,45 @@ OnZone(() => { buffs.Remove(BuffType.SprintSpeed); return true; });
     Check(picks.Select(q => (q.X, q.Z)).Distinct().Count() >= 8, "spawns still spread over the free cells");
 }
 
-// 8. Firing on the move: a Sarge bot shooting at an enemy keeps moving; Nigel no-scopes on the move up close and
-// follows with the revolver, and scopes standing still at range.
 var zoneData = typeof(GameZone).GetField("_zoneData", Any)!.GetValue(zone)!;
 var phase = (ZonePhase)zoneData.GetType().GetField("Phase")!.GetValue(zoneData)!;
 phase.PhaseType = ZonePhaseType.Assault;
+// Real zone damage hook, with the hostile hero on the opposite side of the bot from home.
+{
+    var updater = (UnitUpdater)typeof(GameZone).GetField("_defaultUnitUpdater", Any)!.GetValue(zone)!;
+    var home = new Unit(9001, new UnitInit { Team = TeamType.Team1, Key = homeCard.Key }, updater);
+    OnZone(() => {
+        Place(home, new Vector3(30.5f, 1, 5.5f));
+        Place(botUnit, new Vector3(30.5f, 1, 23.5f));
+        Place(enemy, new Vector3(30.5f, 1, 45.5f));
+        return true;
+    });
+    void Hit(float damage, uint player) => OnZone(() => {
+        Call("UnitIsDamaged", home, damage, new ImpactData { CasterPlayerId = player });
+        return true;
+    });
+    bool Defending() => bot.LastMode.StartsWith("defend");
+    Hit(0, 3); Hit(10, 1);
+    Run(.25f);
+    Check(!Defending(), "blocked and allied damage do not recall defenders");
+    var startZ = botUnit.Transform.Position.Z;
+    Hit(10, 3);
+    Run(1f);
+    Check(Defending() && bot.Sprinting && botUnit.Transform.Position.Z < startZ - 4, "enemy cube damage reverses the hunt and sends the bot sprinting home");
+    Run(9f);
+    Check(Vector3.Distance(botUnit.Transform.Position, home.Transform.Position) < 6, "defender reaches the attacked cube");
+    Hit(10, 3);
+    Run(3f);
+    Check(Defending(), "another hit refreshes defense");
+    Run(9.5f);
+    Check(!Defending(), "defender resumes normal orders after a quiet interval");
+    Hit(10, 3);
+    Run(.2f);
+    OnZone(() => home.IsDead = true);
+    Run(.2f);
+    Check(!Defending(), "destroyed cube releases defenders immediately");
+}
+// 8. Firing on the move and reacting to enemy attacks.
 var sargeUnit = OnZone(() => (Unit)Call("CreatePlayerUnit", 5u, new ServiceZone(new NullSender()))!);
 var sarge = new ServerBot(5, sargeHero.Key, TeamType.Team1, "[BOT] Sarge", 11);
 OnZone(() => { Place(botUnit, new Vector3(40.5f, 1f, 40.5f)); Place(sargeUnit, new Vector3(24.5f, 1f, 20.5f)); Place(enemy, new Vector3(24.5f, 1f, 32.5f)); return true; });
@@ -262,6 +302,30 @@ for (var i = 0; i < 60; i++)
 }
 Check(firingTicks > 40 && sarge.Shots > 3, $"the Sarge bot fights ({firingTicks} ticks, {sarge.Shots} shots)");
 Check(still <= 2, $"it never fires standing still ({still} still ticks while fighting)");
+
+// A defender with a weapon engages the raider instead of just walking home.
+{
+    var roster = (Dictionary<uint, ServerBot>)typeof(GameZone).GetField("_bots", Any)!.GetValue(zone)!;
+    var updater = (UnitUpdater)typeof(GameZone).GetField("_defaultUnitUpdater", Any)!.GetValue(zone)!;
+    var cube = new Unit(9002, new UnitInit { Team = TeamType.Team1, Key = homeCard.Key }, updater);
+    var defenders = (Dictionary<uint, Unit>)typeof(GameZone).GetField("_units", Any)!.GetValue(zone)!;
+    var beforeDefense = sarge.Shots;
+    OnZone(() => {
+        roster[5] = sarge;
+        Place(sargeUnit, new Vector3(25.5f, 1, 21.5f));
+        Place(cube, new Vector3(29.5f, 1, 28.5f));
+        defenders[cube.Id] = cube;
+        Place(enemy, new Vector3(25.5f, 1, 31.5f));
+        Call("UnitIsDamaged", cube, 25f, new ImpactData { CasterPlayerId = 3 });
+        return true;
+    });
+    for (int i = 0; i < 30; i++) {
+        OnZone(() => { sarge.Tick(botZone, .05f); return true; });
+        Thread.Sleep(3);
+    }
+    Check(sarge.LastMode.StartsWith("defend") && sarge.Shots > beforeDefense, "armed defender shoots the cube attacker");
+    OnZone(() => { roster.Remove(5); defenders.Remove(cube.Id); cube.IsDead = true; return true; });
+}
 
 var hunterUnit = OnZone(() => (Unit)Call("CreatePlayerUnit", 6u, new ServiceZone(new NullSender()))!);
 var hunter = new ServerBot(6, hunterHero.Key, TeamType.Team1, "[BOT] Nigel", 13);
