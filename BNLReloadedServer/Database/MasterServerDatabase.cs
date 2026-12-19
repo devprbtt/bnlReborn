@@ -90,6 +90,7 @@ public class MasterServerDatabase : IMasterServerDatabase
     }
 
     private readonly Timer _leagueTimer;
+    private long _nextDecayCheck;
     private readonly Timer _mmrRecoveryTimer;
     private int _recoveringMmr;
     private async Task RecoverMmr()
@@ -110,10 +111,23 @@ public class MasterServerDatabase : IMasterServerDatabase
     {
         await _asyncLock.WaitAsync();
         List<LeagueClose> closed = [];
+        HashSet<uint> decayed = [];
         try
         {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (now >= _nextDecayCheck)
+            {
+                await _playerDb.RunInTransactionAsync(db => decayed = MmrDecay.Apply(db, now));
+                _nextDecayCheck = now + 3600000L;
+            }
             var records = await _playerDb.Table<PlayerRecord>().ToListAsync() ?? [];
             var hidden = records.ToDictionary(r => r.PlayerId, r => new Rating(r.RatingMean, r.RatingDeviation));
+            if (decayed.Count > 0)
+            {
+                SetLadderFrom(records);
+                Databases.PlayerDatabase.SetRatings(hidden.Where(pair => decayed.Contains(pair.Key))
+                    .ToDictionary(pair => pair.Key, pair => pair.Value));
+            }
             long ranked = CatalogueHelper.ModeRanked.Key.Hash, casual = CatalogueHelper.ModeFriendly.Key.Hash;
             await _playerDb.RunInTransactionAsync(db =>
             {
@@ -137,9 +151,10 @@ public class MasterServerDatabase : IMasterServerDatabase
         foreach (var season in closed)
         {
             Log.Info(LogCat.Player, $"League season {season.Season} closed: {season.Results.Count(r => r.Rank != null)} ranked, {season.Rewards.Count} trophies awarded");
+        }
+        if (decayed.Count > 0 || closed.Count > 0)
             foreach (var playerId in LeagueSeasons.Snapshot.Keys)
                 Databases.PlayerDatabase.UpdatePlayer(playerId, new PlayerUpdate { League = LeagueRanker.Derive(playerId) });
-        }
     }
 
     private static void ReconcileLeaderboardTrophies(SQLiteConnection db)

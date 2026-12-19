@@ -25,6 +25,7 @@ public static class MmrLedger
 {
     public static void CreateTables(SQLiteConnection db)
     {
+        db.CreateTable<MmrDecay>();
         db.CreateTable<MmrSettlement>(); db.CreateTable<MmrMatchSettlement>();
         db.CreateTable<MmrQueuePenalty>(); db.CreateTable<MmrInbox>();
     }

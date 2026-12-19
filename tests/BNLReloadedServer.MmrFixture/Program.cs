@@ -127,7 +127,13 @@ Check(Math.Abs(Calc(partial)[1].Base-completeWeight)>1e-5,"installed TrueSkill a
 Check(MmrReferenceTrainer.Build([normal],3000000).Count==0,"trainer refuses sparse reference cohort");
 var unknown=Match();unknown.Winner=TeamType.Neutral;unknown.EndReason=MatchEndReason.Unknown;unknown.Players[0].Presences[0].LeftAt=2000000;unknown.Players[0].Presences[0].LeaveKind=MatchLeaveKind.Quit;
 Check(Calc(unknown).All(a=>a.Delta==0&&!a.Abandoned),"server-invalid outcome cannot punish players");
-var oldWire=MmrLedger.Encode(normal);var legacyLength=oldWire.Length-2-(1+4+1+8+1+1+1+normal.Players.Count*5);
+// Locate the rating marker independently of the optional score and healing trailers.
+var oldWire=MmrLedger.Encode(normal);
+var noRating=MmrLedger.Decode(oldWire);
+noRating.RatingVersion=0;
+var zeroWire=MmrLedger.Encode(noRating);
+var legacyLength=Enumerable.Range(0,oldWire.Length).First(i=>oldWire[i]!=zeroWire[i])-1;
+Check(oldWire[legacyLength]==2,"rating trailer marker");
 using(var reader=new BinaryReader(new MemoryStream(oldWire[..legacyLength])))
     Check(CompletedMatchRecord.ReadRecord(reader).RatingVersion==0,"legacy archive trailer absence never opts into new awards");
 var path=Path.Combine(Path.GetTempPath(),"bnl-mmr-"+Guid.NewGuid()+".db");
@@ -188,4 +194,47 @@ using(var db=new SQLiteConnection(":memory:"))
 Check(MmrQueueGuard.CooldownMinutes(0)==5&&MmrQueueGuard.CooldownMinutes(1)==15&&MmrQueueGuard.CooldownMinutes(2)==60,"repeat abandonment escalates");
 MmrQueueGuard.Reserve(100,"one");MmrQueueGuard.Release(100,"other");Check(MmrQueueGuard.Blocked(100,0),"wrong match cannot clear pending lock");
 MmrQueueGuard.Release(100,"one");MmrQueueGuard.Ban(100,100);Check(MmrQueueGuard.Blocked(100,99)&&!MmrQueueGuard.Blocked(100,100),"cooldown exact expiry");
+using (var db = new SQLiteConnection(":memory:"))
+{
+    MmrLedger.CreateTables(db);
+    LeagueSeasons.CreateTables(db);
+    db.CreateTable<PlayerRecord>();
+    const long day = MmrDecay.Day, start = 100 * day;
+    db.Insert(new LeagueSeasonRecord { Id="current", StartsAt=start, EndsAt=start + 31 * day });
+    db.Insert(new LeagueStandingRecord { SeasonId="current", PlayerId=1, Games=4, Wins=2, UpdatedAt=start+day, Mean=31, Deviation=2 });
+    db.Insert(new LeagueStandingRecord { SeasonId="old", PlayerId=1, Games=4, UpdatedAt=start-day, Mean=32 });
+    db.Insert(new LeagueStandingRecord { SeasonId="current", PlayerId=2, Games=0, UpdatedAt=start, Mean=22 });
+    uint id=0;
+    foreach (double initial in new[] { 40.4, 33, 20.05, 15, 10, 9, 40, 50.2, 25, 29 })
+    {
+        id++;
+        db.Insert(new PlayerRecord { PlayerId=id, RatingMean=initial, RatingDeviation=3 });
+        db.Insert(new MmrSettlement { Id="a/"+id, PlayerId=id, Reason=id==9?"void":"outcome", EndedAt=id==10?day:start });
+    }
+    double Mean(uint player) => db.Find<PlayerRecord>(player).RatingMean;
+    LeagueStandingRecord Standing() => db.Table<LeagueStandingRecord>().Single(s=>s.PlayerId==1 && s.SeasonId=="current");
+    void Tick(long time) => db.RunInTransaction(()=>MmrDecay.Apply(db,time));
+    Tick(start+14*day-1);
+    Check(Mean(1)==40.4 && Mean(10)==28.75, "full grace period and no retroactive bulk loss on adoption");
+    Tick(start+14*day);
+    Check(Mean(1)==40.15 && Mean(2)==32.75 && Mean(3)==20 && Mean(4)==14.75, "25 points after 14 days, clamped to tier");
+    Check(Mean(5)==10 && Mean(6)==9 && Mean(7)==40 && Mean(8)==49.95 && Mean(9)==25, "protected, exact floors, above 4k and unrated");
+    Check(Standing().Mean==31, "separate ranked clock");
+    Tick(start+14*day);
+    Tick(start+15*day-1);
+    Check(Mean(1)==40.15,"repeated sweep and partial days cannot charge twice");
+    db.Insert(new MmrSettlement { Id="b/2", PlayerId=2, Reason="outcome", EndedAt=start+14*day });
+    Tick(start+15*day);
+    Check(Mean(2)==32.75 && Mean(1)==40 && Standing().Mean==30.75, "new match restarts grace, ranked starts independently");
+    Tick(start+27*day);
+    Check(Mean(1)==40 && Mean(3)==20 && Mean(4)==11.5 && Standing().Mean==30, "missed days catch up without crossing floor");
+    Check(Standing().UpdatedAt==start+day && Standing().Games==4 && Standing().Wins==2 && Standing().Deviation==2 &&
+        db.Find<PlayerRecord>(1u).RatingDeviation==3, "decay does not fabricate matches or alter uncertainty");
+    Check(db.Table<LeagueStandingRecord>().Single(s=>s.SeasonId=="old").Mean==32 &&
+        db.Table<LeagueStandingRecord>().Single(s=>s.PlayerId==2).Mean==22,"closed and unplayed seasons protected");
+    Tick(start+28*day);
+    Check(Mean(2)==32.5,"new inactivity period starts independently");
+    Tick(start+100*day);
+    Check(Mean(8)==40 && Mean(2)==30 && Mean(4)==10, "highest floor is 4000 and long absences cannot cross floors");
+}
 Console.WriteLine($"MMR_FIXTURE_OK checks={checks}");
