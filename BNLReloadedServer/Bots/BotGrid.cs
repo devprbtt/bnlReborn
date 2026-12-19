@@ -10,6 +10,7 @@ namespace BNLReloadedServer.Bots;
 public sealed class BotGrid(MapBinary map, TeamType team)
 {
     public const float EyeHeight = 1.6f;
+    public const float SwimEyeHeight = 0.5f; // CrouchController.CrouchCameraHeight
     private const int MaxDrop = 4;
 
     private static readonly int[] Dx = [1, -1, 0, 0, 1, 1, -1, -1];
@@ -612,9 +613,12 @@ public sealed class BotGrid(MapBinary map, TeamType team)
             var c = new Vector3(x + 0.5f, y, z + 0.5f);
             // The bot's own cell is judged from its actual eye: from a cell's centre a line may clear a wall edge that
             // it grazes from where the bot stands, and the bot would stop with no shot.
-            var eye = x == _sx && y == _sy && z == _sz ? _from + Vector3.UnitY * EyeHeight : c + Vector3.UnitY * EyeHeight;
             if (_sightRange > 0f)
+            {
+                var feet = x == _sx && y == _sy && z == _sz ? _from : c with { Y = _grid.OnWater(c.Y) };
+                var eye = feet + Vector3.UnitY * (_grid.Swimming(feet) ? SwimEyeHeight : EyeHeight);
                 return Vector3.Distance(eye, _goal) <= _sightRange && _grid.Visible(eye, _goal);
+            }
             return new Vector2(c.X - _goal.X, c.Z - _goal.Z).Length() <= _goalRadius && MathF.Abs(c.Y - _goal.Y) <= 3f;
         }
 

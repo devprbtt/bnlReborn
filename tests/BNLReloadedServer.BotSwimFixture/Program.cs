@@ -1,7 +1,7 @@
 // Server bots in water on a real water map (Lake House: surface 5.5, kill line 0.5) with the real catalogue. The client
 // floats heroes on a slab 0.3 under the surface (MapPlane movement bound); server bots used to sink through it to the
 // kill line and die ("bots drown").
-// args: <catalogue json copy> <water map .bnlbin>
+// args: <catalogue json copy> <water map .bnlbin> [crossing seconds, default 12, use 32 for Beach Base]
 using System.Collections.Concurrent;
 using System.Numerics;
 using System.Reflection;
@@ -115,6 +115,7 @@ Check(water.Swimming(spot with { Y = floor }) && !water.Swimming(spot with { Y =
         Place(units[id], spot with { Y = plane + 2f }); Place(units[2], enemyAt); return true;
     });
     float minY = float.MaxValue, maxSwim = 0f; var died = false; var landed = false;
+    int inWater = 0, uprightInWater = 0, ashore = 0, crouchedAshore = 0;
     var last = units[id].Transform.Position;
     for (var t = 0f; t < seconds; t += 0.05f)
     {
@@ -122,11 +123,27 @@ Check(water.Swimming(spot with { Y = floor }) && !water.Swimming(spot with { Y =
         var p = units[id].Transform.Position;
         if (units[id].IsDead) { died = true; break; }
         minY = MathF.Min(minY, p.Y);
-        var swimming = water.Swimming(p) && water.Swimming(last);
+        var submerged = water.Swimming(p);
+        if (submerged)
+        {
+            inWater++;
+            if (!units[id].Transform.IsCrouch) uprightInWater++;
+        }
+        else if (inWater > 0)
+        {
+            ashore++;
+            if (units[id].Transform.IsCrouch) crouchedAshore++;
+        }
+        var swimming = submerged && water.Swimming(last);
         if (swimming) maxSwim = MathF.Max(maxSwim, new Vector2(p.X - last.X, p.Z - last.Z).Length() / 0.05f);
         if (t > 1f && p.Y >= floor - 0.01f && !water.Swimming(p) && water.SurfaceAt(p, 0.2f) is { } f && f > floor - 0.5f
             && water.Supports((int)MathF.Floor(p.X), (int)MathF.Floor(p.Y - 0.05f), (int)MathF.Floor(p.Z))) landed = true;
         last = p;
+    }
+    if (mb.WaterPlane.HasValue)
+    {
+        Check(inWater > 0 && uprightInWater == 0, $"player swim stance on entry and throughout deep water ({uprightInWater}/{inWater} upright)");
+        Check(ashore > 0 && crouchedAshore == 0, $"standing stance on exit ({crouchedAshore}/{ashore} crouched)");
     }
     return (minY, died, landed, maxSwim, bot.Swims, units[id].Transform.Position);
 }
@@ -145,7 +162,8 @@ for (var dz = -r; dz <= r && land == null; dz++)
 var enemyAt = land!.Value + new Vector3(0, 0, 0);
 // Far enough that the bot wants to walk to it rather than shoot from the water (hunt the enemy on the other side of land).
 Console.WriteLine($"deep water at {spot with { Y = floor }}, land at {land}");
-var swim = Drop(1, 12f, enemyAt);
+// Larger shorelines can require a longer detour around cliffs (Beach Base).
+var swim = Drop(1, args.Length > 2 ? int.Parse(args[2]) : 12f, enemyAt);
 Console.WriteLine($"swim: min y {swim.MinY:0.00}, died {swim.Died}, landed {swim.Landed}, max swim speed {swim.MaxSwimSpeed:0.00}, swim ticks {swim.Swims}, end {swim.End}");
 Check(!swim.Died, "the bot does not die in deep water");
 Check(swim.MinY >= floor - 0.01f, $"the bot never sinks below the water floor {floor} (min {swim.MinY:0.00})");

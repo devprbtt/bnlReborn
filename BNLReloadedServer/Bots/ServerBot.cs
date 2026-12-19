@@ -906,7 +906,7 @@ public sealed class ServerBot
         _ => false
     };
 
-    private static Vector3 Eye(Unit u) => u.Transform.Position + Vector3.UnitY * BotGrid.EyeHeight;
+    private static Vector3 Eye(Unit u) => u.Transform.Position + Vector3.UnitY * (u.Transform.IsCrouch ? BotGrid.SwimEyeHeight : BotGrid.EyeHeight);
 
     private void Decide(IBotZone zone, Unit me, BotGrid grid)
     {
@@ -1326,6 +1326,9 @@ public sealed class ServerBot
             Position = next,
             Rotation = BotRotation(_yaw, _pitch),
             LocalVelocity = ZoneTransformHelper.ToVector3s(local),
+            // PlayerMovementSwimming lowers the player via IsCrouch. Sample the sent
+            // position so entry and exit do not lag the speed calculation by one tick.
+            IsCrouch = grid.Swimming(next),
             IsJump = targetY > pos.Y + 0.05f,
             IsSprint = sprint && Horizontal(_velocity) > 0.5f
         };
@@ -1649,7 +1652,7 @@ public sealed class ServerBot
             var feet = new Vector3(at.X, grid.SurfaceAt(new Vector3(at.X, y + 0.5f, at.Z), 0.6f) ?? y, at.Z);
             if (!grid.BodyClear(feet)) feet = new Vector3(x + 0.5f, grid.SurfaceAt(new Vector3(x + 0.5f, y + 0.5f, z + 0.5f), 0.6f) ?? y, z + 0.5f);
             if (!grid.BodyClear(feet)) continue;
-            SendMove(zone, me, feet, Vector3.Zero, false, false);
+            SendMove(zone, me, grid, feet, Vector3.Zero, false, false);
             _path.Clear(); _wp = 0;
             TeleportLandings++; LastTeleportLanding = feet;
             OnEvent?.Invoke($"teleport: hit {hit.X:0.0},{hit.Y:0.0},{hit.Z:0.0}, landed at {feet.X:0.0},{feet.Y:0.0},{feet.Z:0.0}");
@@ -2613,7 +2616,7 @@ public sealed class ServerBot
                 _yaw = MathF.Atan2(face.X, face.Z);
                 _pitch = -MathF.Atan2(face.Y, new Vector2(face.X, face.Z).Length());
             }
-            SendMove(zone, me, pos, Vector3.Zero, false, false);
+            SendMove(zone, me, grid, pos, Vector3.Zero, false, false);
             if (_clock < d.ChargeUntil) return;
             var max = zone.DashChargeEnd(PlayerId, d.Tool);
             if (max == null || !zone.DashCast(PlayerId, d.Tool)) { DashRefused++; _dash = null; return; }
@@ -2652,7 +2655,7 @@ public sealed class ServerBot
             zone.DashHit(PlayerId, d.Tool, new HitData { InsidePoint = point, OutsideShift = BlockShift.None,
                 Normal = ZoneTransformHelper.ToVector3s(-d.Direction), TargetId = hit?.Id, Crit = false });
             if (hit != null) { DashHits++; CountHit(hit); }
-            EndDash(zone, me, hit != null ? "hit " + (hit.UnitCard?.Id ?? "unit") : "hit a block");
+            EndDash(zone, me, grid, hit != null ? "hit " + (hit.UnitCard?.Id ?? "unit") : "hit a block");
             return;
         }
         // Like the character controller: slide along a wall (keep the free axis) and climb a one-block step.
@@ -2674,28 +2677,28 @@ public sealed class ServerBot
         {
             var floor = FloorBelow(grid, next);
             next.Y = floor < next.Y ? Math.Max(floor, next.Y - FallSpeed * dt) : next.Y;
-            SendMove(zone, me, next, d.Direction * d.Speed, true, false);
+            SendMove(zone, me, grid, next, d.Direction * d.Speed, true, false);
         }
         if (blocked || _clock >= d.FlyUntil)
         {
             if (d.HitWithoutCollision)   // PlayerMovementDash.CreateMissHit: 0.3 m ahead of the camera; the zone treats it as a miss
                 zone.DashHit(PlayerId, d.Tool, new HitData { InsidePoint = eye + d.Direction * 0.3f, OutsideShift = BlockShift.None,
                     Normal = ZoneTransformHelper.ToVector3s(-d.Direction * 0.1f), TargetId = null, Crit = false });
-            EndDash(zone, me, blocked ? "body blocked" : "time");
+            EndDash(zone, me, grid, blocked ? "body blocked" : "time");
         }
     }
 
-    private void EndDash(IBotZone zone, Unit me, string why)
+    private void EndDash(IBotZone zone, Unit me, BotGrid grid, string why)
     {
         var target = _dash?.Target;
         OnEvent?.Invoke($"dash ended: {why}; moved {Horizontal(me.Transform.Position - _dashFrom):0.0} m, target now " +
                         $"{(target == null ? -1 : Vector3.Distance(me.Transform.Position, target.Transform.Position)):0.0} m");
         _dash = null;
-        SendMove(zone, me, me.Transform.Position, Vector3.Zero, false, false);
+        SendMove(zone, me, grid, me.Transform.Position, Vector3.Zero, false, false);
         _lastPlan = -10f;   // replan from where the dash ended
     }
 
-    private void SendMove(IBotZone zone, Unit me, Vector3 position, Vector3 velocity, bool dash, bool jump)
+    private void SendMove(IBotZone zone, Unit me, BotGrid grid, Vector3 position, Vector3 velocity, bool dash, bool jump)
     {
         _velocity = velocity;
         var local = Vector3.Transform(velocity, Quaternion.Inverse(Quaternion.CreateFromYawPitchRoll(_yaw, 0f, 0f)));
@@ -2704,6 +2707,7 @@ public sealed class ServerBot
             Position = position,
             Rotation = BotRotation(_yaw, _pitch),
             LocalVelocity = ZoneTransformHelper.ToVector3s(local),
+            IsCrouch = !dash && grid.Swimming(position),
             IsJump = jump, IsDash = dash
         });
         Moves++;

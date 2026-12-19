@@ -53,7 +53,11 @@ public partial class GameZone
         var position = motion.Step(MapBinary, unit.Team, previous.Position, dt,
             movement?.JumpAirResistance ?? 0, movement?.GroundFriction ?? 10, pullOrigin, out var grounded, out var pad,
             airWish, movement?.JumpForwardAcceleration ?? 15f, unit.PlayerUnitData?.JumpSpeed ?? 0f);
-        var next = new ZoneTransform { Position = position, Rotation = rotation, IsJump = !grounded };
+        var next = new ZoneTransform
+        {
+            Position = position, Rotation = rotation, IsJump = !grounded,
+            IsCrouch = MapBinary.WaterPlane is { } plane && position.Y < plane && new BotGrid(MapBinary, unit.Team).Swimming(position)
+        };
         if (motion.SlipYaw is { } yaw) next.Rotation = next.Rotation with { y = ZoneTransformHelper.PackToShort(yaw) };
         next.SetLocalVelocity(Vector3.Transform(motion.Velocity, Quaternion.Inverse(next.GetRotation())));
         // Moved like the practice dummy (UnitMove, not ReceivedMoveRequest): the motion model's contact skin lets the
