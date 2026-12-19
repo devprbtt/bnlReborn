@@ -208,6 +208,33 @@ Check(mapGained > 0 && mapImpacts.Count == 1 && mapImpacts[0].CasterPlayerId is 
       mapImpacts[0].HitUnits is [var mapHit] && mapHit == teammate.Id && Near(mapImpacts[0].ShotPos.X, mapGained),
     "an unowned station's regen is attributed to the station unit with the amount and no player");
 
+// Two origins supply the same effect. Only the visible source changes on removal.
+OnZone(() =>
+{
+    var effect = new ConstEffectInfo(stationRegen.Key);
+    var ownedOrigin = new UnitSource(station, station.CreateImpactData());
+    var mapOrigin = new UnitSource(mapStation, mapStation.CreateImpactData());
+    ImpactData Tick()
+    {
+        teammate.UpdateData(new UnitUpdate { Health = 40f });
+        calls.Clear();
+        teammate.ApplyBuffEffects(1f);
+        return calls.Where(c => c.Name == "SendImpact").Select(c => (ImpactData)c.Args[0]!).Single();
+    }
+    teammate.AddEffects([effect], TeamType.Team1, ownedOrigin);
+    var overlap = Tick();
+    Check(overlap.CasterUnitId == mapStation.Id && Near(overlap.ShotPos.X, mapGained), "one non-stacking aura displays the full tick");
+    teammate.RemoveEffects([effect], TeamType.Team1, mapOrigin);
+    var next = Tick();
+    Check(IsAttribution(next, healer) && Near(next.ShotPos.X, mapGained), "next active source takes over");
+    Check(next.ShotPos.Y == overlap.ShotPos.Y && next.ShotPos.Z == overlap.ShotPos.Z &&
+        ((((uint)next.ShotPos.Y - 1) << 16) | (uint)next.ShotPos.Z) == stationRegen.Key.Hash, "handoff preserves exact effect key");
+    teammate.AddEffects([effect], TeamType.Team1, mapOrigin);
+    Check(IsAttribution(Tick(), healer), "returning aura cannot displace an active one");
+    teammate.RemoveEffects([effect], TeamType.Team1, ownedOrigin);
+    return true;
+});
+
 // Self regeneration from your own passive or ability (True Grit's low-health regen, Power Surge, Miracle Cure),
 // applied with your own source: attributed to you. The on-low-health trigger uses the bare self source (no impact).
 var (selfRegen, selfGained) = OnZone(() =>

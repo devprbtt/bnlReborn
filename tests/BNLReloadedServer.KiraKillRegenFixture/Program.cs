@@ -49,7 +49,14 @@ var killThrill = Effect("effect_hero_kira_kill_thrill");
 var pickup = Effect("effect_status_regen_health_5s");
 var generic = Effect("effect_status_regen_health");
 var elizaHeal = Effect("effect_status_regen_health_doc_eliza_others");
-float Regen() => kira.GetBuff(BuffType.HealthRegen);
+float Regen()
+{
+    var shares = (List<(Key Effect, EffectSource? Source, float Weight)>)typeof(Unit)
+        .GetMethod("RegenShares", Any)!.Invoke(kira, [BuffType.HealthRegen])!;
+    var rate = kira.GetBuff(BuffType.HealthRegen);
+    Check(shares.Sum(s => s.Weight) == rate, "only contributing effects appear in the regeneration breakdown");
+    return rate;
+}
 void Expire(Unit unit) => typeof(Unit).GetMethod("RemoveExpiredEffects", Any)!.Invoke(unit, null);
 
 OnZone(() =>
@@ -57,7 +64,11 @@ OnZone(() =>
     Check(Regen() == 0, "no regen at start");
     // On a kill, the on-kill effect adds the kill thrill to Kira herself.
     kira.AddEffects([killThrill], kira.Team, kira.GetSelfSource());
-    Check(Regen() == 5, "kill thrill alone heals 5/s");
+    // Current catalogues use a 3s wrapper around the same 10/s effect as Doc and stations.
+    // Older catalogues have an independent 5/s Kill Thrill effect.
+    var shared = kira.ActiveEffects.Any(e => e.Key == new Key("effect_status_regen_health_kira_passive"));
+    var solo = shared ? 10 : 5;
+    Check(Regen() == solo, "kill thrill alone applies its catalogue rate");
     Check(kira.ActiveEffects.Any(e => e.Key == new Key("effect_status_shielded_kira")), "kill thrill shield is untouched");
 
     // Health pickup (hero loot / medkit): its wrapper grants the generic 10/s regen.
@@ -66,20 +77,20 @@ OnZone(() =>
     Check(kira.ActiveEffects.Any(e => e.Key == generic.Key), "pickup grants the generic regen");
     Check(Regen() == 10, "kill thrill does not stack with a health pickup (10, not 15)");
     Expire(kira);
-    Check(!kira.ActiveEffects.Any(e => e.Key == pickup.Key || e.Key == generic.Key), "pickup regen expired");
-    Check(Regen() == 5, "kill thrill resumes when the pickup ends");
+    Check(!kira.ActiveEffects.Any(e => e.Key == pickup.Key || (!shared && e.Key == generic.Key)), "pickup regen expired");
+    Check(Regen() == solo, "kill thrill resumes when the pickup ends");
 
     // Heal station aura: generic regen whose source is the health_supply station.
     kira.AddEffects([generic], station.Team, station.GetSelfSource());
     Check(Regen() == 10, "kill thrill does not stack with a heal station (10, not 15)");
     kira.RemoveEffects([generic], station.Team, station.GetSelfSource());
-    Check(Regen() == 5, "kill thrill resumes on leaving the station");
+    Check(Regen() == solo, "kill thrill resumes on leaving the station");
 
-    // Eliza's heal is hero healing, not a pickup or station: unchanged, still additive.
+    // Eliza stacks only when the two effects are distinct.
     kira.AddEffects([new ConstEffectInfo(elizaHeal.Key, (ulong?)1)], eliza.Team, eliza.GetSelfSource());
-    Check(Regen() == 15, "kill thrill still stacks with Doc Eliza's heal");
+    Check(Regen() == (shared ? 10 : 15), "Doc Eliza and Kill Thrill respect effect identity");
     Expire(kira);
-    Check(Regen() == 5, "Eliza's heal expired");
+    Check(Regen() == solo, "Eliza's heal expired");
 
     // Without the kill thrill, pickups and stations are unchanged (Eliza never had it).
     eliza.AddEffects([generic], station.Team, station.GetSelfSource());

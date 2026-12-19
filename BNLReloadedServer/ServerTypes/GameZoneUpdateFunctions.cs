@@ -1019,7 +1019,7 @@ public partial class GameZone
                         unit.ApplyBrainsRecovery(hpGain, source, healerPlayer);
                         if (Unit.HealCredit(source, healerPlayer, unit) is { } credit)
                         {
-                            unit.SendHealAttribution(credit, hpGain, impactData.SourceKey, repairCredit);
+                            unit.SendHealAttribution(credit, hpGain, impactData.SourceKey, repairCredit, origin: source);
                         }
                     }
                 }

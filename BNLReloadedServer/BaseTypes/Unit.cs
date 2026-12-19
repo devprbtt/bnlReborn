@@ -702,6 +702,17 @@ public partial class Unit
             if (!_effectSources.TryGetValue(effect.Key, out var effectSource)) continue;
             if (source is not null)
             {
+                // Two timed heals can grant the same generic regen from the same unit.
+                // Their shared source stays until the last active wrapper releases it.
+                if (targetSelf && effect.Key == CatalogueHelper.GenericRegenKey &&
+                    ActiveEffects.Any(parent => parent.Card.Effect is ConstEffectSelf self &&
+                        self.ConstantEffects?.Contains(effect.Key) == true &&
+                        (_nestedEffectSources.TryGetValue(parent.Key, out var owners)
+                            ? owners.Contains(source) : SelfSource.Equals(source))))
+                {
+                    actualEffects.Remove(effect);
+                    continue;
+                }
                 effectSource.Remove(source);
             }
             if (effectSource.Count > 0)
@@ -1637,6 +1648,8 @@ public partial class Unit
         var removed = removedItems.Select(info => (info.Key.GetCard<CardEffect>(), info)).ToList();
         var added = addedItems.Select(info => (info.Key.GetCard<CardEffect>(), info)).ToList();
         if (added.Count == 0 && removed.Count == 0) return;
+        if (_regenIndicators != null)
+            foreach (var entry in removed) _regenIndicators.Remove(entry.info.Key);
 
         // A pickup's regen wrapper is not a buff itself, but it switches off Kira's kill-thrill regen.
         var buffEffectsChanged = removed.Exists(eff => eff.Item1?.Effect is ConstEffectBuff) ||

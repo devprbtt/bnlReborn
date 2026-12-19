@@ -66,16 +66,37 @@ public partial class Unit
     public static bool IsHealAttribution(EffectSource? source, Unit? healerPlayer, Unit healed) =>
         HealCredit(source, healerPlayer, healed) is not null;
 
-    public void SendHealAttribution(Unit credit, float amount, Key? sourceKey, float? scoreAmount = null, string? healingReason = null)
+    public void SendHealAttribution(Unit credit, float amount, Key? sourceKey, float? scoreAmount = null, string? healingReason = null, EffectSource? origin = null)
     {
         if (amount <= 0) return;
+        RecordHealCredit(credit, amount, sourceKey, scoreAmount, healingReason);
+        if (origin is UnitSource { Unit.UnitCard.Id: "unit_projectile_djinn_heavy_orb" or "unit_projectile_djinn_heavy_orb_speed_ball" })
+            SendHealIndicator(credit, amount, sourceKey, GenieHealingAura, OrbSlot);
+        else
+            SendHealIndicator(credit, amount, sourceKey);
+    }
+
+    private void RecordHealCredit(Unit credit, float amount, Key? sourceKey, float? scoreAmount, string? healingReason)
+    {
         if (PlayerId != null && credit.PlayerId is { } creditId)
             _updater.OnPlayerHealing?.Invoke(creditId, sourceKey ?? credit.Key, healingReason, amount);
         if (credit.PlayerId != null && PlayerId != null && credit.PlayerId != PlayerId &&
             credit.Team == Team && Team != TeamType.Neutral)
             credit.ReportActionScore(ScoreSourceId(sourceKey).StartsWith("ability_eliza_miracle_cure", StringComparison.Ordinal) ? "Miracle cure" : "Healing", scoreAmount ?? amount, GetMidpoint(), Id);
-        _updater.OnImpactOccur(GetMidpoint(), new Vector3(amount, 0, 0), false, credit, sourceKey, null, [Id]);
     }
+
+    // A station supersedes both slots. Kill Thrill and Genie orbs can coexist.
+    private const uint ThrillSlot = 1, OrbSlot = 2;
+    private void SendHealIndicator(Unit credit, float amount, Key? sourceKey, Key? effect = null, uint slots = 0)
+    {
+        // Two exact 16-bit halves. Y=0 is reserved for independent, instantaneous heals.
+        var shot = new Vector3(amount, 0, 0);
+        if (effect is { } group) shot = new Vector3(amount, 1 + (group.Hash >> 16) + (slots << 16), group.Hash & 0xffff);
+        _updater.OnImpactOccur(GetMidpoint(), shot, false, credit, sourceKey, null, [Id]);
+    }
+
+    // Keep the displayed origin stable when another aura joins an existing effect.
+    private Dictionary<Key, uint>? _regenIndicators;
 
     // Splits one regeneration tick across every active regeneration effect by its rate, and each effect's
     // share evenly across the players whose auras or abilities applied it (two heal stations, or a station
@@ -83,31 +104,61 @@ public partial class Unit
     private void AttributeRegen(BuffType buffKey, float healAmount, float enemyDamageCredit)
     {
         var shares = RegenShares(buffKey)
-            .Select(s => (s.Source, Weight: this.HealthGainAmount(s.Weight, StationHealing.IsStation(s.Source) ? 1 : 0)))
+            .Select(s => (s.Effect, s.Source, Weight: this.HealthGainAmount(s.Weight, StationHealing.IsStation(s.Source) ? 1 : 0)))
             .ToList();
         var total = shares.Sum(s => s.Weight);
         if (total <= 0) return;
-        foreach (var (source, weight) in shares)
+        _regenIndicators ??= new();
+        foreach (var group in shares.GroupBy(s => s.Effect))
         {
-            var share = healAmount * weight / total;
-            var healer = source?.Impact?.CasterPlayerId is { } playerId ? _updater.GetPlayerFromPlayerId(playerId) : null;
-            var credit = HealCredit(source, healer, this);
-            Healed(share, source, credit, enemyDamageCredit * weight / total);
-            if (source != null && credit != null)
+            var slots = group.Key == CatalogueHelper.KillThrillRegenKey ? ThrillSlot : 0u;
+            if (group.Key == CatalogueHelper.GenericRegenKey)
             {
-                var sourceKey = source.Impact?.SourceKey;
-                if (sourceKey == null || sourceKey == CatalogueHelper.DefaultSource)
-                    sourceKey = (source as UnitSource)?.Unit.Key;
-                SendHealAttribution(credit, share, sourceKey, enemyDamageCredit * weight / total);
-                ApplyBrainsRecovery(share, source, healer ?? credit);
+                if (HasHealthStationRegen()) slots = ThrillSlot | OrbSlot;
+                else if (ActiveEffects.Any(e => e.Key == CatalogueHelper.PickupRegenKey)) slots = ThrillSlot;
             }
+            Unit? shown = null;
+            Key? shownKey = null;
+            var displayedAmount = 0f;
+            _regenIndicators.TryGetValue(group.Key, out var previous);
+            foreach (var (_, source, weight) in group)
+            {
+                var share = healAmount * weight / total;
+                var healer = source?.Impact?.CasterPlayerId is { } playerId ? _updater.GetPlayerFromPlayerId(playerId) : null;
+                var credit = HealCredit(source, healer, this);
+                Healed(share, source, credit, enemyDamageCredit * weight / total);
+                if (credit == null && source is UnitSource { Unit.PickupUnitData: not null } pickup)
+                {
+                    // No score credit for pickups. Their HUD attribution still replaces suppressed regen.
+                    displayedAmount += share;
+                    if (shown == null || pickup.Unit.Id == previous) shown = pickup.Unit;
+                }
+                if (source != null && credit != null)
+                {
+                    var sourceKey = source.Impact?.SourceKey;
+                    if (sourceKey == null || sourceKey == CatalogueHelper.DefaultSource)
+                        sourceKey = (source as UnitSource)?.Unit.Key;
+                    if (share <= 0) continue;
+                    RecordHealCredit(credit, share, sourceKey, enemyDamageCredit * weight / total, null);
+                    ApplyBrainsRecovery(share, source, healer ?? credit);
+                    displayedAmount += share;
+                    if (shown == null || credit.Id == previous)
+                    {
+                        shown = credit;
+                        shownKey = sourceKey;
+                    }
+                }
+            }
+            if (shown == null || displayedAmount <= 0) continue;
+            _regenIndicators[group.Key] = shown.Id;
+            SendHealIndicator(shown, displayedAmount, shownKey, group.Key, slots);
         }
     }
 
     // Brains II: every regeneration tick from a Brains healer counts as their healing landing, full health or not.
     private void SupplyLineFromRegen(BuffType buffKey)
     {
-        foreach (var (source, _) in RegenShares(buffKey))
+        foreach (var (_, source, _) in RegenShares(buffKey))
         {
             if (source is null) continue;
             var healer = source.Impact?.CasterPlayerId is { } playerId ? _updater.GetPlayerFromPlayerId(playerId) : null;
@@ -115,11 +166,14 @@ public partial class Unit
         }
     }
 
-    private List<(EffectSource? Source, float Weight)> RegenShares(BuffType buffKey)
+    private List<(Key Effect, EffectSource? Source, float Weight)> RegenShares(BuffType buffKey)
     {
-        var shares = new List<(EffectSource? Source, float Weight)>();
+        var shares = new List<(Key Effect, EffectSource? Source, float Weight)>();
         foreach (var effect in ActiveEffects)
         {
+            // Match ExtractBuffs: suppressed regeneration contributes neither a tick nor an indicator.
+            if (buffKey == BuffType.HealthRegen && effect.Key == CatalogueHelper.KillThrillRegenKey &&
+                HasPickupOrStationRegen(ActiveEffects.Select(e => e.Key).ToList())) continue;
             if (effect.Card?.Effect is not ConstEffectBuff { Buffs: { } buffs } ||
                 !buffs.TryGetValue(buffKey, out var rate) || rate <= 0)
             {
@@ -136,7 +190,7 @@ public partial class Unit
                 : [null];
             foreach (var source in byPlayer)
             {
-                shares.Add((source, rate / byPlayer.Count));
+                shares.Add((effect.Key, source, rate / byPlayer.Count));
             }
         }
         return shares;
