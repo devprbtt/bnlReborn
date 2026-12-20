@@ -328,7 +328,11 @@ public sealed class BotGrid(MapBinary map, TeamType team)
         int x = (int)MathF.Floor(p.X), y = (int)MathF.Floor(p.Y), z = (int)MathF.Floor(p.Z);
         if (!Inside(x, y, z)) return y >= 0 && y < map.SizeY;   // the map's sides and floor; open sky above
         var block = map[x, y, z];
-        if (block.IsAir || !block.IsSolid) return false;
+        if (block.IsAir) return false;
+        // A falling torpedo rests on mud. Its drill must be able to clear that
+        // support even though players can walk through it.
+        if (!block.IsSolid)
+            return block.Card.InsideScreenEffect == BlockInsideScreenEffectType.Mud && !block.Card.PassableBlockFalling;
         if (block.Card.IsVisualSlope && block.VData != 0) return SlopeSolid.Contains(block.VData, new Vector3(x, y, z), p);
         return true;
     }

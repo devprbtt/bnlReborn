@@ -439,6 +439,25 @@ Quaternion IntoPlusX()
     }
     throw new Exception("no rotation points the drill along +x");
 }
+// Mud catches a falling drill. A downward torpedo must bore through it
+// instead of repeatedly being snapped back to the same surface.
+var mud = Databases.Catalogue.GetCard<CardBlock>(Catalogue.Key("block_mud"))!;
+Check(!mud.Solid && !mud.PassableBlockFalling, "mud supports falling devices but is walkable");
+var mudTop = new Vector3(ox + 6.5f, oy + 1.5f, oz + .5f);
+var vertical = OnZone(() =>
+{
+    SetBlock(ox + 6, oy, oz, mud.BlockId, 0);
+    var u = (Unit)Call("CreateUnit", torpedoCard, ZoneTransformHelper.ToZoneTransform(mudTop, Quaternion.Identity), owner, null, false, true)!;
+    u.IsActive = true;
+    return u;
+});
+Check(grid.FirstDrillStop(mudTop, mudTop - Vector3.UnitY) != null, "drill ray hits mud");
+for (var tick = 0; tick < 80 && !vertical.IsDead; tick++)
+    OnZone(() => { Call("StepBotDeviceFalls", .05f); Call("StepBotDeviceWeapons", .05f); return true; });
+Check(mb[ox + 6, oy, oz].IsAir, "downward torpedo clears mud");
+Check(vertical.IsDead || vertical.Transform.Position.Y < mudTop.Y - 1, "torpedo cannot remain trapped in mud");
+OnZone(() => { if (!vertical.IsDead) Call("RemoveUnit", vertical.Id, "fixture"); Clear(ox + 6, oy, oz); return true; });
+
 string RunTorpedo(string name, ushort vdata, int thickness)
 {
     var wallX = ox + 6;
