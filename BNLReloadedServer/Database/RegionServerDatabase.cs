@@ -1526,15 +1526,20 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
                     GetPlayerService(playerId)?.SendNotification(new NotificationZeus {Text="A squad member has an unfinished match or an abandonment cooldown."});
                     return;
                 }
+                var party = new List<(uint, Guid, Rating, ulong?, IServiceMatchmaker)>();
                 foreach (var pId in squad.GetPlayers())
                 {
                     if (!UserConnected(pId, out var pInfo) || _playerDatabase.GetPlayerDataNoWait(pId) is not { } pData ||
                         _playerDatabase.IsBanned(pId) ||
                         !GetService<IServiceMatchmaker>(pInfo.Guid, ServiceId.ServiceMatchmaker, out var matchmaker))
-                        continue;
+                    {
+                        serviceMatchmaker.SendQueueLeft(playerId);
+                        return;
+                    }
 
-                    _matchmaker.AddPlayer(gameModeKey, pId, pInfo.Guid, pData.Rating, pInfo.SquadId, matchmaker);
+                    party.Add((pId, pInfo.Guid, pData.Rating, pInfo.SquadId, matchmaker));
                 }
+                _matchmaker.AddParty(gameModeKey, party);
             }
             else
             {

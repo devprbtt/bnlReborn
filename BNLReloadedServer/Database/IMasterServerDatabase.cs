@@ -35,6 +35,7 @@ public interface IMasterServerDatabase
     public Task<List<ArchivedMatchRecord>> GetPlayerCompletedMatches(uint playerId,int limit,long? before);
     public Task<List<ArchivedMatchRecord>> GetCompletedMatches(int limit, long? before);
     public Task<ArchivedMatchDetail?> GetCompletedMatch(string matchId);
+    public ServerTypes.QueuePriorityStore QueuePriority { get; }
     public Task<ReputationView?> GetReputation(uint playerId);
     public Task<LifetimeProfileStats> GetLifetimeProfileStats(uint playerId);
     public Task<CasualHeroBanSummary> GetCasualHeroBans(long since);

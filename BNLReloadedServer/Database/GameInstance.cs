@@ -676,6 +676,19 @@ public partial class GameInstance : IGameInstance
         return true;
     }
 
+    private void ConsumeQueueProtection(IEnumerable<uint> players)
+    {
+        if (GameInitiator is not MatchmakerInitiator match || match is BNLReloadedServer.Clans.ClanFightInitiator ||
+            !PersonalMmr.Public(match.GetGameMode()) || HasEnded == true) return;
+        try
+        {
+            Databases.MasterServerDatabase.QueuePriority.PlayedAsync(players.Where(id =>
+                match.HasParticipated(id) && !match.IsPlayerSpectator(id)))
+                .ObserveFailure(LogCat.Match, "Failed to clear queue protection after joining play");
+        }
+        catch (Exception ex) { Log.Error(LogCat.Match, "Failed to consume queue protection", ex); }
+    }
+
     private void BeginGame()
     {
         if (IsStarted || _connectedUsers.Values.Any(user => user.TimeAssaultReadyToken.HasValue)) return;
@@ -684,6 +697,7 @@ public partial class GameInstance : IGameInstance
         Lobby?.StartGame();
         StartedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         IsStarted = true;
+        ConsumeQueueProtection(_connectedUsers.Where(p=>p.Value.LoadStage==ZoneLoadStage.Finished).Select(p=>p.Key));
         BNLReloadedServer.ControlPanel.ControlPanelEvents.Publish(BNLReloadedServer.ControlPanel.ControlPanelEvent.Activity);
     }
 
@@ -819,6 +833,7 @@ public partial class GameInstance : IGameInstance
                         }
 
                         Zone?.JoinedInProgress(playerId, zoneService);
+                        ConsumeQueueProtection([playerId]);
                         if (_pendingReconnectAnnouncements.TryRemove(playerId, out _) &&
                             HasEnded != true && !IsPlayerSpectator(playerId))
                             ChatRooms.BothTeamsRoom.SendServiceMessage("<PLAYER> has reconnected", false,

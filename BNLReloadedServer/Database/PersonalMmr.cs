@@ -158,7 +158,7 @@ public static class PersonalMmr
             var teams=new[]{winner,winner==TeamType.Team1?TeamType.Team2:TeamType.Team1}.Select(t=>selected.Where(p=>Team(p)==t)
                 .ToDictionary(p=>new Player<uint>(p.PlayerId, originalsOnly || p.PlayerId==forceFullPlayer || (Original(p) && !Abandoned(m,p) && p.Presences.Any(s=>s.LeaveKind==MatchLeaveKind.Disconnect)) ? 1 : Math.Clamp(Seconds(m,p)/Math.Max(1,(m.EndedAt-(m.ActiveStartedAt??m.StartedAt))/1000d),.01,1),1),p=>ratings[p.PlayerId])).ToArray();
             if(teams.Any(t=>t.Count==0))return [];
-            return TrueSkillCalculator.CalculateNewRatings(Databases.DefaultGameInfo,teams,1,2).ToDictionary(x=>x.Key.Id,x=>x.Value);
+            return MatchRatings.Update(teams).ToDictionary(x=>x.Key.Id,x=>x.Value);
         }
         // Initial roster is frozen for abandonment: later departures cannot cheapen a quitter's loss.
         var loss1=Outcome(TeamType.Team2,true); var loss2=Outcome(TeamType.Team1,true);

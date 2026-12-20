@@ -27,6 +27,29 @@ CompletedMatchRecord Match()=>new(){MatchId=Guid.NewGuid().ToString(),RatingVers
 Dictionary<uint,Rating> Ratings(CompletedMatchRecord m)=>m.Players.ToDictionary(p=>p.PlayerId,p=>new Rating(25,3));
 List<MmrAward> Calc(CompletedMatchRecord m)=>PersonalMmr.Calculate(m,Ratings(m));
 var normal=Match();var normalAwards=Calc(normal);
+var mixed=Ratings(normal);
+foreach(var id in mixed.Keys.ToArray()) mixed[id]=new Rating(25,id%2==0?.65:Databases.DefaultSd);
+var equalAwards=PersonalMmr.Calculate(normal,mixed);
+Check(equalAwards.Zip(normalAwards).All(pair=>Math.Abs(pair.First.Delta-pair.Second.Delta)<1e-10),
+    "own, teammate and opponent confidence cannot affect MMR");
+Check(equalAwards[0].Deviation!=equalAwards[1].Deviation,"confidence is still tracked independently");
+using (var db = new SQLiteConnection(":memory:"))
+{
+    LeagueSeasons.CreateTables(db);
+    var season = new LeagueSeasonRecord { Id="test" };
+    var rankedMatch=Match();
+    rankedMatch.GameModeKey=new Key("game_mode_ranked");
+    db.Insert(new LeaguePlayerRecord{PlayerId=2,PlacedAt=1,PlacementGames=5});
+    db.Insert(new LeagueStandingRecord{PlayerId=2,SeasonId=season.Id,Mean=25,Deviation=.65});
+    LeagueSeasons.RecordPersonalMatch(db,season,rankedMatch,mixed,[]);
+    var rows=db.Table<LeagueStandingRecord>().ToList().ToDictionary(row=>row.PlayerId);
+    Check(Math.Abs(rows[1].Mean-rows[2].Mean)<1e-9 && Math.Abs(rows[1].Mean-25-normalAwards[0].Delta)<1e-9,
+        "ranked first placement and established winner receive the same normal award");
+    Check(db.Find<LeaguePlayerRecord>(1L).PlacementGames==1,"placement progress still advances");
+}
+var upset=Ratings(normal);
+upset[1]=new Rating(20,3);
+Check(PersonalMmr.Calculate(normal,upset)[0].Delta>normalAwards[0].Delta,"upsets still award more MMR");
 Check(normalAwards.Take(4).All(a=>a.Delta>0)&&normalAwards.Skip(4).All(a=>a.Delta<0),"outcome signs");
 foreach(var reason in new[]{MatchLeaveKind.Quit,MatchLeaveKind.Inactivity,MatchLeaveKind.Disconnect})
 foreach(ulong left in new ulong[]{1000001,1600000,2199999})

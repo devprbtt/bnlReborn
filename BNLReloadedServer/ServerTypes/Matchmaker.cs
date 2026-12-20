@@ -60,6 +60,7 @@ public class Matchmaker(AsyncTaskTcpServer server)
         public Key? MatchGameModeKey { get; set; }
         // Team size of the pending pop. The automatic Casual pool can pop 5v5 under the 4v4 Casual card.
         public int? MatchPlayersPerTeam { get; set; }
+        public List<PlayerQueueData> PendingSkips { get; set; } = [];
         public ulong? ConfTime { get; set; }
 
         public CardGameMode GameModeCard => Databases.Catalogue.GetCard<CardGameMode>(GameModeKey)
@@ -166,39 +167,44 @@ public class Matchmaker(AsyncTaskTcpServer server)
     public void AddPlayer(Key gameModeKey, uint playerId, Guid guid, Rating rating, ulong? squadId,
         IServiceMatchmaker matchmakerService, Key? requestedGameModeKey = null)
     {
-        if (MmrQueueGuard.Blocked(playerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
-        { matchmakerService.SendQueueLeft(playerId); return; }
+        AddParty(gameModeKey, [(playerId, guid, rating, squadId, matchmakerService)], requestedGameModeKey);
+    }
 
+    internal void AddParty(Key gameModeKey,
+        List<(uint Id, Guid Guid, Rating Rating, ulong? Squad, IServiceMatchmaker Service)> members,
+        Key? requestedGameModeKey = null)
+    {
+        if (members.Count==0) return;
+        var now=DateTimeOffset.Now;
+        if (members.Any(m=>MmrQueueGuard.Blocked(m.Id, now.ToUnixTimeMilliseconds())))
+        {
+            foreach (var m in members) m.Service.SendQueueLeft(m.Id);
+            return;
+        }
         requestedGameModeKey ??= gameModeKey;
         gameModeKey = NormalizeQueueKey(gameModeKey);
-        if (!_queues.ContainsKey(gameModeKey))
-        {
-            StartQueue(gameModeKey);
-        }
-
+        if (!_queues.ContainsKey(gameModeKey)) StartQueue(gameModeKey);
         if (!_queues.TryGetValue(gameModeKey, out var queue)) return;
-        queue.Players.RemoveAll(p => p.PlayerId == playerId);
-        queue.Players.Add(new PlayerQueueData(playerId, guid, rating, DateTimeOffset.Now, squadId,
-            requestedGameModeKey.Value));
-        queue.LastJoinTime = DateTimeOffset.Now;
-        queue.Sender.Subscribe(guid);
-        matchmakerService.SendMatchmakerUpdate(new MatchmakerUpdate
+
+        // A party arriving at nine waiting players must be considered as a whole.
+        lock (queue.QueueCheckLock)
         {
-            State = new MatchmakerState
+            foreach (var m in members)
             {
-                State = MatchmakerStateType.InQueue,
-                QueueGameMode = gameModeKey
+                queue.Players.RemoveAll(p => p.PlayerId == m.Id);
+                queue.Players.Add(new PlayerQueueData(m.Id, m.Guid, m.Rating, now, m.Squad, requestedGameModeKey.Value));
+                queue.Sender.Subscribe(m.Guid);
+                m.Service.SendMatchmakerUpdate(new MatchmakerUpdate
+                {
+                    State = new MatchmakerState { State = MatchmakerStateType.InQueue, QueueGameMode = gameModeKey }
+                });
             }
-        });
-
-        SendQueueUpdate(queue.ServiceMatchmaker, new MatchmakerUpdate
-        {
-            PlayersInQueue = queue.Players.Count
-        });
-
-        QueueCheck(queue);
+            queue.LastJoinTime = now;
+            SendQueueUpdate(queue.ServiceMatchmaker, new MatchmakerUpdate { PlayersInQueue = queue.Players.Count });
+            QueueCheckLocked(queue);
+        }
         QueueChanged();
-        Databases.RegionServerDatabase.WaitingArenaQueueChanged(playerId, true);
+        foreach (var m in members) Databases.RegionServerDatabase.WaitingArenaQueueChanged(m.Id, true);
     }
 
     public void RemovePlayer(uint playerId, IServiceMatchmaker? matchmakerService)
@@ -373,6 +379,7 @@ public class Matchmaker(AsyncTaskTcpServer server)
                 return;
 
             queue.IsPop = PopStatus.Match;
+            queue.PendingSkips = [];
             var balance = queue.Players.Count == 1 ? [[queue.Players.First()], []] : DoQueueBalance(queue, true);
 
             if (balance == null)
@@ -396,6 +403,7 @@ public class Matchmaker(AsyncTaskTcpServer server)
                 }
             });
 
+            StartSelectedGame(queue, queue.GameModeCard, null);
             foreach (var p in queue.Team1.Union(queue.Team2))
             {
                 RemovePlayer(p.PlayerId, null);
@@ -403,8 +411,7 @@ public class Matchmaker(AsyncTaskTcpServer server)
 
             queue.AcceptVotes1.Clear();
             queue.MatchSender1.UnsubscribeAll();
-            Databases.RegionServerDatabase.StartGameFromMatchmaker(queue.GameModeCard, queue.Team1.ToList(),
-                queue.Team2.ToList());
+
             queue.Team1.Clear();
             queue.Team2.Clear();
             queue.Team1 = null;
@@ -516,7 +523,31 @@ public class Matchmaker(AsyncTaskTcpServer server)
         var playersForQueue = Math.Min((queue.Players.Count >> 1) << 1,
             (playersPerTeam ?? queue.GameModeCard.PlayersPerTeam) * 2);
         var players = queue.Players.ToList();
+        queue.PendingSkips = [];
         if (players.Count == 0) return null;
+
+        int size = playersPerTeam ?? queue.GameModeCard.PlayersPerTeam;
+        if (size is 4 or 5 && players.Count > size*2 && AutomaticPublicQueuePolicy.IsPublicMode(queue.GameModeCard))
+        {
+            // A smaller follow-up Casual match honours an existing flag but never ranks by REP.
+            Dictionary<uint, QueuePriority> priority;
+            try
+            {
+                priority = Databases.MasterServerDatabase.QueuePriority.Snapshot(players.Select(p=>p.PlayerId), size==5);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(LogCat.Match, "Queue priority unavailable, retrying on next check", ex);
+                return null;
+            }
+            if (size==5 || priority.Values.Any(p=>p.SkippedAt.HasValue))
+            {
+                var teams = ReputationQueue.Select(players, size, priority, SquadBoost);
+                if (teams != null && size==5)
+                    queue.PendingSkips = players.Except(teams.SelectMany(t=>t)).ToList();
+                return teams;
+            }
+        }
 
         var groupings = players.Where(p => p.SquadId is not null)
             .GroupBy(p => p.SquadId, p => p, (_, squadMembers) =>
@@ -922,6 +953,21 @@ public class Matchmaker(AsyncTaskTcpServer server)
         QueueChanged();
     }
 
+    private static void StartSelectedGame(QueueData queue, CardGameMode mode, int? size)
+    {
+        var skipped = queue.PendingSkips;
+        queue.PendingSkips = [];
+        if (!Databases.RegionServerDatabase.StartGameFromMatchmaker(mode, queue.Team1!.ToList(), queue.Team2!.ToList(), size)
+            || skipped.Count == 0) return;
+        // Only mark people actually passed over. Late arrivals and players who left during
+        // confirmation were not waiting for this roster when it was committed.
+        try
+        {
+            Databases.MasterServerDatabase.QueuePriority.Skipped(skipped.Intersect(queue.Players).Select(p=>p.PlayerId));
+        }
+        catch (Exception ex) { Log.Error(LogCat.Match, "Failed to save queue protection", ex); }
+    }
+
     private async Task HandleQueueVote(QueueData queue, PlayerQueueData player, bool vote, IServiceMatchmaker? serviceMatchmaker)
     {
         switch (queue.IsPop)
@@ -931,6 +977,7 @@ public class Matchmaker(AsyncTaskTcpServer server)
                 if (!vote)
                 {
                     queue.IsPop = PopStatus.PopFailed;
+                    queue.PendingSkips = [];
                     QueueChanged();
                     queue.QueueTimer?.Stop();
                     queue.QueueTimer?.Dispose();
@@ -999,8 +1046,7 @@ public class Matchmaker(AsyncTaskTcpServer server)
                             }
                         });
 
-                        Databases.RegionServerDatabase.StartGameFromMatchmaker(matchGameMode, queue.Team1.ToList(),
-                            queue.Team2.ToList(), matchTeamSize);
+                        StartSelectedGame(queue, matchGameMode, matchTeamSize);
                         foreach (var p in queue.Team1.Union(queue.Team2))
                         {
                             RemovePlayer(p.PlayerId, null);
@@ -1254,6 +1300,7 @@ public class Matchmaker(AsyncTaskTcpServer server)
                     return;
             }
 
+            queue.PendingSkips = [];
             queue.ConfTime = null;
             queue.MatchGameModeKey = null;
             queue.MatchPlayersPerTeam = null;

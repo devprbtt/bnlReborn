@@ -22,6 +22,7 @@ public class MasterServerDatabase : IMasterServerDatabase
     private readonly Lock _regionServersLock = new();
     private readonly ConcurrentDictionary<string, int> _regionPlayerCounts = new();
     private readonly SQLiteAsyncConnection _playerDb;
+    public QueuePriorityStore QueuePriority { get; }
 
     private readonly SemaphoreSlim _asyncLock = new(1, 1);
 
@@ -42,6 +43,8 @@ public class MasterServerDatabase : IMasterServerDatabase
         EnsureMatchArchiveColumns().Wait();
         _playerDb.RunInTransactionAsync(MmrLedger.CreateTables).Wait();
         _playerDb.RunInTransactionAsync(Reputation.CreateTables).Wait();
+        _playerDb.CreateTableAsync<QueueSkip>().Wait();
+        QueuePriority = new QueuePriorityStore(_playerDb);
         foreach(var ban in _playerDb.Table<MmrQueuePenalty>().ToListAsync().Result)
             MmrQueueGuard.Ban(ban.PlayerId,ban.Until);
         _playerDb.ExecuteAsync("CREATE INDEX IF NOT EXISTS IX_MatchPlayers_Player ON MatchPlayers(player_id)").Wait();
@@ -1286,7 +1289,7 @@ public class MasterServerDatabase : IMasterServerDatabase
             var loserRatings = loserPlayers.ToDictionary(k => new Player<uint>(k.PlayerId), v => v.Rating);
 
             var newRatings =
-                TrueSkillCalculator.CalculateNewRatings(Databases.DefaultGameInfo, [winnerRatings, loserRatings], 1, 2);
+                MatchRatings.Update([winnerRatings, loserRatings]);
             if (ranked)
             {
                 // The league rating moves separately; placements start from the hidden rating before this match.

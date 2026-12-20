@@ -64,11 +64,8 @@ public static class LeagueRules
     public const double ResetBuffer = 1.0;
     // Bronze has no floor; its players restart here.
     public const double BronzeReset = 15.0;
-    // Reset uncertainty: enough for a fresh season to move, not so much that one game swings a tier.
+    // Confidence metadata only. Placement games use the same base updates as every other game.
     public const double ResetDeviation = 3.0;
-    // Placement games move the rating twice as far, so five games can span Bronze to Masters
-    // (plain TrueSkill from an even start covers only about 2070-2930 MMR in five games).
-    public const double PlacementBoost = 2.0;
     // Placements may reach the top of Masters, never Champions.
     public const double PlacementCap = 34.0 - 0.01;
     // A season standing for players who joined before the league: five rated matches (any mode) counts as placed.
@@ -212,7 +209,7 @@ public static class LeagueSeasons
         }
         var winnerTeam = winners.Distinct().ToDictionary(p => new Player<uint>(p), p => new Rating(rows[p].Mean, rows[p].Deviation));
         var loserTeam = losers.Distinct().ToDictionary(p => new Player<uint>(p), p => new Rating(rows[p].Mean, rows[p].Deviation));
-        var updated = TrueSkillCalculator.CalculateNewRatings(Databases.DefaultGameInfo, [winnerTeam, loserTeam], 1, 2);
+        var updated = MatchRatings.Update([winnerTeam, loserTeam]);
         var changed = new List<uint>();
         foreach (var (player, rating) in updated)
         {
@@ -220,8 +217,7 @@ public static class LeagueSeasons
             if (excluded.Contains(playerId)) continue;
             var row = rows[playerId];
             var league = db.Find<LeaguePlayerRecord>((long)playerId) ?? new LeaguePlayerRecord { PlayerId = playerId };
-            var boost = league.PlacedAt == null ? LeagueRules.PlacementBoost : 1.0;
-            row.Mean += (rating.Mean - row.Mean) * boost; row.Deviation = rating.StandardDeviation;
+            row.Mean = rating.Mean; row.Deviation = rating.StandardDeviation;
             row.Games++; if (winners.Contains(playerId)) row.Wins++;
             row.UpdatedAt = now.ToUnixTimeMilliseconds();
             if (league.PlacedAt == null)
@@ -261,8 +257,7 @@ public static class LeagueSeasons
         {
             var row=rows[a.PlayerId];
             var league=db.Find<LeaguePlayerRecord>((long)a.PlayerId)??new LeaguePlayerRecord {PlayerId=a.PlayerId};
-            var boost=league.PlacedAt is null?LeagueRules.PlacementBoost:1;
-            row.Mean+=a.Delta*boost; row.Deviation=a.Deviation; row.Games++;
+            row.Mean+=a.Delta; row.Deviation=a.Deviation; row.Games++;
             if(match.Winner==PersonalMmr.Team(match.Players.Single(p=>p.PlayerId==a.PlayerId)))row.Wins++;
             row.UpdatedAt=(long)match.EndedAt;
             if(league.PlacedAt is null)

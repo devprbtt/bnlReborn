@@ -26,7 +26,7 @@ public static class LeagueTests
         var resets = new[] { 47.56, 31.2, 26.0, 20.5, 9.0 }.Select(m => LeagueRules.Points(LeagueRules.SoftReset(m, 1.0).Mean)).ToArray();
         Check(resets.SequenceEqual([3500, 3000, 2500, 1900, 1500]), "a new season restarts each tier 100 MMR above its floor (Bronze at 1500): " + string.Join(", ", resets));
         Check(LeagueRules.SoftReset(26, 1.2).StandardDeviation == LeagueRules.ResetDeviation && LeagueRules.SoftReset(26, 5).StandardDeviation == 5,
-            "a reset restores enough uncertainty for the new season to move");
+            "a reset updates confidence metadata");
         var dec = LeagueRules.SeasonAt(new DateTimeOffset(2026, 12, 31, 23, 59, 0, TimeSpan.Zero));
         Check(dec.Id == "2026-12" && DateTimeOffset.FromUnixTimeMilliseconds(dec.End) == new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero),
             "seasons are calendar months in UTC, across the year boundary");
@@ -37,9 +37,9 @@ public static class LeagueTests
         int losses = 0; var me = LeagueRules.SoftReset(26, 1);
         while (LeagueRules.TierOf(me.Mean) == LeagueTier.Gold && losses < 20)
         {
-            var winners = team.ToDictionary(i => new Player<int>(100 + i), _ => new Rating(25.5, 3));
-            var losers = team.ToDictionary(i => new Player<int>(i), i => i == 0 ? me : new Rating(25.5, 3));
-            me = TrueSkillCalculator.CalculateNewRatings(Databases.DefaultGameInfo, [winners, losers], 1, 2).First(r => r.Key.Id == 0).Value;
+            var winners = team.ToDictionary(i => new Player<uint>((uint)(100 + i)), _ => new Rating(25.5, 3));
+            var losers = team.ToDictionary(i => new Player<uint>((uint)i), i => i == 0 ? me : new Rating(25.5, 3));
+            me = MatchRatings.Update([winners, losers]).First(r => r.Key.Id == 0).Value;
             losses++;
         }
         Console.WriteLine("INFO a reset Gold player is demoted after " + losses + " straight even losses");
@@ -96,6 +96,14 @@ public static class LeagueTests
             var excluded = game == 4 ? new HashSet<uint> { 14 } : new HashSet<uint>();
             if (game == 4) Check(db.Find<LeaguePlayerRecord>(10L) is { PlacementGames: 4, PlacedAt: null }, "four placement games do not place a player");
             LeagueSeasons.RecordMatch(db, season, team, Fresh(game, 0), excluded, all, now);
+            if (game == 0)
+            {
+                var result = db.Table<LeagueStandingRecord>().First(r => r.PlayerId == 10);
+                var baseline = MatchRatings.Update([team.ToDictionary(id=>new Player<uint>(id),_=>new Rating(25,1)),
+                    Fresh(game,0).ToDictionary(id=>new Player<uint>(id),_=>new Rating(25,1))]);
+                Check(Math.Abs(result.Mean-baseline.Single(r=>r.Key.Id==10).Value.Mean)<1e-9,
+                    "first placement uses normal established-player points");
+            }
             LeagueSeasons.RecordMatch(db, season, Fresh(game, 1), opponents, new HashSet<uint>(), all, now);
         }
         Check(db.Find<LeaguePlayerRecord>(10L)?.PlacedAt != null && db.Find<LeaguePlayerRecord>(14L)!.PlacementGames == 4,
@@ -104,8 +112,8 @@ public static class LeagueTests
         Check(placedRow.Mean <= LeagueRules.PlacementCap && LeagueRules.TierOf(placedRow.Mean) <= LeagueTier.Masters && placedRow.Games == 5 && placedRow.Wins == 5,
             "placements top out at Masters (" + LeagueRules.Points(placedRow.Mean) + ")");
         var loser = db.Table<LeagueStandingRecord>().First(r => r.PlayerId == 20);
-        Check(db.Find<LeaguePlayerRecord>(20L)?.PlacedAt != null && LeagueRules.TierOf(loser.Mean) == LeagueTier.Bronze,
-            "five straight losses place a player in Bronze (" + LeagueRules.Points(loser.Mean) + ")");
+        Check(db.Find<LeaguePlayerRecord>(20L)?.PlacedAt != null && loser.Mean < 25 && Math.Abs(loser.Mean + placedRow.Mean - 50) < .00001,
+            "five losses mirror five equivalent wins without placement inflation (" + LeagueRules.Points(loser.Mean) + ")");
         // A newcomer whose hidden rating is already Champions-level still places no higher than Masters.
         var strong = Enumerable.Range(200, 5).Select(i => (uint)i).ToList();
         var strongRatings = Hidden(Enumerable.Range(200, 60).Select(i => ((uint)i, i < 205 ? 36.0 : 36.0)).ToArray());

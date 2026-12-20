@@ -7,7 +7,7 @@ public static class Databases
     public const double DefaultMean = 15.0;
     public const double DefaultSd = 25.0 / 3.0;
     public const double DefaultBeta = 25.0 / 6.0;
-    public const double DefaultDynamicFactor = 1.0 / 12.0;
+    public const double DefaultDynamicFactor = 0;
 
     public static string BaseFolderPath { get; } = Directory.GetCurrentDirectory();
     public static string ConfigsFolderPath { get; } = Path.Combine(BaseFolderPath, "Configs");
