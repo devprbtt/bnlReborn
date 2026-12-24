@@ -1097,6 +1097,9 @@ public partial class GameZone
                     }
                     else
                     {
+                        if (force > 0 || midairForce > 0)
+                            RecordLaunch(unit, unitSource?.CombatOwnerPlayerId ?? impactData.CasterPlayerId,
+                                null, Environment.TickCount64);
                         SendManeuver(unit.Id, knockback);
                     }
                 }
@@ -1631,6 +1634,7 @@ public partial class GameZone
     private void UnitIsKilled(Unit target, ImpactData impact, bool mining = false)
     {
         if(target.AdminSpectatorEntity && target.PlayerId is {} spectator){EndAdminSpectator(spectator);return;}
+        impact = ResolveLaunchKill(target, impact, Environment.TickCount64);
         // This callback runs just before Unit.IsDead changes. Exclude the victim explicitly
         // so a last-carrier kill restores cube protection before another queued hit.
         if (_conquest?.Attacking == true && target.PlayerId.HasValue && target.Team == _conquest.Attacker)
@@ -2080,7 +2084,10 @@ public partial class GameZone
             return;
         }
         if (!unit.IsBuff(BuffType.Root) || !maneuverPull.Enabled)
+        {
+            RecordPull(unit, maneuverPull);
             SendManeuver(unit.Id, maneuverPull);
+        }
     }
 
     private void OnShower(Unit unit, UnitDataShower shower, Random rand)

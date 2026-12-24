@@ -1340,6 +1340,8 @@ public partial class GameZone
         {
             unit.OnFall(height, force, fallMin, fallMax, true);
         }
+        // A surviving landing ends the launch, including on safe blocks.
+        _launches.Remove(unit);
     }
 
     public void ReceivedPickup(uint playerId, uint pickupId)

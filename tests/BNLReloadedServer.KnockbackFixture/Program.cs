@@ -96,6 +96,32 @@ try
         Check(impact.HitUnits!.Order().SequenceEqual(Hit()), "impact recipients match knockback recipients without allies");
         var maneuver = (ManeuverKnockback)calls.First(c => c.Name == "SendUnitManeuver").Args[1]!;
         Check(maneuver.Force == 20 && maneuver.MidairForce == 12 && maneuver.Origin == origin, "force and origin unchanged");
+        ImpactData Resolve(Key key, long? now = null) => (ImpactData)Call("ResolveLaunchKill", enemy,
+            new ImpactData { SourceKey = key }, now ?? Environment.TickCount64)!;
+        var before = enemy.Transform.Position;
+        Place(enemy, before - Vector3.UnitY);
+        var fall = Resolve(CatalogueHelper.FallSource);
+        Check(fall.CasterPlayerId == caster.PlayerId && fall.CasterUnitId == caster.Id &&
+              fall.SourceKey == CatalogueHelper.FallSource, "enemy knockback credits fall with original cause");
+        Check(Resolve(CatalogueHelper.FallSource).CasterPlayerId == null, "consumed once");
+        Call("OnPull", enemy, new ManeuverPull { Enabled=true, OriginUnitId=caster.Id, Force=12 });
+        Call("OnPull", enemy, new ManeuverPull { Enabled=false });
+        Place(enemy, before);
+        Check(Resolve(CatalogueHelper.LavaSource).CasterPlayerId == caster.PlayerId, "released enemy pull credits lava");
+        void Mark() => Call("RecordLaunch", enemy, caster.PlayerId, null, 100L);
+        Mark();
+        Check(Resolve(CatalogueHelper.FallSource, 120).CasterPlayerId == null, "no displacement");
+        Mark();
+        Place(enemy, before - Vector3.UnitY);
+        Check(Resolve(CatalogueHelper.LavaSource, 3101).CasterPlayerId == null, "expired credit");
+        Mark();
+        Place(enemy, before);
+        Check(Resolve(CatalogueHelper.AcidSource, 150).CasterPlayerId == null, "acid excluded");
+        Mark();
+        Place(enemy, before - Vector3.UnitY);
+        var direct = new ImpactData { SourceKey=CatalogueHelper.FallSource, CasterPlayerId=ally.PlayerId };
+        Check(ReferenceEquals(Call("ResolveLaunchKill",enemy,direct,200L),direct), "direct kill preserved");
+        Place(enemy, before);
         probe.AffectCaster = false; caster.IsRecall = true; Apply(probe);
         Check(Hit().SequenceEqual(new[] { enemy.Id }) && caster.IsRecall, "AffectCaster=false excludes self before interruption");
         probe.AffectCaster = true;
@@ -137,6 +163,20 @@ try
         initiatorField.SetValue(zone, originalInitiator);
 
         // Waiting arena uses per-player combat sides although all wire teams are neutral.
+        Place(enemy, origin);
+        Call("RecordLaunch", enemy, caster.PlayerId, null, Environment.TickCount64);
+        Place(enemy, origin - Vector3.UnitY);
+        Call("ApplyFallDamage", enemy, 0f, false);
+        Check(Resolve(CatalogueHelper.FallSource).CasterPlayerId == null, "safe landing clears pending credit");
+        Call("RecordLaunch", enemy, caster.PlayerId, null, Environment.TickCount64);
+        Place(enemy, origin - Vector3.UnitY * 2);
+        calls.Clear();
+        var lava = enemy.CreateBlankImpactData();
+        lava.SourceKey = CatalogueHelper.LavaSource;
+        enemy.Killed(lava);
+        var feed = (KillInfo)calls.Single(c => c.Name == "SendKill").Args[0]!;
+        Check(feed.Killer == caster.PlayerId && feed.DamageSource == CatalogueHelper.LavaSource &&
+              !feed.Assistants!.Contains(caster.PlayerId!.Value), "real kill feed credits enemy, excludes duplicate assist");
         var ffa = (GameZone)RuntimeHelpers.GetUninitializedObject(typeof(GameZone));
         typeof(GameZone).GetField("_gameInitiator", Hidden)!.SetValue(ffa,
             RuntimeHelpers.GetUninitializedObject(typeof(WaitingArenaInitiator)));
