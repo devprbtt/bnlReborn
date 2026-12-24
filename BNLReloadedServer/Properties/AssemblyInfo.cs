@@ -21,3 +21,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("BNLReloadedServer.MmrFixture")]
 [assembly: InternalsVisibleTo("BNLReloadedServer.ChatModerationFixture")]
 [assembly: InternalsVisibleTo("BNLReloadedServer.TeamVoiceFixture")]
+[assembly: InternalsVisibleTo("BNLReloadedServer.OfficialVideoFixture")]
