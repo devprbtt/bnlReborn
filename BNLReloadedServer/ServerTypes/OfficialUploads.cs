@@ -5,7 +5,7 @@ using BNLReloadedServer.Logging;
 
 namespace BNLReloadedServer.ServerTypes;
 
-public sealed record OfficialVideo(string Id, string Title, long PublishedAt, int DurationSeconds);
+public sealed record OfficialVideo(string Id, string Title, long PublishedAt, int DurationSeconds, bool ExternalOnly);
 
 internal static class OfficialUploads
 {
@@ -19,7 +19,7 @@ internal static class OfficialUploads
     // A real HTTPS parent page supplies the embedding origin. No custom player controls or autoplay.
     internal static string? PlayerPage(string? id, OfficialVideo? current)
     {
-        if (id == null || !IdFormat.IsMatch(id) || id != current?.Id) return null;
+        if (current == null || current.ExternalOnly || id == null || !IdFormat.IsMatch(id) || id != current?.Id) return null;
         return $$$"""
             <!doctype html><html lang="en"><head><meta charset="utf-8">
             <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -83,7 +83,7 @@ internal static class OfficialUploads
         {
             if (!v.TryGetProperty("status",out var status) || !v.TryGetProperty("snippet",out var snippet) ||
                 !v.TryGetProperty("contentDetails",out var details) || v.TryGetProperty("liveStreamingDetails",out _) ||
-                status.GetProperty("privacyStatus").GetString()!="public" || !status.GetProperty("embeddable").GetBoolean() ||
+                status.GetProperty("privacyStatus").GetString()!="public" ||
                 snippet.GetProperty("channelId").GetString()!=Channel || snippet.GetProperty("liveBroadcastContent").GetString()!="none") continue;
             var id = v.GetProperty("id").GetString();
             var title = snippet.GetProperty("title").GetString()?.Trim();
@@ -93,7 +93,7 @@ internal static class OfficialUploads
             try { seconds = checked((int)XmlConvert.ToTimeSpan(details.GetProperty("duration").GetString()!).TotalSeconds); }
             catch (Exception e) when (e is FormatException or OverflowException or ArgumentNullException) { continue; }
             if (seconds>0 && (pick==null || date.ToUnixTimeSeconds()>pick.PublishedAt))
-                pick = new OfficialVideo(id,title,date.ToUnixTimeSeconds(),seconds);
+                pick = new OfficialVideo(id,title,date.ToUnixTimeSeconds(),seconds,!status.GetProperty("embeddable").GetBoolean());
         }
         return pick;
     }
