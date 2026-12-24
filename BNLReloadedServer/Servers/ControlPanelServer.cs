@@ -185,6 +185,19 @@ public sealed class ControlPanelServer : IDisposable
                 return;
             }
 
+            if (method == "GET" && path == "/api/public/video-player")
+            {
+                var html = OfficialUploads.PlayerPage(ctx.Request.QueryString["id"], OfficialUploads.Latest);
+                ctx.Response.Headers["Cache-Control"] = "no-store";
+                if (html == null) { ctx.Response.StatusCode = 404; ctx.Response.Close(); return; }
+                ctx.Response.ContentType = "text/html; charset=utf-8";
+                var bytes = System.Text.Encoding.UTF8.GetBytes(html);
+                ctx.Response.ContentLength64 = bytes.Length;
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+                return;
+            }
+
             if (method == "GET" && path == "/api/public/streams")
             {
                 ctx.Response.Headers["Cache-Control"] = "public, max-age=60";

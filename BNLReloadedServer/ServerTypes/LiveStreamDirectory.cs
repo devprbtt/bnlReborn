@@ -7,7 +7,7 @@ namespace BNLReloadedServer.ServerTypes;
 public record LiveStream(string Platform, string Channel, string Title, int Viewers, string Url, string Thumbnail,
     long StartedAt);
 
-public record LiveStreamSnapshot(long UpdatedAt, LiveStream[] Streams);
+public record LiveStreamSnapshot(long UpdatedAt, LiveStream[] Streams, OfficialVideo? Video = null);
 
 // Who is streaming the game right now, for the client Home page. Twitch is read from the game's category, YouTube
 // from live-video search filtered to titles that name the game. Credentials come from the environment and never
@@ -27,7 +27,7 @@ public static class LiveStreamDirectory
     private static DateTimeOffset _twitchTokenExpires;
 
     public static LiveStreamSnapshot Snapshot => new(Interlocked.Read(ref _updatedAt),
-        Volatile.Read(ref _twitch).Concat(Volatile.Read(ref _youtube)).OrderByDescending(s => s.Viewers).ToArray());
+        Volatile.Read(ref _twitch).Concat(Volatile.Read(ref _youtube)).OrderByDescending(s => s.Viewers).ToArray(), OfficialUploads.Latest);
 
     public static void Start(CancellationToken stop)
     {
@@ -36,6 +36,7 @@ public static class LiveStreamDirectory
         var youtubeKey = Environment.GetEnvironmentVariable("BNL_YOUTUBE_API_KEY");
         if (!string.IsNullOrEmpty(twitchId) && !string.IsNullOrEmpty(twitchSecret))
             _ = Poll("Twitch", TwitchInterval, ct => PollTwitch(twitchId, twitchSecret, ct), s => Volatile.Write(ref _twitch, s), stop);
+        if (!string.IsNullOrEmpty(youtubeKey)) _ = OfficialUploads.Run(Http, youtubeKey, stop);
         if (!string.IsNullOrEmpty(youtubeKey))
             _ = Poll("YouTube", YouTubeInterval, ct => PollYouTube(youtubeKey, ct), s => Volatile.Write(ref _youtube, s), stop);
         Log.Info(LogCat.Panel, $"Live stream directory: Twitch {(twitchId is { Length: > 0 } ? "on" : "off")}, " +
