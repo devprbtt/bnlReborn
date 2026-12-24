@@ -7,6 +7,12 @@ public partial class GameZone
         var targetUnitCard = target.UnitCard;
         var targetTeam = target.Team;
         var isObjective = targetUnitCard?.IsObjective == true;
+        if (killerPlayer != null && targetUnitCard?.Health?.Health?.HealthType is HealthType.World)
+        {
+            var earned = targetUnitCard.Health.KillReward is { } grant && (!grant.Mining || mining)
+                ? grant.EnemyReward ?? grant.PlayerReward ?? 0 : 0;
+            killerPlayer.RecordEnemyDestruction(targetUnitCard.DeviceType, targetTeam, true, earned);
+        }
         if (targetUnitCard?.Health?.KillReward is { } reward && killerPlayer is not null && (!reward.Mining || mining) &&
             (!target.IsTestDummy || killerIsOpponent))
         {
