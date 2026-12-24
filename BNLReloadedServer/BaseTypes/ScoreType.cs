@@ -87,5 +87,9 @@ public enum ScoreType
     MiningAmmoRestored = 83,
     EffectiveAllyHealing = 84, // actual ally health restored against outstanding enemy health damage
     TopDamageAssist = 85,
-    OtherAssist = 86
+    OtherAssist = 86,
+    EnemyDevicesRemoved = 87,
+    EnemyBlocksRemoved = 88,
+    EnemyDeviceValue = 89,
+    EnemyBlockValue = 90
 }

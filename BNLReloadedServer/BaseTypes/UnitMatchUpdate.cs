@@ -69,6 +69,17 @@ public partial class Unit
         }
     }
 
+    // Subtotals for the Destruction tooltip only. Keep score and rewards unchanged.
+    public void RecordEnemyDestruction(DeviceType type, TeamType side, bool unit, float value)
+    {
+        if (side == TeamType.Neutral || Team == TeamType.Neutral || side == Team) return;
+        bool device = type == DeviceType.Device || (unit && type == DeviceType.Hero);
+        if (!device && type != DeviceType.Block && type != DeviceType.Hero) return;
+        UpdateStat(device ? ScoreType.EnemyDevicesRemoved : ScoreType.EnemyBlocksRemoved, 1);
+        if (float.IsFinite(value))
+            UpdateStat(device ? ScoreType.EnemyDeviceValue : ScoreType.EnemyBlockValue, value);
+    }
+
     public void DestroyedBlock(DeviceType deviceType, float resources)
     {
         switch (deviceType)

@@ -1065,6 +1065,9 @@ public class MapBinary
         {
             if (attacker is { PlayerId: not null })
             {
+                var earned = blockCard.Reward is { } reward && (!reward.Mining || damage.Mining)
+                    ? reward.EnemyReward ?? reward.PlayerReward ?? 0 : 0;
+                attacker.RecordEnemyDestruction(blockCard.DeviceType, block.Team, false, earned);
                 if (blockCard.Reward is not null && (!blockCard.Reward.Mining || damage.Mining))
                 {
                     if (attacker.Team != block.Team && blockCard.Reward.EnemyReward is not null)

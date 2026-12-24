@@ -177,6 +177,16 @@ try
         var feed = (KillInfo)calls.Single(c => c.Name == "SendKill").Args[0]!;
         Check(feed.Killer == caster.PlayerId && feed.DamageSource == CatalogueHelper.LavaSource &&
               !feed.Assistants!.Contains(caster.PlayerId!.Value), "real kill feed credits enemy, excludes duplicate assist");
+        var stats = caster.Stats!;
+        caster.RecordEnemyDestruction(DeviceType.Device, TeamType.Team2, true, 25);
+        caster.RecordEnemyDestruction(DeviceType.Hero, TeamType.Team2, true, 15);
+        caster.RecordEnemyDestruction(DeviceType.Block, TeamType.Team2, false, 4);
+        caster.RecordEnemyDestruction(DeviceType.Hero, TeamType.Team2, false, 0);
+        caster.RecordEnemyDestruction(DeviceType.Block, caster.Team, false, 40);
+        caster.RecordEnemyDestruction(DeviceType.Block, TeamType.Neutral, false, 40);
+        caster.RecordEnemyDestruction(DeviceType.World, TeamType.Team2, false, 40);
+        Check(stats[ScoreType.EnemyDevicesRemoved] == 2 && stats[ScoreType.EnemyDeviceValue] == 40, "device subtotal");
+        Check(stats[ScoreType.EnemyBlocksRemoved] == 2 && stats[ScoreType.EnemyBlockValue] == 4, "enemy block subtotal including zero reward");
         var ffa = (GameZone)RuntimeHelpers.GetUninitializedObject(typeof(GameZone));
         typeof(GameZone).GetField("_gameInitiator", Hidden)!.SetValue(ffa,
             RuntimeHelpers.GetUninitializedObject(typeof(WaitingArenaInitiator)));
