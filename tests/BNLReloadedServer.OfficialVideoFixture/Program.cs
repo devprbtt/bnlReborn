@@ -11,14 +11,17 @@ var html=OfficialUploads.PlayerPage(v.Id,v)!;
 if(!html.Contains("autoplay:0") || !html.Contains(v.Id) || OfficialUploads.PlayerPage("xxxxxxxxxxx",v)!=null ||
     OfficialUploads.PlayerPage(null,null)!=null || OfficialUploads.PlayerPage("<script>",v)!=null) throw new Exception("player page");
 if(args.Length==1)File.WriteAllText(args[0],html);
+mock.Restricted=true;
+var external=await OfficialUploads.Fetch(new HttpClient(mock),"fixture",default);
+if(external is not {ExternalOnly:true,Id:"abcdefghijk"} || OfficialUploads.PlayerPage(external.Id,external)!=null)throw new Exception("external fallback");
 mock.Empty=true;
-if(await OfficialUploads.Fetch(new HttpClient(mock),"fixture",default)!=null || mock.Calls!=5)throw new Exception("empty");
+if(await OfficialUploads.Fetch(new HttpClient(mock),"fixture",default)!=null || mock.Calls!=8)throw new Exception("empty");
 Console.WriteLine("OFFICIAL_VIDEO_OK");
 
 sealed class Mock:HttpMessageHandler
 {
     public int Calls;
-    public bool Empty;
+    public bool Empty,Restricted;
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r,CancellationToken ct)
     {
         Calls++;
@@ -30,7 +33,7 @@ sealed class Mock:HttpMessageHandler
         object items=u.Segments.Last() switch{
             "channels" when u.Query.Contains(OfficialUploads.Channel)=>new[]{new{contentDetails=new{relatedPlaylists=new{uploads="test-list"}}}},
             "playlistItems" when u.Query.Contains("test-list")=>ids.Take(Empty?0:ids.Length).Select(videoId=>new{contentDetails=new{videoId}}).ToArray(),
-            "videos" when !u.Query.Contains("bad")=>new[]{Video(ids[1],6,false),Video(ids[2],7,privacy:"private"),Video(ids[3],8,channel:"other"),Video(ids[4],9,live:"live"),Video(ids[0],2),Video(ids[5],1),Video("xxxxxxxxxxx",9)},
+            "videos" when !u.Query.Contains("bad")=>new[]{Video(ids[1],Restricted?6:1,false),Video(ids[2],7,privacy:"private"),Video(ids[3],8,channel:"other"),Video(ids[4],9,live:"live"),Video(ids[0],2),Video(ids[5],1),Video("xxxxxxxxxxx",9)},
             _=>throw new Exception("unexpected request")
         };
         return Task.FromResult(new HttpResponseMessage{Content=JsonContent.Create(new{items})});
