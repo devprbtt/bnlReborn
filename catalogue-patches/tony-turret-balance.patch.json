@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "source_sha256": "973e667d6608dddef7bb6d14046c9aeb6c90610f30dd08cc90c07c5875747085",
+  "cards": [
+    {
+      "id": "unit_device_engineer_turret",
+      "expected_revision": "16-c5a6e60b89175443d3655a107518c957",
+      "changes": [
+        {
+          "path": [
+            "base_cost"
+          ],
+          "before_exists": true,
+          "before": 190,
+          "after": 500
+        },
+        {
+          "path": [
+            "cost_inc_per_unit"
+          ],
+          "before_exists": true,
+          "before": 230,
+          "after": 500
+        },
+        {
+          "path": [
+            "health",
+            "health",
+            "max_health"
+          ],
+          "before_exists": true,
+          "before": 175,
+          "after": 225
+        }
+      ]
+    },
+    {
+      "id": "unit_device_engineer_turret_snowman",
+      "expected_revision": "10-af0c528afbe21edd8fcfd4b4c05a32d6",
+      "changes": [
+        {
+          "path": [
+            "base_cost"
+          ],
+          "before_exists": true,
+          "before": 200,
+          "after": 500
+        },
+        {
+          "path": [
+            "cost_inc_per_unit"
+          ],
+          "before_exists": true,
+          "before": 230,
+          "after": 500
+        },
+        {
+          "path": [
+            "health",
+            "health",
+            "max_health"
+          ],
+          "before_exists": true,
+          "before": 175,
+          "after": 225
+        }
+      ]
+    },
+    {
+      "id": "unit_device_engineer_turret_space_tony",
+      "expected_revision": "7-9279c3c7d8219ad81951e9732e09efa9",
+      "changes": [
+        {
+          "path": [
+            "base_cost"
+          ],
+          "before_exists": true,
+          "before": 200,
+          "after": 500
+        },
+        {
+          "path": [
+            "cost_inc_per_unit"
+          ],
+          "before_exists": true,
+          "before": 230,
+          "after": 500
+        },
+        {
+          "path": [
+            "health",
+            "health",
+            "max_health"
+          ],
+          "before_exists": true,
+          "before": 175,
+          "after": 225
+        }
+      ]
+    }
+  ]
+}
