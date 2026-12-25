@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "source_sha256": "ba27863df6d8da953f513e9b98ce574329926a5d1174cd104d6d9ebad9b13961",
+  "cards": [
+    {
+      "id": "unit_device_engineer_turret",
+      "expected_revision": "17-b70af457bcb43ec98db3ab7210504736",
+      "changes": [
+        {
+          "path": [
+            "health",
+            "health",
+            "max_health"
+          ],
+          "before_exists": true,
+          "before": 225,
+          "after": 175
+        }
+      ]
+    },
+    {
+      "id": "unit_device_engineer_turret_snowman",
+      "expected_revision": "11-0acbee799f7967f79bd5f39fbf8282ca",
+      "changes": [
+        {
+          "path": [
+            "health",
+            "health",
+            "max_health"
+          ],
+          "before_exists": true,
+          "before": 225,
+          "after": 175
+        }
+      ]
+    },
+    {
+      "id": "unit_device_engineer_turret_space_tony",
+      "expected_revision": "8-4273cbed3427cb0000f8426ce4fed656",
+      "changes": [
+        {
+          "path": [
+            "health",
+            "health",
+            "max_health"
+          ],
+          "before_exists": true,
+          "before": 225,
+          "after": 175
+        }
+      ]
+    }
+  ]
+}
