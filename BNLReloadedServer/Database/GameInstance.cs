@@ -536,6 +536,23 @@ public partial class GameInstance : IGameInstance
 
     public Key GetGameMode() => GameInitiator.GetGameMode();
 
+    internal string PublicMode()
+    {
+        if (GameInitiator.IsMapEditor()) return "editor_test";
+        if (GameInitiator is WaitingArenaInitiator) return "deathmatch";
+        var mode = GetGameMode();
+        if (MapData?.Match == MatchType.TimeTrial || mode == new Key("game_mode_time_trial")) return "time_assault";
+        if (mode == new Key("game_mode_tutorial")) return "tutorial";
+        if (MapInfo is MapInfoCard card && ConquestMapRegistration.IsConquest(card.MapKey)) return "conquest";
+        if (GameInitiator is CustomGamePlayerGroup) return "custom_match";
+        return mode.GetCard<CardGameMode>()?.Ranking switch
+        {
+            GameRankingType.Friendly => "casual",
+            GameRankingType.Ranked => "ranked",
+            _ => "game"
+        };
+    }
+
     public bool IsPlayerSpectator(uint playerId) => GameInitiator.IsPlayerSpectator(playerId);
 
     public bool NeedsBackfill() => GameInitiator.NeedsBackfill();

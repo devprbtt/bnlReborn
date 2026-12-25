@@ -585,6 +585,11 @@ public class ServicePlayer(ISender sender, IServiceScene serviceScene, IServiceT
         {
             _serverDatabase.UserUiChanged(sender.AssociatedPlayerId.Value, action, duration);
         }
+        else if (!enter && action == UiId.MapEditor && sender.AssociatedPlayerId is uint id &&
+                 _serverDatabase.GetUiId(id) == UiId.MapEditor)
+        {
+            _serverDatabase.UserUiChanged(id, UiId.Home, 0);
+        }
     }
 
     private void ReceiveTrackTutorialAction(BinaryReader reader)

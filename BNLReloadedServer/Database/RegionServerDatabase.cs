@@ -269,6 +269,7 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
         }
         else
         {
+            playerInfo.UiId = UiId.Home;
             playerInfo.Guid = sessionId;
             playerInfo.Online = true;
             // The squad still holds the session this player had before they dropped, which is dead
@@ -426,8 +427,10 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
     public void UserUiChanged(uint userId, UiId uiId, float duration)
     {
         if (!UserConnected(userId, out var info)) return;
+        bool editorChanged = (info.UiId == UiId.MapEditor) != (uiId == UiId.MapEditor);
         info.UiId = uiId;
         info.UiDuration = duration;
+        if (editorChanged) LiveStateChanged();
     }
 
     public UiId? GetUiId(uint userId)
@@ -1378,9 +1381,9 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
             if (!info.Online) continue;
             var instanceId = info.GameInstanceId;
             var customId = info.CustomGameId;
-            var inGame = instanceId != null && _gameInstances.TryGetValue(instanceId, out _);
-            var spectator = instanceId != null && _gameInstances.TryGetValue(instanceId, out var instance)
-                && instance.IsPlayerSpectator(id);
+            var instance = instanceId != null && _gameInstances.TryGetValue(instanceId, out var game)
+                && !game.IsOver() ? game : null;
+            var spectator = instance?.IsPlayerSpectator(id) ?? false;
             if (!spectator && customId.HasValue)
             {
                 CustomGamePlayerGroup? custom = null;
@@ -1390,8 +1393,9 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
                 }
                 spectator = custom?.IsPlayerSpectator(id) ?? false;
             }
-            var activity = PublicHomeSnapshot.Classify(spectator, customId.HasValue, inGame, queued.Contains(id));
-            players.Add(new PublicHomePlayer(id, info.ChatInfo.Nickname ?? $"Player {id}", activity));
+            var mode = instance is GameInstance active ? active.PublicMode() : instance != null ? "game" : null;
+            players.Add(PublicHomePlayer.Create(id, info.ChatInfo.Nickname ?? $"Player {id}", spectator,
+                customId.HasValue, queued.Contains(id), info.UiId == UiId.MapEditor, mode, instance?.IsStarted == true));
         }
         return new PublicHomeSnapshot(1, "region", DateTimeOffset.UtcNow.ToString("O"),
             players.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Id).ToArray()) { Play = GetPublicPlaySnapshot(queues) };
