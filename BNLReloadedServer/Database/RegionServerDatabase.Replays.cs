@@ -29,7 +29,7 @@ public partial class RegionServerDatabase
     public CustomGameSpectateResult CheckReplay(uint playerId, ulong replayId)
     {
         if (!UserConnected(playerId, out _)) return CustomGameSpectateResult.NoSuchGame;
-        return ReplayStore.TryResolve(replayId, out _, out _)
+        return ReplayStore.TryResolve(replayId, out _, out _, playerId)
             ? CustomGameSpectateResult.Accepted
             : CustomGameSpectateResult.NoSuchGame;
     }
@@ -37,7 +37,7 @@ public partial class RegionServerDatabase
     public bool WatchReplay(uint playerId, ulong replayId)
     {
         if (!UserConnected(playerId, out var info) || info.GameInstanceId != null ||
-            !ReplayStore.TryResolve(replayId, out var path, out var matchId)) return false;
+            !ReplayStore.TryResolve(replayId, out var path, out var matchId, playerId)) return false;
 
         ReplayInstance instance;
         try

@@ -1,3 +1,4 @@
+using BNLReloadedServer.BaseTypes;
 using BNLReloadedServer.Servers;
 using BNLReloadedServer.Service;
 using BNLReloadedServer.ServerTypes;
@@ -191,6 +192,33 @@ try
     early.PlayerDisconnected(viewer);
     Assert(leaving.Ended.Count == 1, "cleanup runs once");
 
+    List<PlayerLobbyState> SidePair(int left,int right) =>
+        Enumerable.Range(1,left+right).Select(i => new PlayerLobbyState
+        { PlayerId=(uint)i, Team=i<=left ? TeamType.Team1 : TeamType.Team2 }).ToList();
+    foreach(var size in new[] {4,5})
+        Assert(CustomMatchArchive.Roster(SidePair(size,size))?.Length==size*2, $"full {size}v{size}");
+    foreach(var (left,right) in new[] {(3,3),(3,5),(4,5),(4,6),(6,6)})
+        Assert(CustomMatchArchive.Roster(SidePair(left,right))==null, $"exclude {left}v{right}");
+    var roster = SidePair(4,4);
+    roster[0].PlayerId = roster[1].PlayerId;
+    Assert(CustomMatchArchive.Roster(roster)==null, "duplicate participant excluded");
+    roster[0].PlayerId = uint.MaxValue;
+    Assert(CustomMatchArchive.Roster(roster)==null, "bot replacement excluded");
+    foreach(var reason in Enum.GetValues<MatchEndReason>())
+    {
+        Assert(CustomMatchArchive.Completed(reason,false) ==
+            (reason is MatchEndReason.ObjectivesCompleted or MatchEndReason.ObjectivesDestroyed), $"result {reason}");
+        Assert(!CustomMatchArchive.Completed(reason,true), "exclude games with bots");
+    }
+    var restricted = MatchRecorder.TryStart("protected:8800",8800,
+        new { match_id="protected:8800", participants=new uint[]{11,12} })!;
+    restricted.RecordStream(new byte[]{1,2});
+    restricted.Finish(9900,"ObjectivesCompleted");
+    await restricted.Completion;
+    var restrictedId = ReplayStore.ReplayIdFor("protected:8800");
+    Assert(ReplayStore.TryResolve(restrictedId,out _,out _,11), "room participant can watch");
+    Assert(!ReplayStore.TryResolve(restrictedId,out _,out _,13), "unrelated player cannot watch");
+    Assert(!ReplayStore.TryResolve(restrictedId,out _,out _), "no anonymous access to private recording");
     Console.WriteLine($"Replay recorder fixture passed ({assertions} assertions).");
 }
 finally

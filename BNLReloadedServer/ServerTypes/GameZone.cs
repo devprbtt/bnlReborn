@@ -290,11 +290,13 @@ public partial class GameZone : Updater
     private static readonly bool RecordCustomGames =
         Environment.GetEnvironmentVariable("BNL_REPLAY_RECORD_CUSTOM") == "1";
 
+    private uint[]? _customRoster;
+
     private bool IsReplayEligible() =>
         !_gameInitiator.IsMapEditor() && _gameInitiator is not WaitingArenaInitiator &&
         (_gameInitiator is MatchmakerInitiator &&
          _zoneData.GameModeCard.Ranking is GameRankingType.Friendly or GameRankingType.Ranked ||
-         RecordCustomGames && _gameInitiator is CustomGamePlayerGroup);
+         (RecordCustomGames || _customRoster != null) && _gameInitiator is CustomGamePlayerGroup);
 
     private void StartReplayRecording(DateTimeOffset startedAt)
     {
@@ -305,6 +307,8 @@ public partial class GameZone : Updater
         var recorder = MatchRecorder.TryStart(matchId, startedAt.ToUnixTimeMilliseconds(), new
         {
             match_id = matchId,
+            participants = _gameInitiator is CustomGamePlayerGroup room && !string.IsNullOrEmpty(room.Password)
+                ? _customRoster ?? Array.Empty<uint>() : null,
             instance_id = _instanceId,
             started_at = startedAt.ToUnixTimeMilliseconds(),
             // The server clock the recording's absolute timestamps use; playback offsets viewers' clocks from it.
@@ -902,6 +906,9 @@ public partial class GameZone : Updater
                 Databases.PlayerDatabase.GetPlayerDataNoWait(player.PlayerId)?.Rating is { } rating)
                 startingRatings[player.PlayerId] = rating;
         }
+        if (_gameInitiator is CustomGamePlayerGroup && !_gameInitiator.IsMapEditor() &&
+            _zoneData.MatchCard.Data?.Type != MatchType.TimeTrial && !BotsPlayed)
+            _customRoster = CustomMatchArchive.Roster(initialPlayers);
         _matchParticipation.Start(startedAt, initialPlayers, startingRatings);
         if (UsesPersonalMmr)
             foreach (var p in initialPlayers) MmrQueueGuard.Reserve(p.PlayerId, RatingMatchId);
@@ -2111,11 +2118,14 @@ public partial class GameZone : Updater
             player.ZoneService?.SendEndMatchResult(endMatchData);
         }
 
-        if (!_gameInitiator.IsMapEditor() && zoneDataGameModeCard.Ranking is GameRankingType.Friendly or GameRankingType.Ranked)
+        bool archiveCustom = _gameInitiator is CustomGamePlayerGroup && _customRoster != null &&
+            CustomMatchArchive.Completed(reason, BotsPlayed) && _matchParticipation.StartedAt.HasValue;
+        if (archiveCustom || (_gameInitiator is not CustomGamePlayerGroup && !_gameInitiator.IsMapEditor() &&
+            zoneDataGameModeCard.Ranking is GameRankingType.Friendly or GameRankingType.Ranked))
         {
             if (_gameInitiator is BNLReloadedServer.Clans.ClanFightInitiator clanFight)
                 BNLReloadedServer.Clans.ClanRatings.Record(_instanceId ?? clanFight.GameInstanceId!, clanFight.Team1Clan, clanFight.Team2Clan, winner);
-            else if (!UsesPersonalMmr) Databases.PlayerDatabase.UpdateRatings(winners, losers, exclude, zoneDataGameModeCard.Ranking == GameRankingType.Ranked);
+            else if (!archiveCustom && !UsesPersonalMmr) Databases.PlayerDatabase.UpdateRatings(winners, losers, exclude, zoneDataGameModeCard.Ranking == GameRankingType.Ranked);
             var startedAt = _matchParticipation.StartedAt ?? gameEnd;
             var matchId = $"{_instanceId ?? "unknown"}:{startedAt.ToUnixTimeMilliseconds()}";
             var teams = new[] { TeamType.Team1, TeamType.Team2 }.Select(team =>
@@ -2131,6 +2141,10 @@ public partial class GameZone : Updater
                 };
             }).ToList();
             StoreCompletedMatch(matchId, startedAt, gameEnd, winner, reason, teams);
+        }
+        else if (_gameInitiator is CustomGamePlayerGroup)
+        {
+            AbortCustomRecording();
         }
 
         var unitsToClean = _units.Values.Where(u => u.UnitCard?.Labels?.Contains(UnitLabel.DestroyOnMatchEnd) is true).ToList();
@@ -2151,8 +2165,20 @@ public partial class GameZone : Updater
 
     // This runs on the zone queue before its writer is completed when the last player leaves.
     // Unlike a normal EndGame path, it deliberately does not award a winner or trigger ratings.
+    private void AbortCustomRecording()
+    {
+        if (_replayRecorder == null) return;
+        (_sessionsSender as RecordingSender)?.Detach()?.Abort();
+        _replayRecorder = null;
+    }
+
     public void ArchiveAbandonedMatch()
     {
+        if (_gameInitiator is CustomGamePlayerGroup)
+        {
+            AbortCustomRecording();
+            return;
+        }
         if (HasEnded || !_matchParticipation.StartedAt.HasValue || _gameInitiator.IsMapEditor() ||
             _zoneData.GameModeCard.Ranking is not (GameRankingType.Friendly or GameRankingType.Ranked)) return;
 
@@ -2261,6 +2287,11 @@ public partial class GameZone : Updater
         var players = _matchParticipation.Complete(endedAt);
         foreach (var player in players)
         {
+            if (_gameInitiator is CustomGamePlayerGroup)
+            {
+                player.StartingRatingMean = null;
+                player.StartingRatingDeviation = null;
+            }
             player.ScoreBreakdown = ActionScores.Breakdown(player.PlayerId);
             player.HealingBreakdown = _healingSources.GetValueOrDefault(player.PlayerId);
         }

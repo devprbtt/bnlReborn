@@ -212,7 +212,7 @@ public static class ReplayStore
         return 0x8000_0000_0000_0000UL | (hash & 0x7FFF_FFFF_FFFF_FFFFUL);
     }
 
-    public static bool TryResolve(ulong replayId, out string path, out string matchId)
+    public static bool TryResolve(ulong replayId, out string path, out string matchId, uint? viewer = null)
     {
         path = string.Empty;
         matchId = string.Empty;
@@ -225,7 +225,10 @@ public static class ReplayStore
             try
             {
                 using var reader = new ReplayReader(path);
-                matchId = reader.Metadata.RootElement.GetProperty("match_id").GetString() ?? file.Name;
+                var meta = reader.Metadata.RootElement;
+                if (meta.TryGetProperty("participants", out var roster) && roster.ValueKind != JsonValueKind.Null &&
+                    (!viewer.HasValue || !roster.EnumerateArray().Any(id => id.GetUInt32() == viewer.Value))) return false;
+                matchId = meta.GetProperty("match_id").GetString() ?? file.Name;
             }
             catch (Exception)
             {
