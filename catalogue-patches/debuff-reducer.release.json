@@ -45,27 +45,27 @@
         }
       },
       "description": {
-        "text": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+        "text": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
         "data": {
           "pt": {
-            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
-            "translation": "Efeitos negativos tempor\u00e1rios duram 35% menos e os positivos, 15% menos."
+            "original": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
+            "translation": "Efeitos negativos tempor\u00e1rios duram 35% menos / Efeitos positivos tempor\u00e1rios duram 15% menos."
           },
           "es": {
-            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
-            "translation": "Los efectos negativos temporales duran un 35 % menos y los positivos un 15 % menos."
+            "original": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
+            "translation": "Los efectos negativos temporales duran un 35 % menos / Los efectos positivos temporales duran un 15 % menos."
           },
           "de": {
-            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
-            "translation": "Zeitlich begrenzte negative Effekte dauern 35 % k\u00fcrzer, positive 15 % k\u00fcrzer."
+            "original": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
+            "translation": "Zeitlich begrenzte negative Effekte dauern 35 % k\u00fcrzer / Zeitlich begrenzte positive Effekte dauern 15 % k\u00fcrzer."
           },
           "fr": {
-            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
-            "translation": "Les effets n\u00e9gatifs temporaires durent 35 % de moins et les effets positifs 15 % de moins."
+            "original": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
+            "translation": "Les effets n\u00e9gatifs temporaires durent 35 % de moins / Les effets positifs temporaires durent 15 % de moins."
           },
           "ru": {
-            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
-            "translation": "\u0412\u0440\u0435\u043c\u0435\u043d\u043d\u044b\u0435 \u043e\u0442\u0440\u0438\u0446\u0430\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u044d\u0444\u0444\u0435\u043a\u0442\u044b \u0434\u043b\u044f\u0442\u0441\u044f \u043d\u0430 35 % \u043c\u0435\u043d\u044c\u0448\u0435, \u0430 \u043f\u043e\u043b\u043e\u0436\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u2014 \u043d\u0430 15 % \u043c\u0435\u043d\u044c\u0448\u0435."
+            "original": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
+            "translation": "\u0412\u0440\u0435\u043c\u0435\u043d\u043d\u044b\u0435 \u043e\u0442\u0440\u0438\u0446\u0430\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u044d\u0444\u0444\u0435\u043a\u0442\u044b \u0434\u043b\u044f\u0442\u0441\u044f \u043d\u0430 35 % \u043c\u0435\u043d\u044c\u0448\u0435 / \u0412\u0440\u0435\u043c\u0435\u043d\u043d\u044b\u0435 \u043f\u043e\u043b\u043e\u0436\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u044d\u0444\u0444\u0435\u043a\u0442\u044b \u0434\u043b\u044f\u0442\u0441\u044f \u043d\u0430 15 % \u043c\u0435\u043d\u044c\u0448\u0435."
           }
         }
       },
@@ -110,27 +110,27 @@
         }
       },
       "description": {
-        "text": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+        "text": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
         "data": {
           "pt": {
-            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
-            "translation": "Efeitos negativos tempor\u00e1rios duram 35% menos e os positivos, 15% menos."
+            "original": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
+            "translation": "Efeitos negativos tempor\u00e1rios duram 35% menos / Efeitos positivos tempor\u00e1rios duram 15% menos."
           },
           "es": {
-            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
-            "translation": "Los efectos negativos temporales duran un 35 % menos y los positivos un 15 % menos."
+            "original": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
+            "translation": "Los efectos negativos temporales duran un 35 % menos / Los efectos positivos temporales duran un 15 % menos."
           },
           "de": {
-            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
-            "translation": "Zeitlich begrenzte negative Effekte dauern 35 % k\u00fcrzer, positive 15 % k\u00fcrzer."
+            "original": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
+            "translation": "Zeitlich begrenzte negative Effekte dauern 35 % k\u00fcrzer / Zeitlich begrenzte positive Effekte dauern 15 % k\u00fcrzer."
           },
           "fr": {
-            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
-            "translation": "Les effets n\u00e9gatifs temporaires durent 35 % de moins et les effets positifs 15 % de moins."
+            "original": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
+            "translation": "Les effets n\u00e9gatifs temporaires durent 35 % de moins / Les effets positifs temporaires durent 15 % de moins."
           },
           "ru": {
-            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
-            "translation": "\u0412\u0440\u0435\u043c\u0435\u043d\u043d\u044b\u0435 \u043e\u0442\u0440\u0438\u0446\u0430\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u044d\u0444\u0444\u0435\u043a\u0442\u044b \u0434\u043b\u044f\u0442\u0441\u044f \u043d\u0430 35 % \u043c\u0435\u043d\u044c\u0448\u0435, \u0430 \u043f\u043e\u043b\u043e\u0436\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u2014 \u043d\u0430 15 % \u043c\u0435\u043d\u044c\u0448\u0435."
+            "original": "Timed debuffs are 35% shorter / Timed buffs are 15% shorter.",
+            "translation": "\u0412\u0440\u0435\u043c\u0435\u043d\u043d\u044b\u0435 \u043e\u0442\u0440\u0438\u0446\u0430\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u044d\u0444\u0444\u0435\u043a\u0442\u044b \u0434\u043b\u044f\u0442\u0441\u044f \u043d\u0430 35 % \u043c\u0435\u043d\u044c\u0448\u0435 / \u0412\u0440\u0435\u043c\u0435\u043d\u043d\u044b\u0435 \u043f\u043e\u043b\u043e\u0436\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u044d\u0444\u0444\u0435\u043a\u0442\u044b \u0434\u043b\u044f\u0442\u0441\u044f \u043d\u0430 15 % \u043c\u0435\u043d\u044c\u0448\u0435."
           }
         }
       },
