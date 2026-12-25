@@ -1,0 +1,182 @@
+{
+  "map_id": "map_sr2_cinder_vale",
+  "size": [
+    201,
+    56,
+    121
+  ],
+  "checks": {
+    "mirror_blocks": {
+      "pass": true,
+      "detail": ""
+    },
+    "mirror_teams": {
+      "pass": true,
+      "detail": ""
+    },
+    "mirror_slopes": {
+      "pass": true,
+      "detail": ""
+    },
+    "two_objectives_per_team": {
+      "pass": true,
+      "detail": "[('unit_base_shield_rush', 'team1'), ('unit_base_shield_rush', 'team2'), ('unit_shield_line_1_to_base', 'team1'), ('unit_shield_line_1_to_base', 'team2')]"
+    },
+    "objectives_mirrored": {
+      "pass": true,
+      "detail": ""
+    },
+    "metal_under_every_objective": {
+      "pass": true,
+      "detail": ""
+    },
+    "objective_volume_clear": {
+      "pass": true,
+      "detail": ""
+    },
+    "objectives_behind_build_barrier": {
+      "pass": true,
+      "detail": ""
+    },
+    "lava_kill_plane": {
+      "pass": true,
+      "detail": "plane 3.5, kill 3.5, granite top 3.0"
+    },
+    "granite_bed_three_high": {
+      "pass": true,
+      "detail": "21462 columns, 0 terrain columns without it"
+    },
+    "dirt_is_one_layer_on_stone": {
+      "pass": true,
+      "detail": "19304 of 19304 dirt blocks; 13711 pure terrain columns"
+    },
+    "three_pads_on_centre_line": {
+      "pass": true,
+      "detail": "[(100, 17, 22), (100, 17, 60), (100, 17, 98)]"
+    },
+    "pad_is_exactly_3x3_metal_centred_on_the_drop": {
+      "pass": true,
+      "detail": ""
+    },
+    "pads_open_to_the_sky": {
+      "pass": true,
+      "detail": ""
+    },
+    "mid_same_height_as_first_objective_base_higher": {
+      "pass": true,
+      "detail": "{'cube': 17, 'base': 27, 'pads': [17]}"
+    },
+    "spawn_room_team1": {
+      "pass": true,
+      "detail": "256 no-build cells, 30 force-field cells"
+    },
+    "spawn_room_team2": {
+      "pass": true,
+      "detail": "256 no-build cells, 30 force-field cells"
+    },
+    "every_block_stable": {
+      "pass": true,
+      "detail": "0 loose of 467637 []"
+    },
+    "routes_out_and_back_team1": {
+      "pass": true,
+      "detail": "[]"
+    },
+    "routes_out_and_back_team2": {
+      "pass": true,
+      "detail": "[]"
+    },
+    "same_approach_length_to_every_pad": {
+      "pass": true,
+      "detail": "{22: {'bridge_to_pad': 34, 'cube_terrace_to_pad': 38, 'valley_floor_to_pad': 31, 'mirror_side': 34}, 60: {'bridge_to_pad': 34, 'cube_terrace_to_pad': 38, 'valley_floor_to_pad': 31, 'mirror_side': 34}, 98: {'bridge_to_pad': 34, 'cube_terrace_to_pad': 38, 'valley_floor_to_pad': 31, 'mirror_side': 34}}"
+    },
+    "same_cover_layout_around_every_pad": {
+      "pass": true,
+      "detail": "0 differing cells between lanes"
+    },
+    "pads_visible_from_both_sides": {
+      "pass": true,
+      "detail": "{'team1@22': 1.0, 'team2@22': 1.0, 'team1@60': 1.0, 'team2@60': 1.0, 'team1@98': 1.0, 'team2@98': 1.0}"
+    },
+    "cube_lightly_covered_base_fortified": {
+      "pass": true,
+      "detail": "{'cube': 0.143, 'base': 0.0}"
+    },
+    "no_spawn_to_spawn_sightline": {
+      "pass": true,
+      "detail": ""
+    },
+    "three_independent_ways_into_the_keep": {
+      "pass": true,
+      "detail": "{'front': 86, 'south': 127, 'north': 126}"
+    },
+    "vantage_points_reachable": {
+      "pass": true,
+      "detail": "{'ridge deck': True, 'roof deck': True, 'keep wall': True, 'house upper floor': True, 'south lookout': True, 'north lookout': True}"
+    }
+  },
+  "measured": {
+    "walk_from_spawn": {
+      "team1 -> base_shield_rush@22,59": 12,
+      "team1 -> base_shield_rush@175,59": 189,
+      "team1 -> shield_line_1_to_base@54,60": 57,
+      "team1 -> shield_line_1_to_base@145,60": 149,
+      "team1 -> special_drop_point_blockbuster@100,22": 127,
+      "team1 -> special_drop_point_blockbuster@100,60": 104,
+      "team1 -> special_drop_point_blockbuster@100,98": 127,
+      "team1 -> special_drop_point@100,41": 116,
+      "team1 -> special_drop_point@100,79": 122,
+      "team2 -> base_shield_rush@22,59": 189,
+      "team2 -> base_shield_rush@175,59": 12,
+      "team2 -> shield_line_1_to_base@54,60": 149,
+      "team2 -> shield_line_1_to_base@145,60": 57,
+      "team2 -> special_drop_point_blockbuster@100,22": 127,
+      "team2 -> special_drop_point_blockbuster@100,60": 104,
+      "team2 -> special_drop_point_blockbuster@100,98": 127,
+      "team2 -> special_drop_point@100,41": 116,
+      "team2 -> special_drop_point@100,79": 122
+    },
+    "lane_walks": {
+      "22": {
+        "bridge_to_pad": 34,
+        "cube_terrace_to_pad": 38,
+        "valley_floor_to_pad": 31,
+        "mirror_side": 34
+      },
+      "60": {
+        "bridge_to_pad": 34,
+        "cube_terrace_to_pad": 38,
+        "valley_floor_to_pad": 31,
+        "mirror_side": 34
+      },
+      "98": {
+        "bridge_to_pad": 34,
+        "cube_terrace_to_pad": 38,
+        "valley_floor_to_pad": 31,
+        "mirror_side": 34
+      }
+    },
+    "pad_visible_from_bridge_ends": {
+      "team1@22": 1.0,
+      "team2@22": 1.0,
+      "team1@60": 1.0,
+      "team2@60": 1.0,
+      "team1@98": 1.0,
+      "team2@98": 1.0
+    },
+    "objective_exposure_from_mid": {
+      "cube": 0.143,
+      "base": 0.0
+    },
+    "solid_blocks_near": {
+      "cube": 1837,
+      "base": 2903
+    },
+    "enemy_walk_centre_pad_to_base_by_gate": {
+      "front": 86,
+      "south": 127,
+      "north": 126
+    }
+  },
+  "all_pass": true
+}

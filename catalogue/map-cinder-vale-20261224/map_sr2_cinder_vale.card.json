@@ -1,0 +1,58 @@
+{
+  "_id": "map_sr2_cinder_vale",
+  "category": "map",
+  "scope": "public",
+  "name": {
+    "text": "Cinder Vale",
+    "data": {
+      "ru": {
+        "original": "Cinder Vale",
+        "translation": "Cinder Vale"
+      },
+      "es": {
+        "original": "Cinder Vale",
+        "translation": "Cinder Vale"
+      },
+      "de": {
+        "original": "Cinder Vale",
+        "translation": "Cinder Vale"
+      },
+      "pt": {
+        "original": "Cinder Vale",
+        "translation": "Cinder Vale"
+      },
+      "fr": {
+        "original": "Cinder Vale",
+        "translation": "Cinder Vale"
+      }
+    }
+  },
+  "description": {
+    "text": "Three bridges cross a lava valley to three Blockbuster pads. Hold the ridge or the rooftops, then storm the mountain keep. One Cube and a Base.",
+    "data": {
+      "ru": {
+        "original": "Three bridges cross a lava valley to three Blockbuster pads. Hold the ridge or the rooftops, then storm the mountain keep. One Cube and a Base.",
+        "translation": "Три моста ведут через лавовую долину к трём площадкам Блокбастера. Займите хребет или крыши, затем штурмуйте горную крепость. Один куб и база."
+      },
+      "es": {
+        "original": "Three bridges cross a lava valley to three Blockbuster pads. Hold the ridge or the rooftops, then storm the mountain keep. One Cube and a Base.",
+        "translation": "Tres puentes cruzan un valle de lava hacia tres plataformas de Blockbuster. Controla la cresta o los tejados y asalta la fortaleza de la montaña. Un generador y un núcleo."
+      },
+      "de": {
+        "original": "Three bridges cross a lava valley to three Blockbuster pads. Hold the ridge or the rooftops, then storm the mountain keep. One Cube and a Base.",
+        "translation": "Drei Brücken führen über ein Lavatal zu drei Blockbuster-Plattformen. Haltet den Grat oder die Dächer und stürmt dann die Bergfestung. Ein Generator und eine Basis."
+      },
+      "pt": {
+        "original": "Three bridges cross a lava valley to three Blockbuster pads. Hold the ridge or the rooftops, then storm the mountain keep. One Cube and a Base.",
+        "translation": "Três pontes cruzam um vale de lava até três plataformas de Blockbuster. Domine a crista ou os telhados e invada a fortaleza na montanha. Um Cubo e uma Base."
+      },
+      "fr": {
+        "original": "Three bridges cross a lava valley to three Blockbuster pads. Hold the ridge or the rooftops, then storm the mountain keep. One Cube and a Base.",
+        "translation": "Trois ponts franchissent une vallée de lave vers trois plateformes de Blockbuster. Tenez la crête ou les toits, puis prenez la forteresse de montagne. Un cube et une base."
+      }
+    }
+  },
+  "image": "https://blocknload.cc/images/maps/cinder-vale-v1.png",
+  "large_image": "https://blocknload.cc/images/maps/cinder-vale-v1.png",
+  "dynamic_weather": true
+}

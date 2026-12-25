@@ -1,0 +1,73 @@
+{
+  "id": "map_sr2_cinder_vale",
+  "payload_sha256": "4e53d49d836a18bc9a563bf1749e90cc595d4ed35276b20918915575ea809b25",
+  "pool": "custom",
+  "catalogue_map_data": {
+    "version": 1,
+    "schema": 4,
+    "match": "shield_rush_2",
+    "size": {
+      "x": 201,
+      "y": 56,
+      "z": 121
+    },
+    "units": [
+      {
+        "position": {
+          "x": 22,
+          "y": 27,
+          "z": 59
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "unit_key": "unit_base_shield_rush",
+        "team": "team1"
+      },
+      {
+        "position": {
+          "x": 175,
+          "y": 27,
+          "z": 59
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "unit_key": "unit_base_shield_rush",
+        "team": "team2"
+      },
+      {
+        "position": {
+          "x": 54,
+          "y": 17,
+          "z": 60
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "unit_key": "unit_shield_line_1_to_base",
+        "team": "team1"
+      },
+      {
+        "position": {
+          "x": 145,
+          "y": 17,
+          "z": 60
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "unit_key": "unit_shield_line_1_to_base",
+        "team": "team2"
+      }
+    ]
+  }
+}
