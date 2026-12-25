@@ -230,6 +230,7 @@ public partial class GameZone : Updater
             _teamEffects[index] = [];
         }
 
+        _mapPickups = TimedPickup.Load(mapData);
         _zoneData = new ZoneData(new ZoneUpdater(ZoneUpdated))
         {
             MatchKey = match.Key,
@@ -874,6 +875,7 @@ public partial class GameZone : Updater
             WeatherStartTime = ParadiseWeatherRegistration.StartTime(_zoneData.MapKey, _weatherEpoch),
             BlockOwnersJson = BlockOwnerSnapshot(),
             WeaponSkinsJson = WeaponSkinSnapshot(),
+            TimedPickupsJson = PickupSnapshot(),
             BotLoadouts = BotLoadouts(),
             Phase = _zoneData.Phase,
             PlayerInfo = _zoneData.PlayerInfo,
@@ -1273,6 +1275,7 @@ public partial class GameZone : Updater
             WeatherStartTime = ParadiseWeatherRegistration.StartTime(_zoneData.MapKey, _weatherEpoch),
             BlockOwnersJson = BlockOwnerSnapshot(),
             WeaponSkinsJson = WeaponSkinSnapshot(),
+            TimedPickupsJson = PickupSnapshot(),
             BotLoadouts = BotLoadouts(),
             Phase = _zoneData.Phase,
             SpawnPoints = _zoneData.SpawnPoints.Values.ToList()
@@ -2460,6 +2463,7 @@ public partial class GameZone : Updater
                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), UpdatePhase))
                 Log.Info(LogCat.Match, $"Build deadline advanced: {DiagnosticName}, phase={_zoneData.Phase.PhaseType}");
             OnTick(tickNumber)();
+            TickMapPickups();
             TickBots();
         }
         finally
