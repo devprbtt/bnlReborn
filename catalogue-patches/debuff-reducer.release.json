@@ -1,0 +1,371 @@
+{
+  "schema_version": 1,
+  "create": [
+    {
+      "_id": "effect_perk_debuff_reducer",
+      "category": "effect",
+      "scope": "public",
+      "positive": true,
+      "effect": {
+        "type": "buff",
+        "buffs": {
+          "negative_effect_duration_reduction": 0.35,
+          "positive_effect_duration_reduction": 0.15
+        }
+      }
+    },
+    {
+      "_id": "perk_def_debuff_reducer",
+      "category": "perk",
+      "scope": "public",
+      "icon": "shop_perk_off_health_scavenger",
+      "name": {
+        "text": "Debuff Reducer",
+        "data": {
+          "pt": {
+            "original": "Debuff Reducer",
+            "translation": "Redutor de efeitos"
+          },
+          "es": {
+            "original": "Debuff Reducer",
+            "translation": "Reductor de efectos"
+          },
+          "de": {
+            "original": "Debuff Reducer",
+            "translation": "Effektverk\u00fcrzer"
+          },
+          "fr": {
+            "original": "Debuff Reducer",
+            "translation": "R\u00e9ducteur d\u2019effets"
+          },
+          "ru": {
+            "original": "Debuff Reducer",
+            "translation": "\u0421\u043e\u043a\u0440\u0430\u0449\u0435\u043d\u0438\u0435 \u044d\u0444\u0444\u0435\u043a\u0442\u043e\u0432"
+          }
+        }
+      },
+      "description": {
+        "text": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+        "data": {
+          "pt": {
+            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+            "translation": "Efeitos negativos tempor\u00e1rios duram 35% menos e os positivos, 15% menos."
+          },
+          "es": {
+            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+            "translation": "Los efectos negativos temporales duran un 35 % menos y los positivos un 15 % menos."
+          },
+          "de": {
+            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+            "translation": "Zeitlich begrenzte negative Effekte dauern 35 % k\u00fcrzer, positive 15 % k\u00fcrzer."
+          },
+          "fr": {
+            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+            "translation": "Les effets n\u00e9gatifs temporaires durent 35 % de moins et les effets positifs 15 % de moins."
+          },
+          "ru": {
+            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+            "translation": "\u0412\u0440\u0435\u043c\u0435\u043d\u043d\u044b\u0435 \u043e\u0442\u0440\u0438\u0446\u0430\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u044d\u0444\u0444\u0435\u043a\u0442\u044b \u0434\u043b\u044f\u0442\u0441\u044f \u043d\u0430 35 % \u043c\u0435\u043d\u044c\u0448\u0435, \u0430 \u043f\u043e\u043b\u043e\u0436\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u2014 \u043d\u0430 15 % \u043c\u0435\u043d\u044c\u0448\u0435."
+          }
+        }
+      },
+      "label": "debuff_reducer",
+      "slot_type": "defensive",
+      "level": 3,
+      "perk_mods": [
+        {
+          "type": "effect",
+          "constant": [
+            "effect_perk_debuff_reducer"
+          ]
+        }
+      ]
+    },
+    {
+      "_id": "shop_item_perk_def_debuff_reducer",
+      "scope": "public",
+      "name": {
+        "text": "Debuff Reducer",
+        "data": {
+          "pt": {
+            "original": "Debuff Reducer",
+            "translation": "Redutor de efeitos"
+          },
+          "es": {
+            "original": "Debuff Reducer",
+            "translation": "Reductor de efectos"
+          },
+          "de": {
+            "original": "Debuff Reducer",
+            "translation": "Effektverk\u00fcrzer"
+          },
+          "fr": {
+            "original": "Debuff Reducer",
+            "translation": "R\u00e9ducteur d\u2019effets"
+          },
+          "ru": {
+            "original": "Debuff Reducer",
+            "translation": "\u0421\u043e\u043a\u0440\u0430\u0449\u0435\u043d\u0438\u0435 \u044d\u0444\u0444\u0435\u043a\u0442\u043e\u0432"
+          }
+        }
+      },
+      "description": {
+        "text": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+        "data": {
+          "pt": {
+            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+            "translation": "Efeitos negativos tempor\u00e1rios duram 35% menos e os positivos, 15% menos."
+          },
+          "es": {
+            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+            "translation": "Los efectos negativos temporales duran un 35 % menos y los positivos un 15 % menos."
+          },
+          "de": {
+            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+            "translation": "Zeitlich begrenzte negative Effekte dauern 35 % k\u00fcrzer, positive 15 % k\u00fcrzer."
+          },
+          "fr": {
+            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+            "translation": "Les effets n\u00e9gatifs temporaires durent 35 % de moins et les effets positifs 15 % de moins."
+          },
+          "ru": {
+            "original": "Timed debuffs are 35% shorter and timed buffs are 15% shorter.",
+            "translation": "\u0412\u0440\u0435\u043c\u0435\u043d\u043d\u044b\u0435 \u043e\u0442\u0440\u0438\u0446\u0430\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u044d\u0444\u0444\u0435\u043a\u0442\u044b \u0434\u043b\u044f\u0442\u0441\u044f \u043d\u0430 35 % \u043c\u0435\u043d\u044c\u0448\u0435, \u0430 \u043f\u043e\u043b\u043e\u0436\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u2014 \u043d\u0430 15 % \u043c\u0435\u043d\u044c\u0448\u0435."
+          }
+        }
+      },
+      "short_description": {
+        "text": "Defensive",
+        "data": {
+          "de": {
+            "original": "Defensive",
+            "translation": "Defensive"
+          },
+          "pt": {
+            "original": "Defensive",
+            "translation": "Defensivas"
+          },
+          "es": {
+            "original": "Defensive",
+            "translation": "De defensa"
+          },
+          "fr": {
+            "original": "Defensive",
+            "translation": "D\u00e9fensif"
+          },
+          "ru": {
+            "original": "Defensive",
+            "translation": "\u041e\u0431\u043e\u0440\u043e\u043d\u0430"
+          }
+        }
+      },
+      "image": "shop_perk_off_health_scavenger",
+      "featured_image": "",
+      "available_in_shop": true,
+      "release_date": null,
+      "is_new": true,
+      "free_to_try": false,
+      "items": [
+        "perk_def_debuff_reducer"
+      ],
+      "dependency": null,
+      "duration_hours": null,
+      "price_real": null,
+      "price_virtual": 5000,
+      "promotion": null,
+      "category": "shop_item"
+    }
+  ],
+  "cards": [
+    {
+      "id": "global_logic",
+      "expected_revision": "50-6901f01af3ec5a3c1768838758130f43",
+      "changes": [
+        {
+          "path": [
+            "perks",
+            "defensive"
+          ],
+          "before_exists": true,
+          "before": [
+            "perk_def_fleet_footed",
+            "perk_def_toe_ball_heel_knee",
+            "perk_def_walk_it_off",
+            "perk_def_killer_build",
+            "perk_def_greedy",
+            "perk_def_killer_speed",
+            "perk_def_health_scavenger",
+            "perk_def_fast_restock",
+            "perk_def_last_stand_momentum",
+            "perk_def_refresher"
+          ],
+          "after": [
+            "perk_def_fleet_footed",
+            "perk_def_toe_ball_heel_knee",
+            "perk_def_walk_it_off",
+            "perk_def_killer_build",
+            "perk_def_debuff_reducer",
+            "perk_def_greedy",
+            "perk_def_killer_speed",
+            "perk_def_health_scavenger",
+            "perk_def_fast_restock",
+            "perk_def_last_stand_momentum",
+            "perk_def_refresher"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shop_logic",
+      "expected_revision": "57-1018189e0bb9429e835ce0fb83b8dae2",
+      "changes": [
+        {
+          "path": [
+            "shop",
+            "categories",
+            4,
+            "items"
+          ],
+          "before_exists": true,
+          "before": [
+            "shop_item_perk_def_fast_restock",
+            "shop_item_perk_def_fleet_footed",
+            "shop_item_perk_def_greedy",
+            "shop_item_perk_def_health_scavenger",
+            "shop_item_perk_def_killer_build",
+            "shop_item_perk_def_killer_speed",
+            "shop_item_perk_def_last_stand_momentum",
+            "shop_item_perk_def_refresher",
+            "shop_item_perk_def_toe_ball_heel_knee",
+            "shop_item_perk_def_walk_it_off",
+            "shop_item_perk_off_dig_that_health_and_ammo",
+            "shop_item_perk_off_bags_off_bullets",
+            "shop_item_perk_off_breadwinner",
+            "shop_item_perk_off_heal_bane",
+            "shop_item_perk_off_killer_ammo",
+            "shop_item_perk_off_killer_shield",
+            "shop_item_perk_off_life_steal",
+            "shop_item_perk_off_quick_fingers",
+            "shop_item_perk_off_rapid_reset",
+            "shop_item_perk_hero_abe_chill_dude",
+            "shop_item_perk_hero_abe_ice_machine",
+            "shop_item_perk_hero_abe_permafrost",
+            "shop_item_perk_hero_astro_fly_away_bad_guy",
+            "shop_item_perk_hero_astro_go_go_go",
+            "shop_item_perk_hero_astro_no_one_lives_forever",
+            "shop_item_perk_hero_boxer_dashing_gentleman",
+            "shop_item_perk_hero_boxer_pleased_to_meet_you",
+            "shop_item_perk_hero_boxer_static_disruption",
+            "shop_item_perk_hero_cogwheel_upgraded_gears",
+            "shop_item_perk_hero_cogwheel_last_bot_shooting",
+            "shop_item_perk_hero_cogwheel_pusher",
+            "shop_item_perk_hero_djinn_djinns_jinx",
+            "shop_item_perk_hero_djinn_magic_builder",
+            "shop_item_perk_hero_djinn_speed_ball",
+            "shop_item_perk_hero_eliza_alive",
+            "shop_item_perk_hero_eliza_splashing_damage",
+            "shop_item_perk_hero_engineer_super_rivet_gun",
+            "shop_item_perk_hero_engineer_wider",
+            "shop_item_perk_hero_engineer_world_builder",
+            "shop_item_perk_hero_engineer_sticky_caulk",
+            "shop_item_perk_hero_hunter_for_the_empire",
+            "shop_item_perk_hero_hunter_high_caliber_rounds",
+            "shop_item_perk_hero_hunter_hunter_sense",
+            "shop_item_perk_hero_kira_idoru",
+            "shop_item_perk_hero_kira_kitty_party",
+            "shop_item_perk_hero_kira_thrills_for_days",
+            "shop_item_perk_hero_kreepy_going_bananas",
+            "shop_item_perk_hero_kreepy_nightmare_fuel",
+            "shop_item_perk_hero_kreepy_psycho_circus",
+            "shop_item_perk_hero_magnus_ball_to_the_wall",
+            "shop_item_perk_hero_magnus_lightning_builder",
+            "shop_item_perk_hero_magnus_faraday_cage",
+            "shop_item_perk_hero_magnus_static_pants",
+            "shop_item_perk_hero_ninja_bloody_bleeding",
+            "shop_item_perk_hero_ninja_mystical_teleport",
+            "shop_item_perk_hero_ninja_shadow_revealed",
+            "shop_item_perk_hero_roly_baller",
+            "shop_item_perk_hero_roly_speed_ball",
+            "shop_item_perk_hero_roly_rolling_wild",
+            "shop_item_perk_hero_sarge_behind_enemy_lines",
+            "shop_item_perk_hero_sarge_grenade_blast",
+            "shop_item_perk_hero_sarge_just_a_scratch",
+            "shop_item_perk_hero_sarge_rocket_jump",
+            "shop_item_perk_hero_trondson_echo_location",
+            "shop_item_perk_hero_trondson_singin_in_the_mine",
+            "shop_item_perk_hero_trondson_bricked_up"
+          ],
+          "after": [
+            "shop_item_perk_def_fast_restock",
+            "shop_item_perk_def_fleet_footed",
+            "shop_item_perk_def_debuff_reducer",
+            "shop_item_perk_def_greedy",
+            "shop_item_perk_def_health_scavenger",
+            "shop_item_perk_def_killer_build",
+            "shop_item_perk_def_killer_speed",
+            "shop_item_perk_def_last_stand_momentum",
+            "shop_item_perk_def_refresher",
+            "shop_item_perk_def_toe_ball_heel_knee",
+            "shop_item_perk_def_walk_it_off",
+            "shop_item_perk_off_dig_that_health_and_ammo",
+            "shop_item_perk_off_bags_off_bullets",
+            "shop_item_perk_off_breadwinner",
+            "shop_item_perk_off_heal_bane",
+            "shop_item_perk_off_killer_ammo",
+            "shop_item_perk_off_killer_shield",
+            "shop_item_perk_off_life_steal",
+            "shop_item_perk_off_quick_fingers",
+            "shop_item_perk_off_rapid_reset",
+            "shop_item_perk_hero_abe_chill_dude",
+            "shop_item_perk_hero_abe_ice_machine",
+            "shop_item_perk_hero_abe_permafrost",
+            "shop_item_perk_hero_astro_fly_away_bad_guy",
+            "shop_item_perk_hero_astro_go_go_go",
+            "shop_item_perk_hero_astro_no_one_lives_forever",
+            "shop_item_perk_hero_boxer_dashing_gentleman",
+            "shop_item_perk_hero_boxer_pleased_to_meet_you",
+            "shop_item_perk_hero_boxer_static_disruption",
+            "shop_item_perk_hero_cogwheel_upgraded_gears",
+            "shop_item_perk_hero_cogwheel_last_bot_shooting",
+            "shop_item_perk_hero_cogwheel_pusher",
+            "shop_item_perk_hero_djinn_djinns_jinx",
+            "shop_item_perk_hero_djinn_magic_builder",
+            "shop_item_perk_hero_djinn_speed_ball",
+            "shop_item_perk_hero_eliza_alive",
+            "shop_item_perk_hero_eliza_splashing_damage",
+            "shop_item_perk_hero_engineer_super_rivet_gun",
+            "shop_item_perk_hero_engineer_wider",
+            "shop_item_perk_hero_engineer_world_builder",
+            "shop_item_perk_hero_engineer_sticky_caulk",
+            "shop_item_perk_hero_hunter_for_the_empire",
+            "shop_item_perk_hero_hunter_high_caliber_rounds",
+            "shop_item_perk_hero_hunter_hunter_sense",
+            "shop_item_perk_hero_kira_idoru",
+            "shop_item_perk_hero_kira_kitty_party",
+            "shop_item_perk_hero_kira_thrills_for_days",
+            "shop_item_perk_hero_kreepy_going_bananas",
+            "shop_item_perk_hero_kreepy_nightmare_fuel",
+            "shop_item_perk_hero_kreepy_psycho_circus",
+            "shop_item_perk_hero_magnus_ball_to_the_wall",
+            "shop_item_perk_hero_magnus_lightning_builder",
+            "shop_item_perk_hero_magnus_faraday_cage",
+            "shop_item_perk_hero_magnus_static_pants",
+            "shop_item_perk_hero_ninja_bloody_bleeding",
+            "shop_item_perk_hero_ninja_mystical_teleport",
+            "shop_item_perk_hero_ninja_shadow_revealed",
+            "shop_item_perk_hero_roly_baller",
+            "shop_item_perk_hero_roly_speed_ball",
+            "shop_item_perk_hero_roly_rolling_wild",
+            "shop_item_perk_hero_sarge_behind_enemy_lines",
+            "shop_item_perk_hero_sarge_grenade_blast",
+            "shop_item_perk_hero_sarge_just_a_scratch",
+            "shop_item_perk_hero_sarge_rocket_jump",
+            "shop_item_perk_hero_trondson_echo_location",
+            "shop_item_perk_hero_trondson_singin_in_the_mine",
+            "shop_item_perk_hero_trondson_bricked_up"
+          ]
+        }
+      ]
+    }
+  ]
+}
