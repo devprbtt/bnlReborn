@@ -4,6 +4,16 @@ namespace BNLReloadedServer.Servers;
 
 public class SessionReader(IServiceDispatcher dispatcher, string onError)
 {
+    // A single TCP read can hold multiple messages. Expose the current frame
+    // boundary to fixed-size handlers without copying or slicing each packet.
+    private sealed class PacketReader(Stream stream) : BinaryReader(stream)
+    {
+        public long FrameEnd { get; set; }
+    }
+
+    internal static long RemainingInFrame(BinaryReader reader) =>
+        (reader is PacketReader packet ? packet.FrameEnd : reader.BaseStream.Length) - reader.BaseStream.Position;
+
     private bool _packetInBuffer;
     private const int BodyMaxSize = 100000000;
     private MemoryStream _buffer = new();
@@ -38,7 +48,7 @@ public class SessionReader(IServiceDispatcher dispatcher, string onError)
             memStream = new MemoryStream(buffer, (int)offset, (int)size);
         }
 
-        using var reader = new BinaryReader(memStream);
+        using var reader = new PacketReader(memStream);
         try
         {
             while (reader.BaseStream.Position < reader.BaseStream.Length)
@@ -66,6 +76,7 @@ public class SessionReader(IServiceDispatcher dispatcher, string onError)
 
                 Log.Debug(LogCat.Net, $"Packet length: {packetLength}");
 
+                reader.FrameEnd = currentPosition + packetLength;
                 if (!dispatcher.Dispatch(reader))
                 {
                     // The dispatcher has already said what it could not route; this says what the

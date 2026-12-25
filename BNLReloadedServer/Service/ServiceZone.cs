@@ -124,7 +124,8 @@ public partial class ServiceZone(ISender sender, Func<System.Net.IPAddress?>? pe
         MessageReplayControl = 110,
         MessageFarmPing = 112,
         MessageTimeAssaultReady = 114,
-        MessageReceiveAdminFunny = 115
+        MessageReceiveAdminFunny = 115,
+        MessageReceiveTeamVoice = 130
     }
 
     private IRegionServerDatabase ServerDatabase => Databases.RegionServerDatabase;
@@ -1563,7 +1564,7 @@ public partial class ServiceZone(ISender sender, Func<System.Net.IPAddress?>? pe
             case ServiceZoneId.MessageReceiveScoreboardMetadata:
                 ReceiveScoreboardMetadata();
                 break;
-            case (ServiceZoneId)130:
+            case ServiceZoneId.MessageReceiveTeamVoice:
                 ReceiveTeamVoice(reader);
                 break;
             case ServiceZoneId.MessageReceiveAimLook:

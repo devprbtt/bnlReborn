@@ -1,4 +1,5 @@
 using BNLReloadedServer.Database;
+using BNLReloadedServer.Servers;
 
 namespace BNLReloadedServer.Service;
 
@@ -18,7 +19,7 @@ public partial class ServiceZone
     private void ReceiveTeamVoice(BinaryReader reader)
     {
         if (sender.AssociatedPlayerId is not uint id ||
-            reader.BaseStream.Length - reader.BaseStream.Position != VoiceBytes ||
+            SessionReader.RemainingInFrame(reader) != VoiceBytes ||
             !AcceptVoice(VoiceBytes, Environment.TickCount64) || GameInstance is not GameInstance match) return;
         var bytes = reader.ReadBytes(VoiceBytes);
         if (bytes.Length == VoiceBytes) match.TeamVoice(id, this, bytes);
