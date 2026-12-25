@@ -7,8 +7,10 @@ public partial class GameInstance
 {
     private readonly Dictionary<uint, DateTimeOffset> _lastTeamSwitch = new();
 
-    internal bool CanChooseInitialCustomTeam(uint playerId) =>
-        IsStarted && HasEnded != true && !_zonePlayerInfo.ContainsKey(playerId) &&
+    // A quit detaches the connection but keeps the old zone loadout. Backfill
+    // replaces that snapshot after the player selects a seat in the room.
+    internal bool CanChooseCustomRoomTeam(CustomGamePlayerGroup room, uint playerId) =>
+        ReferenceEquals(GameInitiator, room) && IsStarted && HasEnded != true &&
         !_connectedUsers.ContainsKey(playerId);
 
     public bool SwitchCustomTeam(uint playerId)
