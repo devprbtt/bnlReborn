@@ -1,7 +1,7 @@
 # Cinder Vale: one Cube and a Base over lava (2026-12-24)
 
-Status: payload, card and checks are prepared on `feature/map-cinder-vale-20261224`.
-**Not deployed, in no pool, and not yet played in a real client.**
+Status: live in the **Custom** pool since 2026-12-25 02:24 UTC for playtesting; not in Casual or Ranked.
+Not yet played in a real client.
 
 Player note for the release that adds it to a pool:
 New map: Cinder Vale. Three bridges cross a lava valley to three Blockbuster pads.
@@ -89,10 +89,14 @@ towers are verified for routes, sight and cover only. The landing of a real crat
 do that); the columns above the pads are clear and the live match card has no random drop offset. Balance,
 feel and rendering need a playtest in the client.
 
-## Rollout (each step needs authorization)
+## Rollout
 
-1. Upload `cinder-vale-v1.png` (client repository, `site/images/maps/`). It is a render; replace it
-   with a screenshot after the playtest.
-2. Copy the payload to the server's shared `Maps` directory.
-3. Create the card with `catalogue_map_data` from the release metadata as its `data`, as Tidebreak did.
-4. Add the id to `map_list.custom` and playtest. Consider `friendly` only after that.
+Done with `tools/activate_cinder_vale.py` (dry run by default, undoes itself on failure): preview image
+uploaded, payload installed, card created, id appended to `map_list.custom`, service restarted. The first
+attempt rolled back because the script expected two `cubes`; the panel counts Cube lines, so 1 is right.
+
+- `map_list` before the change: `/root/config-backups/cinder-vale-20261225T022408Z`.
+- To remove: take the id out of `map_list.custom`, delete the card and the payload, restart.
+- To update the payload: replace the file and the card's `data`. The payload is read at match load, so
+  a restart is needed only for a new map id.
+- Next: playtest, replace the rendered preview with a screenshot, then consider `friendly`.

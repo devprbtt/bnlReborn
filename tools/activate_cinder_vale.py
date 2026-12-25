@@ -13,6 +13,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 for name in ('payload', 'card', 'metadata'):
     parser.add_argument(name, type=Path)
 parser.add_argument('--apply', action='store_true')
+parser.add_argument('--restart-now', action='store_true', help='owner decision: restart even during a match')
 parser.add_argument('--wait-minutes', type=float, default=0)
 args = parser.parse_args()
 MAP = 'map_sr2_cinder_vale'
@@ -76,14 +77,14 @@ if not args.apply:
 
 assert os.geteuid() == 0, 'Run apply through sudo'
 give_up, quiet = time.monotonic()+args.wait_minutes*60, 0
-while quiet < 2:
+while quiet < 2 and not args.restart_now:
     is_busy, activity = busy()
     quiet = 0 if is_busy else quiet+1
     if quiet < 2:
         if is_busy and time.monotonic() >= give_up:
             raise SystemExit('A match is still active; nothing was changed')
         time.sleep(20)
-print(json.dumps({'idle': activity}), flush=True)
+print(json.dumps({'restarting_with': busy()[1]}), flush=True)
 
 before = request('map_list')
 assert MAP not in before['custom']
@@ -108,7 +109,8 @@ try:
     while True:
         try:
             item = next(m for m in panel('maps')['maps'] if m['key'] == MAP)
-            assert item['pools'] == ['custom'] and item['cubes'] == 2 and item['bases'] == 2, item
+            # 'cubes' counts distinct Cube lines: 1 here, as on Tiki Tower.
+            assert item['pools'] == ['custom'] and item['cubes'] == 1 and item['bases'] == 2, item
             status = panel('status')
             assert status['master_running'] and status['region_running']
             break
