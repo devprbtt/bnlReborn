@@ -65,8 +65,32 @@ public static partial class PlayerLeaderboardTests
         return db;
     }
 
+    public static void ResetActivity()
+    {
+        using var db = Open(":memory:");
+        const long reset = PlayerStatLeaderboards.CasualResetMs;
+        foreach (uint id in new uint[] { 1, 2, 3, 4 })
+        {
+            Account(db, id, "Account" + id, id == 3 ? 14 : Databases.DefaultMean);
+            Rounds(db, Min, _ => Round(db, id, "old", Casual, reset - 1, kills: 1));
+        }
+        db.Execute("UPDATE Users SET rating_dev = ? WHERE id = 2", Databases.DefaultSd);
+        Round(db, 2, "returned", Casual, reset + Day, kills: 1);
+        Round(db, 4, "ranked only", Ranked, reset + Day, kills: 1);
+        foreach (bool recent in new[] { false, true })
+        {
+            PlayerLeaderboard Read(PlayerLeaderboardStat stat) =>
+                PlayerStatLeaderboards.Read(db, stat, recent, reset + 2 * Day, Modes, Casual);
+            var rows = Read(PlayerLeaderboardStat.CasualMmr).Rows;
+            Check(rows.Select(r => r.PlayerId).SequenceEqual([2u, 3u]) && rows[0].Value == 1500 && rows[1].Rank == 2,
+                $"reset filter keeps active 1500 and non-default ratings before ranking (recent={recent})");
+            Check(Read(PlayerLeaderboardStat.Matches).Rows.Count == 4, "reset leaves archive boards intact");
+        }
+    }
+
     public static void Run()
     {
+        ResetActivity();
         var gate = typeof(BNLReloadedServer.ControlPanel.ControlPanelServer).GetMethod("IsPublicReadRequest", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
         Check((bool)gate.Invoke(null, ["GET", "/api/leaderboards/players"])!, "stat leaderboards are readable without an admin session");
         Check((bool)gate.Invoke(null, ["GET", "/api/league/standings"])!, "paged league standings are readable without an admin session");

@@ -59,6 +59,8 @@ public static class PlayerStatLeaderboards
     public const int MinDpsMatches = MinMatchesPlayed;
     public const int MinRateMatches = MinMatchesPlayed;
     public const int RecentDays = 30;
+    // Production reset retained match archives and rating deviation. Neither proves current activity.
+    public const long CasualResetMs = 1_797_731_072_797L; // 2026-12-20 01:44:32.797 UTC
 
     public static readonly IReadOnlyDictionary<string, PlayerLeaderboardStat> StatNames = new Dictionary<string, PlayerLeaderboardStat>
     {
@@ -107,6 +109,7 @@ public static class PlayerStatLeaderboards
         var totals = new Dictionary<uint, LifetimeCombatTotals>();
         var scores = new Dictionary<uint, (double Score, double Seconds, long Matches)>();
         var casualRounds = new Dictionary<uint, long>();
+        var activeSinceReset = new HashSet<uint>();
         var nicknames = new Dictionary<uint, (long At, string Name)>();
         foreach (var player in db.Table<ArchivedMatchPlayerRecord>().ToList())
         {
@@ -120,7 +123,11 @@ public static class PlayerStatLeaderboards
                 var score=scores.GetValueOrDefault(id);
                 scores[id]=(score.Score+player.TotalScore,score.Seconds+round.Seconds,score.Matches+1);
             }
-            if (match.GameModeKey == casualModeKey) casualRounds[id] = casualRounds.GetValueOrDefault(id) + 1;
+            if (match.GameModeKey == casualModeKey)
+            {
+                casualRounds[id] = casualRounds.GetValueOrDefault(id) + 1;
+                if (match.EndedAt >= CasualResetMs) activeSinceReset.Add(id);
+            }
             if (!nicknames.TryGetValue(id, out var known) || match.EndedAt > known.At) nicknames[id] = (match.EndedAt, player.Nickname);
         }
         // Current account names win over the name used in the last archived round.
@@ -129,7 +136,10 @@ public static class PlayerStatLeaderboards
         var accounts = records.ToDictionary(p => p.PlayerId, p => p.Username);
         // Casual MMR in display points (the profile's casual_mmr), for accounts on the ladder with enough casual rounds.
         var casualMmr = records
-            .Where(p => LeagueRanker.IsOnLadder(p) && casualRounds.GetValueOrDefault(p.PlayerId) >= MinMatchesPlayed)
+            .Where(p => casualRounds.GetValueOrDefault(p.PlayerId) >= MinMatchesPlayed)
+            .Where(p => LeagueRules.Points(p.RatingMean) == LeagueRules.Points(Databases.DefaultMean)
+                ? activeSinceReset.Contains(p.PlayerId)
+                : LeagueRanker.IsOnLadder(p))
             .ToDictionary(p => p.PlayerId, p => (Value: (double)LeagueRules.Points(p.RatingMean), Matches: casualRounds[p.PlayerId]));
 
         var boards = new Dictionary<PlayerLeaderboardStat, PlayerLeaderboard>();
