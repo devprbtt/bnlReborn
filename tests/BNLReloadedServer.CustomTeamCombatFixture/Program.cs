@@ -39,6 +39,43 @@ Check(group.TrySwitchInMatch(1,out team,beforeJoining:true) && team==TeamType.Te
 Check(!group.TrySwitchInMatch(3,out _,beforeJoining:true),"initial team choice still enforces seat limits");
 Check(group.TrySwitchInMatch(1,out team,beforeJoining:true) && team==TeamType.Team1,
     "room choice updates the team used when the late player joins");
+// Exercise the actual room RPC dispatch with the loadout retained after a quit.
+{
+    System.Collections.IDictionary Map(object owner, string field)
+    {
+        var type = owner.GetType().GetField(field, flags)!.FieldType;
+        var map = (System.Collections.IDictionary)Activator.CreateInstance(type)!;
+        Set(owner, field, map);
+        return map;
+    }
+    var region = (RegionServerDatabase)Raw(typeof(RegionServerDatabase));
+    Set(region, "_customGamesLock", new System.Threading.Lock());
+    Set(region, "_customGamePlayerLists", new OrderedDictionary<ulong,(CustomGamePlayerGroup,ISender)> { [7UL]=(group,null!) });
+    var users = Map(region, "_connectedUsers");
+    var user = Raw(users.GetType().GenericTypeArguments[1]);
+    users[1u] = user;
+    Set(user, "<CustomGameId>k__BackingField", (ulong?)7);
+    var instance = (GameInstance)Raw(typeof(GameInstance));
+    Set(instance, "<GameInitiator>k__BackingField", group);
+    Set(instance, "<IsStarted>k__BackingField", true);
+    group.GameInstanceId = "started";
+    Map(region, "_gameInstances")["started"] = instance;
+    var active = Map(instance, "_connectedUsers");
+    var history = Map(instance, "_zonePlayerInfo");
+    history[1u] = new PlayerLobbyState { PlayerId=1, Team=TeamType.Team1 };
+    Set(user, "<GameInstanceId>k__BackingField", "started");
+    Check(!region.SwitchTeam(1), "attached player cannot bypass disabled live switching");
+    Set(user, "<GameInstanceId>k__BackingField", null);
+    active[1u] = Raw(active.GetType().GenericTypeArguments[1]);
+    Check(!region.SwitchTeam(1), "match connection must detach before choosing a room seat");
+    active.Remove(1u);
+    Check(region.SwitchTeam(1) && group.GetTeamForPlayer(1)==TeamType.Team2,
+        "returning player can choose a new team before backfill despite retained loadout");
+    Check(region.SwitchTeam(1) && group.GetTeamForPlayer(1)==TeamType.Team1, "returning player can switch back");
+    Set(instance, "<GameInitiator>k__BackingField", Raw(typeof(CustomGamePlayerGroup)));
+    Check(!region.SwitchTeam(1), "mismatched room cannot select a team in another match");
+    group.GameInstanceId = null;
+}
 group.GameInfo.RandomHeroes=true;
 Check(!group.TrySwitchInMatch(1,out _,beforeJoining:true),"random heroes still locks initial team seats");
 group.GameInfo.RandomHeroes=false;
@@ -69,9 +106,12 @@ var sender=DispatchProxy.Create<ISender,Sink>();var wire=(ServiceMatchmaker)Raw(
 wire.SendUpdateCustomGame(group.GetCustomGameUpdate());
 var bytes=((Sink)(object)sender).Bytes!;
 using(var reader=new BinaryReader(new MemoryStream(bytes))){reader.ReadByte();reader.ReadByte();var old=CustomGameUpdate.ReadRecord(reader);
-Check(old.Players?.Count==3&&reader.BaseStream.Length-reader.BaseStream.Position==16,"legacy record remains readable with only an optional tail");
+Check(old.Players?.Count==3&&reader.BaseStream.Length-reader.BaseStream.Position==27,"legacy record remains readable with only an optional tail");
 Check(reader.ReadUInt32()==0x54434D31u&&reader.ReadBoolean(),"new message tail carries enabled flag");
-Check(reader.ReadUInt32()==0x54434D32u && reader.ReadBoolean() && reader.ReadBoolean(), "independent extension carries both flags");Check(reader.ReadUInt32()==0x44554D31u && !reader.ReadBoolean(), "dummy extension defaults off");}
+Check(reader.ReadUInt32()==0x54434D32u && reader.ReadBoolean() && reader.ReadBoolean(), "independent extension carries both flags");Check(reader.ReadUInt32()==0x44554D31u && !reader.ReadBoolean(), "dummy extension defaults off");
+Check(reader.ReadUInt32()==0x424F5431u && !reader.ReadBoolean(), "bot fill defaults off");
+Check(reader.ReadUInt32()==0x424F5432u && reader.ReadByte()==group.GameInfo.BotLimit &&
+    reader.ReadByte()==4 && reader.BaseStream.Position==reader.BaseStream.Length, "bot limits follow team options");}
 foreach (bool killing in new[]{false,true}) foreach(bool switching in new[]{false,true}) {
     group.GameInfo.Status=CustomGameStatus.Preparing;
     Check(!group.UpdateTeamOption(2,false,killing) && !group.UpdateTeamOption(99,true,switching), "independent settings require owner");

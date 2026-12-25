@@ -875,11 +875,11 @@ public partial class RegionServerDatabase(AsyncTaskTcpServer server, AsyncTaskTc
         if (!TryGetCustomGame(gameId, out var customGame)) return false;
         if (customGame.custom.GameInfo.Status != CustomGameStatus.Preparing)
         {
-            // A late arrival in the room is choosing their initial team before requesting
+            // New and returning players can choose an open seat before requesting
             // BackfillCustomGame. Live team switching is a separate, host-controlled action.
             if (playerInfo.GameInstanceId is null && customGame.custom.GameInstanceId is { } instanceId &&
                 _gameInstances.TryGetValue(instanceId, out var instance) && instance is GameInstance inProgress &&
-                inProgress.CanChooseInitialCustomTeam(playerId))
+                inProgress.CanChooseCustomRoomTeam(customGame.custom, playerId))
                 return customGame.custom.TrySwitchInMatch(playerId, out _, beforeJoining: true);
             return GetGameInstance(playerId) is GameInstance match && match.SwitchCustomTeam(playerId);
         }
