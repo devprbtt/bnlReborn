@@ -1,8 +1,8 @@
 {
   "map_id": "map_sr2_cinder_vale",
   "size": [
-    201,
-    56,
+    263,
+    72,
     121
   ],
   "checks": {
@@ -26,6 +26,10 @@
       "pass": true,
       "detail": ""
     },
+    "objective_distance_doubled": {
+      "pass": true,
+      "detail": "[62, 62] columns between centres; the first version had 31"
+    },
     "metal_under_every_objective": {
       "pass": true,
       "detail": ""
@@ -40,19 +44,23 @@
     },
     "lava_kill_plane": {
       "pass": true,
-      "detail": "plane 3.5, kill 3.5, granite top 3.0"
+      "detail": "plane 1.0, kill 1.0"
     },
     "granite_bed_three_high": {
       "pass": true,
-      "detail": "21462 columns, 0 terrain columns without it"
+      "detail": "27838 columns, 0 terrain columns without it"
+    },
+    "granite_two_blocks_above_the_lava": {
+      "pass": true,
+      "detail": "granite top is 2.0 above the lava"
     },
     "dirt_is_one_layer_on_stone": {
       "pass": true,
-      "detail": "19304 of 19304 dirt blocks; 13711 pure terrain columns"
+      "detail": "16992 of 16992 dirt blocks; 13023 pure terrain columns"
     },
     "three_pads_on_centre_line": {
       "pass": true,
-      "detail": "[(100, 17, 22), (100, 17, 60), (100, 17, 98)]"
+      "detail": "[(131, 17, 22), (131, 17, 60), (131, 17, 98)]"
     },
     "pad_is_exactly_3x3_metal_centred_on_the_drop": {
       "pass": true,
@@ -64,7 +72,7 @@
     },
     "mid_same_height_as_first_objective_base_higher": {
       "pass": true,
-      "detail": "{'cube': 17, 'base': 27, 'pads': [17]}"
+      "detail": "{'cube': 17, 'base': 33, 'pads': [17]}"
     },
     "spawn_room_team1": {
       "pass": true,
@@ -76,7 +84,7 @@
     },
     "every_block_stable": {
       "pass": true,
-      "detail": "0 loose of 467637 []"
+      "detail": "0 loose of 686923 []"
     },
     "routes_out_and_back_team1": {
       "pass": true,
@@ -100,7 +108,7 @@
     },
     "cube_lightly_covered_base_fortified": {
       "pass": true,
-      "detail": "{'cube': 0.143, 'base': 0.0}"
+      "detail": "{'cube': 0.138, 'base': 0.0}"
     },
     "no_spawn_to_spawn_sightline": {
       "pass": true,
@@ -108,33 +116,45 @@
     },
     "three_independent_ways_into_the_keep": {
       "pass": true,
-      "detail": "{'front': 86, 'south': 127, 'north': 126}"
+      "detail": "{'front': 117, 'south': 168, 'north': 167}"
     },
     "vantage_points_reachable": {
       "pass": true,
-      "detail": "{'ridge deck': True, 'roof deck': True, 'keep wall': True, 'house upper floor': True, 'south lookout': True, 'north lookout': True}"
+      "detail": "{'ridge deck': True, 'roof deck': True, 'keep wall': True, 'house first floor': True, 'house second floor': True, 'bell tower': True, 'south beacon': True, 'north beacon': True, 'south turret': True, 'north turret': True, 'south lookout': True, 'north lookout': True}"
+    },
+    "height_changes_in_every_area": {
+      "pass": true,
+      "detail": "{'keep': [29, 37], 'bailey and gorge': [10, 27], 'terrace': [16, 23], 'valley': [8, 17], 'middle': [16, 29]}"
+    },
+    "tall_structures_in_the_middle": {
+      "pass": true,
+      "detail": "{'south beacon': 38, 'ridge': 42, 'bell tower': 47, 'north beacon': 37}"
+    },
+    "white_brick_floors": {
+      "pass": true,
+      "detail": "courtyard 84% white; surface shares {'dirt': 0.475, 'stone': 0.194, 'white_brick': 0.091}"
     }
   },
   "measured": {
     "walk_from_spawn": {
       "team1 -> base_shield_rush@22,59": 12,
-      "team1 -> base_shield_rush@175,59": 189,
-      "team1 -> shield_line_1_to_base@54,60": 57,
-      "team1 -> shield_line_1_to_base@145,60": 149,
-      "team1 -> special_drop_point_blockbuster@100,22": 127,
-      "team1 -> special_drop_point_blockbuster@100,60": 104,
-      "team1 -> special_drop_point_blockbuster@100,98": 127,
-      "team1 -> special_drop_point@100,41": 116,
-      "team1 -> special_drop_point@100,79": 122,
-      "team2 -> base_shield_rush@22,59": 189,
-      "team2 -> base_shield_rush@175,59": 12,
-      "team2 -> shield_line_1_to_base@54,60": 149,
-      "team2 -> shield_line_1_to_base@145,60": 57,
-      "team2 -> special_drop_point_blockbuster@100,22": 127,
-      "team2 -> special_drop_point_blockbuster@100,60": 104,
-      "team2 -> special_drop_point_blockbuster@100,98": 127,
-      "team2 -> special_drop_point@100,41": 116,
-      "team2 -> special_drop_point@100,79": 122
+      "team1 -> base_shield_rush@237,59": 251,
+      "team1 -> shield_line_1_to_base@85,60": 88,
+      "team1 -> shield_line_1_to_base@176,60": 180,
+      "team1 -> special_drop_point_blockbuster@131,22": 158,
+      "team1 -> special_drop_point_blockbuster@131,60": 135,
+      "team1 -> special_drop_point_blockbuster@131,98": 158,
+      "team1 -> special_drop_point@131,41": 147,
+      "team1 -> special_drop_point@131,79": 159,
+      "team2 -> base_shield_rush@22,59": 251,
+      "team2 -> base_shield_rush@237,59": 12,
+      "team2 -> shield_line_1_to_base@85,60": 180,
+      "team2 -> shield_line_1_to_base@176,60": 88,
+      "team2 -> special_drop_point_blockbuster@131,22": 158,
+      "team2 -> special_drop_point_blockbuster@131,60": 135,
+      "team2 -> special_drop_point_blockbuster@131,98": 158,
+      "team2 -> special_drop_point@131,41": 147,
+      "team2 -> special_drop_point@131,79": 159
     },
     "lane_walks": {
       "22": {
@@ -165,17 +185,50 @@
       "team2@98": 1.0
     },
     "objective_exposure_from_mid": {
-      "cube": 0.143,
+      "cube": 0.138,
       "base": 0.0
     },
     "solid_blocks_near": {
-      "cube": 1837,
+      "cube": 2928,
       "base": 2903
     },
     "enemy_walk_centre_pad_to_base_by_gate": {
-      "front": 86,
-      "south": 127,
-      "north": 126
+      "front": 117,
+      "south": 168,
+      "north": 167
+    },
+    "walkable_ground_height_by_area": {
+      "keep": [
+        29,
+        37
+      ],
+      "bailey and gorge": [
+        10,
+        27
+      ],
+      "terrace": [
+        16,
+        23
+      ],
+      "valley": [
+        8,
+        17
+      ],
+      "middle": [
+        16,
+        29
+      ]
+    },
+    "tallest_solid_block_in_the_middle": {
+      "south beacon": 38,
+      "ridge": 42,
+      "bell tower": 47,
+      "north beacon": 37
+    },
+    "top_surface_share": {
+      "dirt": 0.475,
+      "stone": 0.194,
+      "white_brick": 0.091
     }
   },
   "all_pass": true

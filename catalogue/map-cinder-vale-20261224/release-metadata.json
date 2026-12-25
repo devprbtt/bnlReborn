@@ -1,21 +1,21 @@
 {
   "id": "map_sr2_cinder_vale",
-  "payload_sha256": "4e53d49d836a18bc9a563bf1749e90cc595d4ed35276b20918915575ea809b25",
+  "payload_sha256": "877ccb1c7c008138c14e726b857268547bcb26cbf58edcd9a942838886d5da3d",
   "pool": "custom",
   "catalogue_map_data": {
     "version": 1,
     "schema": 4,
     "match": "shield_rush_2",
     "size": {
-      "x": 201,
-      "y": 56,
+      "x": 263,
+      "y": 72,
       "z": 121
     },
     "units": [
       {
         "position": {
           "x": 22,
-          "y": 27,
+          "y": 33,
           "z": 59
         },
         "rotation": {
@@ -28,8 +28,8 @@
       },
       {
         "position": {
-          "x": 175,
-          "y": 27,
+          "x": 237,
+          "y": 33,
           "z": 59
         },
         "rotation": {
@@ -42,7 +42,7 @@
       },
       {
         "position": {
-          "x": 54,
+          "x": 85,
           "y": 17,
           "z": 60
         },
@@ -56,7 +56,7 @@
       },
       {
         "position": {
-          "x": 145,
+          "x": 176,
           "y": 17,
           "z": 60
         },

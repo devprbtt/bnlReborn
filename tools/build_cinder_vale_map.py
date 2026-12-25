@@ -2,22 +2,25 @@
 
 Run from the server repository root:  python tools/build_cinder_vale_map.py [--check]
 
-Layout (team1 half, exact mirror across the centre column x = 100; Z lanes at 22, 60, 98):
+Layout (team1 half, exact mirror across the centre column x = 131; Z lanes at 22, 60, 98):
 
-    x   3..14  mountain with the spawn cave
-    x  15..36  walled keep on a plateau at y 26: the Base (second objective)
-    x  37..46  cliff; a central stair and two mountain roads climb it
-    x  46..65  open terrace at y 16: the Cube (first objective), lightly defended
-    x  65..83  valley (floor y 9, lava pools) crossed by one bridge per lane
-    x  83..100 mid plateau at y 16, the same height as the Cube
-               three lanes, each with a Blockbuster pad on the centre column,
-               separated by a rock ridge (south) and a ruined village (north)
+    x   3..14   mountain with the spawn cave
+    x  15..36   walled keep on a plateau at y 32: the Base (second objective)
+    x  37..45   cliff and main stair; two mountain roads climb to the keep's side gates
+    x  38..56   upper bailey at y 24 with a broken barbican wall and two turrets
+    x  57..69   gorge (floor y 10, open lava pits) under a sloping causeway
+    x  70..96   terrace at y 16: the Cube (first objective), lightly defended
+    x  96..114  valley (floor y 8, open lava pits) crossed by one bridge per lane
+    x 114..131  mid plateau at y 16, the same height as the Cube: three lanes, each with a
+                Blockbuster pad on the centre column, separated by a rock ridge with stone
+                spires (south) and a village with bell towers (north); beacon towers outside
 
-Terrain is one material rule: granite y 0-2, stone above it, dirt on top. The lava
-plane and the kill line are both at 3.5, so falling onto the granite bed is lethal.
-The map is 201 wide because a 3x3 pad can only be centred on the mirror line when
-the width is odd. Trees are cut from the stock maps in Maps/. Generation is
-deterministic; tools/validate_cinder_vale_map.py checks the output independently.
+The Cube and the Base stand 62 columns apart. Terrain is granite y 0-2, stone above it and a
+dirt (or, where it is steep, bare stone) top; built floors are white brick. The lava plane and
+the kill line are both at 1.0, so the granite shows two blocks above the lava; pits and sea are
+open columns. The map is 263 wide because a 3x3 pad can only be centred on the mirror line when
+the width is odd. Trees are cut from the stock maps in Maps/. Generation is deterministic;
+tools/validate_cinder_vale_map.py checks the output independently.
 """
 import argparse
 import base64
@@ -34,15 +37,15 @@ CARD_DIR = 'map-cinder-vale-20261224'
 NAME = 'Cinder Vale'
 DESCRIPTION = ('Three bridges cross a lava valley to three Blockbuster pads. Hold the ridge '
                'or the rooftops, then storm the mountain keep. One Cube and a Base.')
-X, Y, Z = 201, 56, 121
-C, H = 100, 101                 # centre column, columns generated before mirroring
+X, Y, Z = 263, 72, 121
+C, H = 131, 132                 # centre column, columns generated before mirroring
 SEED = 20261224
-PLANE = KILL = 3.5
+PLANE = KILL = 1.0
 BED = 2                         # top layer of the granite bed
 
 AIR, DIRT, STONE, LAVA, GRASS, HIGHGRASS, BRICK, WOOD, CONCRETE, METAL, TREE, LEAF = 0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
-LAMP, CRATE, SANDBAG, ROCK, PANEL, POLE, FIELD, FLATGRASS, GRANITE, VINE, SLAB, LOCKED = (
-    13, 17, 21, 27, 33, 35, 44, 45, 46, 51, 53, 59)
+LAMP, CRATE, SANDBAG, ROCK, PANEL, POLE, FIELD, FLATGRASS, GRANITE, VINE, SLAB, LOCKED, WHITE = (
+    13, 17, 21, 27, 33, 35, 44, 45, 46, 51, 53, 59, 66)
 SLOPED = {DIRT, STONE, CONCRETE, LEAF, ROCK, GRANITE}
 PLANTS = {HIGHGRASS, FLATGRASS}
 
@@ -51,11 +54,13 @@ RAMP = {(1, 0): 144, (-1, 0): 36, (0, 1): 160, (0, -1): 20}
 HIP = {(1, 1): 240, (-1, -1): 53, (1, -1): 150, (-1, 1): 172}
 CORNERS = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (0, 1, 1), (1, 0, 1), (1, 1, 1)]
 
-MID, FLOOR, KEEP, DECK = 16, 9, 26, 24     # top solid y: mid and Cube terrace, valley, keep, vantage decks
-VALLEY = 74                                # valley axis
+MID, FLOOR, GORGE, BAILEY, KEEP, DECK = 16, 8, 10, 24, 32, 28     # top solid y of each level
+E = 31                                     # the terrace, valley and mid methods count columns from here
+EC, EH = C - E, H - E                      # centre column and width in that eastern frame
+VALLEY = 74                                # valley axis, eastern frame
 LANES = (22, 60, 98)
 BASE = (22, KEEP + 1, 59)                  # unit_base_shield_rush, 4x4x4
-CUBE = (54, MID + 1, 60)                   # unit_shield_line_1_to_base, 2x2x2
+CUBE = (85, MID + 1, 60)                   # unit_shield_line_1_to_base, 2x2x2
 SPAWN = (9.5, KEEP + 1, 60.5)
 
 
@@ -116,15 +121,23 @@ class Builder:
         self.vdata = np.zeros_like(self.ids)
         self.ldata = np.zeros_like(self.ids)
         self.clearway = np.zeros((H, Z), bool)      # columns where decoration must not stand
+        self.square = np.zeros((X, Z), bool)        # columns whose top stays a full cube
         self.rng = np.random.RandomState(SEED)
+        self.w = H
+
+    def frame(self, ox):
+        """Count columns from `ox`: every array becomes a view that starts there."""
+        for name, array in self.full.items():
+            setattr(self, name, array[ox:])
+        self.w = H - ox
 
     # ---- primitives -----------------------------------------------------
     def put(self, x, y, z, block, v=0, team=0):
-        if 0 <= x < H and 0 <= y < Y and 0 <= z < Z:
+        if 0 <= x < self.w and 0 <= y < Y and 0 <= z < Z:
             self.ids[x, y, z], self.vdata[x, y, z], self.ldata[x, y, z] = block, v, team
 
     def fill(self, xs, ys, zs, block, v=0, team=0):
-        x0, x1 = max(xs[0], 0), min(xs[1], H - 1)
+        x0, x1 = max(xs[0], 0), min(xs[1], self.w - 1)
         s = np.s_[x0:x1 + 1, max(ys[0], 0):ys[1] + 1, max(zs[0], 0):zs[1] + 1]
         self.ids[s], self.vdata[s], self.ldata[s] = block, v, team
 
@@ -135,7 +148,7 @@ class Builder:
 
     def stack(self, x, z, height, block):
         """Stand `height` blocks on the current surface."""
-        if 0 <= x < H and 0 <= z < Z and self.top(x, z) > PLANE:
+        if 0 <= x < self.w and 0 <= z < Z and self.top(x, z) > PLANE:
             t = self.top(x, z)
             self.fill((x, x), (t + 1, t + height), (z, z), block)
 
@@ -145,108 +158,118 @@ class Builder:
     # ---- terrain ----------------------------------------------------------
     def terrain(self):
         xs, zs = np.arange(H)[:, None], np.arange(Z)[None]
+        e, dz = xs - E, np.abs(zs - 60)
         rough, fine = noise(self.rng, 16), noise(self.rng, 6, 2)
-        valley = np.clip(FLOOR + np.abs(xs - VALLEY) - 2, FLOOR, MID)
+        across = np.abs(e - VALLEY)
+        valley = np.clip(FLOOR + across - 1, FLOOR, MID)
         lane = np.min([np.abs(zs - c) for c in LANES], axis=0)
 
-        # Coast: an irregular outline, with sea inlets at both ends of the valley and beside the keep.
+        # Coast: an irregular outline, with sea inlets at the ends of the valley and of the gorge.
         margin = 7 + 2.6 * rough + 1.6 * fine
-        margin = margin + 7 * np.exp(-((xs - VALLEY) / 5.0) ** 2) + 9 * np.exp(-((xs - 43) / 3.2) ** 2)
+        margin = margin + 7 * np.exp(-(across / 5.0) ** 2) + 6 * np.exp(-((xs - 64) / 3.6) ** 2)
         margin = margin + 9 * np.clip((13 - xs) / 13, 0, 1) ** 2
         edge = np.minimum(zs, Z - 1 - zs)
         land = (edge >= margin) & (xs >= np.clip(2.2 + 2.2 * rough + 1.4 * fine, 1, 4))
 
-        h = np.full((H, Z), MID)
-        h = np.where(xs >= 60, valley, h)
-        # Gentle bumps outside the lanes and the Cube terrace core.
-        bumps = np.round(1.1 * rough + 0.7 * fine + 0.3).clip(0, 2)
-        h = np.where((lane > 8) & (np.abs(xs - VALLEY) > 9), h + bumps, h).astype(int)
+        h = np.where(e >= 60, valley, MID)
+        # Rolling ground outside the lanes and the Cube terrace core.
+        bumps = np.round(2.4 * rough + 0.8 * fine + 0.6).clip(0, 4)
+        h = np.where((lane > 8) & (across > 9), h + bumps, h).astype(int)
         # Rocky rims outside the two flank lanes.
-        rim = np.clip(np.minimum(3, np.abs(zs - 60) - 47 + np.round(fine * 1.5)), 0, 3)
-        h = np.where((np.abs(zs - 60) > 47) & (np.abs(xs - VALLEY) > 9) & (xs > 46), MID + rim, h)
+        rim = np.clip(np.round(1.3 * (dz - 47) + 2 * fine), 0, 7)
+        h = np.where((dz > 47) & (across > 9) & (xs > 58), MID + rim, h)
 
         # Lookout hills on the terrace, between the lanes.
         for cz in (41, 79):
-            d = np.maximum(np.hypot(xs - 56, (zs - cz) * 1.05) - 2.6, 0)
-            h = np.where(np.abs(zs - cz) < 11, np.maximum(h, np.round(22 - 0.95 * d)), h)
+            d = np.maximum(np.hypot(e - 56, (zs - cz) * 1.05) - 2.6, 0)
+            h = np.where(np.abs(zs - cz) < 12, np.maximum(h, np.round(25 - 0.97 * d)), h)
         # South separator: one long ridge that climbs from the valley lip to the vantage deck.
         off = np.abs(zs - 41) + 0.9 * fine
-        spine = np.minimum(MID + xs - 83, DECK)
-        ridge = np.where(off <= 4.5, spine, np.where(off <= 6.5, spine - 3, np.where(off <= 7.6, spine - 5, 0)))
-        h = np.where((xs >= 84) & (xs <= 95), np.maximum(h, ridge), h)
+        spine = np.minimum(MID + e - 83, DECK)
+        ridge = np.where(off <= 4.5, spine, np.where(off <= 6.5, spine - 3, np.where(off <= 7.6, spine - 6, 0)))
+        h = np.where((e >= 84) & (e <= 95), np.maximum(h, ridge), h)
         # The pass between the two ridge halves, and the village street, stay level.
         for cz in (41, 79):
-            h = np.where((xs >= 96) & (np.abs(zs - cz) <= 9), MID, h)
-        h = np.where((xs >= 84) & (np.abs(zs - 79) <= 9), MID, h)
+            h = np.where((e >= 96) & (np.abs(zs - cz) <= 9), MID, h)
+        h = np.where((e >= 84) & (np.abs(zs - 79) <= 9), MID, h)
         # Lanes and the Cube terrace core are level.
-        h = np.where((lane <= 7) & (xs >= 47) & (np.abs(xs - VALLEY) > 9), MID, h)
+        h = np.where((lane <= 7) & (xs >= 58) & (across > 9), MID, h)
+        # Each flank lane crosses a low crest between the mountain road and the terrace.
+        crest = MID + np.round(4 * np.exp(-((xs - 68) / 4.2) ** 2))
+        h = np.where((dz >= 29) & (dz <= 47) & (xs >= 58) & (xs <= 78), np.maximum(h, crest), h)
 
-        # Keep plateau, cliff and mountains.
+        # Gorge between the bailey and the terrace: sheer on the west, walkable on the east and at its ends.
+        gorge = GORGE + np.maximum(np.maximum(xs - 63, dz - 20), 0)
+        gorge = np.where((xs <= 58) & (dz > 8), gorge + np.round(3 + 4 * fine), gorge)
+        h = np.where((xs >= 57) & (xs <= 69) & (dz <= 27), np.clip(gorge, GORGE, MID), h)
+
+        # Keep plateau, upper bailey, cliff and mountains.
         h = np.where(xs <= 37, KEEP, h)
-        h = np.where((xs > 37) & (xs <= 46), MID, h)
-        dz = np.abs(zs - 60)
-        peak = 38 - 0.95 * np.hypot((xs - 13) * 0.8, (dz - 41) * 0.95) + 1.8 * fine
-        west = 37 - 1.5 * np.maximum(xs - 13, 0) - 0.02 * (dz - 8) ** 2 + 1.5 * fine
+        h = np.where((xs > 37) & (xs <= 56), np.where(dz <= 25, BAILEY, MID), h)
+        peak = 46 - 0.95 * np.hypot((xs - 16) * 0.6, (dz - 42) * 0.95) + 1.8 * fine
+        crag = 35 - 1.25 * np.hypot((xs - 51) * 0.8, dz - 46) + 1.8 * fine
+        west = 44 - 1.5 * np.maximum(xs - 13, 0) - 0.02 * (dz - 8) ** 2 + 1.5 * fine
         west = np.where(xs <= 14, west, 0)
-        # Weathered strata: three-block stone faces with a dirt ledge on each.
+
+        # Weathered strata: three-block stone faces with a ledge on each.
         def strata(v):
             return np.floor((v + 1.6 * rough) / 3) * 3 + 1 + (fine > 0.35)
-        h = np.where((xs <= 46) & (dz > 25), np.maximum(np.where(xs <= 37, 18, MID), strata(peak)), h)
+        mountain = np.maximum(strata(peak), strata(crag))
+        h = np.where((xs <= 58) & (dz > 25), np.maximum(np.where(xs <= 37, 22, MID), mountain), h)
         h = np.where((xs <= 14) & (dz <= 25), np.maximum(KEEP, strata(west)), h)
-        # Mountain roads: 1 step per 2 blocks from the terrace (x 46) to the keep's side gates (x 26).
-        for s in (-1, 1):
-            road = np.clip(np.round(KEEP - (xs - 26) / 2.0), MID, KEEP)
-            on = (np.abs((zs - 60) * s - 34) <= 3) & (xs >= 21) & (xs <= 47)
-            h = np.where(on, np.where(xs < 26, KEEP, road), h)
-            link = ((zs - 60) * s >= 25) & ((zs - 60) * s <= 34) & (xs >= 21) & (xs <= 27)
-            h = np.where(link, KEEP, h)
-            # Shoulder between the road and the keep wall.
-            shoulder = ((zs - 60) * s >= 26) & ((zs - 60) * s <= 30) & (xs > 27) & (xs <= 46)
-            h = np.where(shoulder, np.clip(road + 1, MID, KEEP), h)
+        # Mountain roads: 1 step per 2 blocks from the flank lanes (x 58) to the keep's side gates (x 26).
+        road = np.clip(np.round(KEEP - (xs - 26) / 2.0), MID, KEEP)
+        h = np.where((np.abs(dz - 34) <= 3) & (xs >= 21) & (xs <= 60), np.where(xs < 26, KEEP, road), h)
+        h = np.where((dz >= 25) & (dz <= 34) & (xs >= 21) & (xs <= 27), KEEP, h)
+        # Shoulder between each road and the keep wall or the bailey, with a level link into the bailey.
+        h = np.where((dz >= 26) & (dz <= 30) & (xs > 27) & (xs <= 58), np.clip(road + 1, MID, KEEP), h)
+        h = np.where((dz >= 22) & (dz <= 31) & (xs >= 40) & (xs <= 44), BAILEY, h)
         # Uneven valley flanks and floor away from the bridges and the lane paths.
-        flank = (np.abs(xs - VALLEY) <= 9) & (lane > 8)
-        h = np.where(flank, np.clip(h + np.round(1.6 * fine), FLOOR - 1, MID + 1), h)
+        h = np.where((across <= 9) & (lane > 8), np.clip(h + np.round(1.6 * fine), FLOOR - 1, MID + 1), h)
         # The rim crumbles towards the lava, and talus piles up at the foot of the cliffs.
         inner = np.pad(land, 1, constant_values=False)
         inner[-1] = inner[-2]
-        rim_cell = land & ~(inner[2:, 1:-1] & inner[:-2, 1:-1] & inner[1:-1, 2:] & inner[1:-1, :-2])
+        around = [inner[2:, 1:-1], inner[:-2, 1:-1], inner[1:-1, 2:], inner[1:-1, :-2]]
+        rim_cell = land & ~np.all(around, axis=0)
         h = np.where(rim_cell & (fine > -0.15) & (h > 12), h - 2 - np.round(5 * np.maximum(fine, 0)), h)
-        grown = inner[2:, 1:-1] | inner[:-2, 1:-1] | inner[1:-1, 2:] | inner[1:-1, :-2]
-        talus = grown & ~land & (rough + fine > -0.45)
-        h = np.where(talus, 6 + np.round(5 * np.abs(fine) + 2 * rough), h)
+        talus = np.any(around, axis=0) & ~land & (rough + fine > -0.45)
+        h = np.where(talus, 4 + np.round(5 * np.abs(fine) + 2 * rough), h)
         land = land | talus
-        h = np.where(land, np.maximum(h, 5), -1).astype(int)
+        h = np.maximum(h, BED + 1)
 
-        # Lava pools on the valley floor between the lanes, plus the pits' rims.
+        # Open lava pits on the valley and gorge floors, between the crossings.
         pools = np.zeros((H, Z), bool)
-        for cz in (41, 79):
-            pools |= ((xs - VALLEY) / 4.3) ** 2 + ((zs - cz) / 7.0) ** 2 + 0.25 * fine < 1
+        for px, pz, rx, rz in ((VALLEY + E, 41, 4.3, 7), (VALLEY + E, 79, 4.3, 7), (60.5, 46, 2.3, 4.2), (60.5, 74, 2.3, 4.2)):
+            pools |= ((xs - px) / rx) ** 2 + ((zs - pz) / rz) ** 2 + 0.25 * fine < 1
         pools &= land
+        land = land & ~pools
+        h = np.where(land, h, -1).astype(int)
 
-        for x in range(H):
-            for z in range(Z):
-                if not land[x, z]:
-                    continue
-                self.ids[x, :BED + 1, z] = GRANITE
-                if pools[x, z]:
-                    self.ids[x, BED + 1, z] = LAVA
-                    continue
-                t = h[x, z]
-                self.ids[x, BED + 1:t, z] = STONE
-                self.ids[x, t, z] = DIRT
-        self.land, self.height, self.pools, self.fine = land, h, pools, fine
+        # Bare rock where the ground breaks away, dirt where it lies flat.
+        low = np.pad(h, 1, mode='edge')
+        drop = h - np.min([low[2:, 1:-1], low[:-2, 1:-1], low[1:-1, 2:], low[1:-1, :-2]], axis=0)
+        bare = ((drop >= 3) & (fine > -0.35)) | ((h >= KEEP + 5) & (rough > 0.1))
+        bare |= (h > FLOOR + 1) & (h < MID) & (xs >= 57) & (fine > -0.4)          # rock banks, earth floors
+        for x, z in np.argwhere(land):
+            t = h[x, z]
+            self.ids[x, :BED + 1, z] = GRANITE
+            self.ids[x, BED + 1:t, z] = STONE
+            self.ids[x, t, z] = STONE if bare[x, z] else DIRT
+        self.land, self.pools, self.fine = land, pools, fine
         for c in LANES:
-            self.keep_clear((47, C), (c - 6, c + 6))
+            self.keep_clear((58, C), (c - 6, c + 6))
         for s in (-1, 1):
             a, b = sorted((60 + 30 * s, 60 + 38 * s))
-            self.keep_clear((20, 48), (a, b))
+            self.keep_clear((20, 60), (a, b))
+        self.full = {n: getattr(self, n) for n in ('ids', 'vdata', 'ldata', 'clearway', 'square', 'land', 'pools', 'fine')}
 
     def sea_pillars(self):
         """Free-standing stone pillars in the lava, like the stock lava maps."""
-        for px, pz, r, t, tree in ((43, 5, 3.6, 25, 'round'), (43, 115, 3.6, 25, 'round'),
-                                   (74, 5, 3.0, 21, None), (74, 115, 3.0, 21, None),
-                                   (60, 3, 2.0, 13, None), (59, 117, 2.0, 13, None),
-                                   (90, 3, 2.3, 18, 'pine'), (90, 117, 2.3, 18, 'pine')):
+        for px, pz, r, t, tree in ((64, 5, 3.6, 27, 'round'), (64, 115, 3.6, 27, 'round'),
+                                   (105, 5, 3.0, 23, None), (105, 115, 3.0, 23, None),
+                                   (85, 2, 2.0, 14, None), (84, 118, 2.0, 14, None),
+                                   (74, 2, 1.8, 20, None), (75, 118, 1.8, 20, None),
+                                   (114, 2, 2.2, 17, 'pine'), (114, 118, 2.2, 17, 'pine')):
             for x in range(px - 6, px + 7):
                 for z in range(max(0, pz - 6), min(Z, pz + 7)):
                     d = np.hypot(x - px, z - pz) + 0.5 * self.fine[x, z]
@@ -298,7 +321,7 @@ class Builder:
         for dx, dy, dz, block, v in cells:
             px = x + (-dx if 'x' in axes else dx)
             pz = z + (-dz if 'z' in axes else dz)
-            if 0 <= px < H and 0 <= pz < Z and y0 + dy < Y and self.ids[px, y0 + dy, pz] in (AIR, FLATGRASS, HIGHGRASS):
+            if 0 <= px < self.w and 0 <= pz < Z and y0 + dy < Y and self.ids[px, y0 + dy, pz] in (AIR, FLATGRASS, HIGHGRASS):
                 self.put(px, y0 + dy, pz, block, remap(v, axes) if block == LEAF else 0)
         # A trunk on uneven ground still reaches the soil.
         self.square[x, z] = True
@@ -306,7 +329,7 @@ class Builder:
     def vines(self, x, z, dx, dz, y_top, length):
         """Hang a vine strip in the air column (x+dx, z+dz) against the wall at (x, z)."""
         vx, vz = x + dx, z + dz
-        if not (0 <= vx < H and 0 <= vz < Z) or self.clearway[vx, vz]:
+        if not (0 <= vx < self.w and 0 <= vz < Z) or self.clearway[vx, vz]:
             return
         for y in range(y_top, y_top - length, -1):
             if self.ids[x, y, z] in (AIR, METAL, LOCKED) or self.ids[vx, y, vz] != AIR or y <= self.top_below(vx, y, vz) + 2:
@@ -331,6 +354,43 @@ class Builder:
             self.put(x, y, z, POLE, 4 << 5)
         self.put(x, t + height, z, POLE, 2 << 5)
 
+    def pave(self, xs, zs, y, worn):
+        """White brick on every column whose top is at y, leaving earth where the ground noise exceeds `worn`."""
+        for x in xs:
+            for z in zs:
+                if self.top(x, z) == y and self.ids[x, y, z] in (DIRT, STONE) and self.fine[x, z] <= worn:
+                    self.put(x, y, z, WHITE)
+
+    def spiral_tower(self, x0, z0, floor, deck, door, body, trim):
+        """A 5x5 tower: a two-wide door, a spiral stair round a core and an open fighting deck."""
+        cx, cz = x0 + 2, z0 + 2
+        ring = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
+        self.fill((x0, x0 + 4), (floor + 1, deck - 1), (z0, z0 + 4), body)
+        self.fill((cx - 1, cx + 1), (floor + 1, deck - 1), (cz - 1, cz + 1), AIR)
+        self.fill((x0, x0 + 4), (deck, deck), (z0, z0 + 4), WHITE)
+        for x in (x0, x0 + 4):
+            for z in (z0, z0 + 4):
+                self.fill((x, x), (floor + 1, deck + 1), (z, z), trim)
+        self.fill((cx, cx), (floor + 1, deck), (cz, cz), trim)
+        side = {'west': 7, 'south': 1, 'east': 3, 'north': 5}[door]     # south is towards z 0
+        out = ring[side]
+        for dx, dz in (ring[side], ring[side - 1]):                     # door cells: the middle of the wall and one beside it
+            self.fill((cx + dx + out[0],) * 2, (floor + 1, floor + 3), (cz + dz + out[1],) * 2, AIR)
+        for i in range(deck - floor):
+            dx, dz = ring[(side + 1 + i) % 8]
+            y = floor + 1 + i
+            self.put(cx + dx, y, cz + dz, WHITE if y == deck else WOOD)
+            if deck - 3 <= y < deck:
+                self.fill((cx + dx,) * 2, (y + 1, deck), (cz + dz,) * 2, AIR)
+        for y in range(floor + 5, deck - 2, 4):                         # slit windows up the stair
+            for dx, dz in ((2, 0), (-2, 0), (0, 2), (0, -2)):
+                self.fill((cx + dx,) * 2, (y, y + 1), (cz + dz,) * 2, AIR)
+        for x in range(x0, x0 + 5):
+            for z in range(z0, z0 + 5):
+                if (x in (x0, x0 + 4) or z in (z0, z0 + 4)) and (x - x0 + z - z0) % 2 == 0:
+                    self.put(x, deck + 1, z, trim)
+        self.square[x0:x0 + 5, z0:z0 + 5] = True
+
     def crenels(self, cells, y, block, every=2, height=1):
         for i, (x, z) in enumerate(cells):
             if i % (every + 1) != every:
@@ -338,8 +398,9 @@ class Builder:
 
     # ---- the keep: Base, spawn cave, walls ------------------------------------
     def keep(self):
-        # Courtyard floor. Dirt stays the ground; paving marks the gate axis and the Base.
+        # Courtyard: worn white brick with a few patches of bare earth; the Base plinth is concrete.
         g = KEEP
+        self.pave(range(15, 37), range(36, 85), g, 0.42)
         self.square[4:38, 34:87] = True
         bx, by, bz = BASE
         self.fill((bx - 3, bx + 6), (g, g), (bz - 3, bz + 6), CONCRETE)
@@ -383,7 +444,7 @@ class Builder:
         self.fill((34, 37), (g + 1, g + 5), (38, 82), STONE)
         self.fill((34, 37), (g + 5, g + 5), (38, 82), CONCRETE)
         for z in range(38, 83):
-            self.fill((37, 37), (4, g), (z, z), STONE)
+            self.fill((37, 37), (BED + 1, g), (z, z), STONE)
             if self.top(38, z) < g:
                 foot = self.top(38, z)
                 if z % 6 in (0, 1):                                  # buttresses
@@ -401,7 +462,7 @@ class Builder:
         self.fill((34, 38), (g + 1, g + 5), (57, 63), AIR)
         for z in (57, 63):                                            # corbelled arch
             self.fill((34, 38), (g + 5, g + 5), (z, z), ROCK)
-        self.fill((31, 38), (g, g), (57, 63), CONCRETE)
+        self.fill((31, 38), (g, g), (57, 63), WHITE)
         self.fill((33, 39), (g + 9, g + 9), (53, 67), CONCRETE)
         self.fill((35, 37), (g + 6, g + 8), (56, 64), AIR)            # chamber over the gate
         self.fill((34, 38), (g + 6, g + 6), (57, 63), WOOD)
@@ -457,7 +518,7 @@ class Builder:
             self.fill((22, 26), (g + 1, g + 4), (a, b), AIR)
             for x in (22, 26):
                 self.fill((x, x), (g + 4, g + 4), (a, b), ROCK)
-            self.fill((22, 26), (g, g), (a, b), CONCRETE)
+            self.fill((22, 26), (g, g), (a, b), WHITE)
             self.keep_clear((20, 28), (min(60 + 22 * s, 60 + 36 * s), max(60 + 22 * s, 60 + 36 * s)))
 
     def spawn_room(self):
@@ -478,7 +539,7 @@ class Builder:
         for a, b, turn in ((z0 - 4, z0 - 1, z0 - 4), (z1 + 1, z1 + 4, z1 + 2)):
             self.fill((x0 + 3, x0 + 7), (g + 1, g + 4), (a, b), AIR)
             self.fill((x0 + 3, 16), (g + 1, g + 4), (turn, turn + 2), AIR)
-            self.fill((x0 + 3, 14), (g, g), (turn, turn + 2), CONCRETE)
+            self.fill((x0 + 3, 14), (g, g), (turn, turn + 2), WHITE)
             self.put(x0 + 3, g + 4, turn + 1, LAMP, 3)
         # Cave mouths framed in masonry.
         for z, w in ((60, 3), (z0 - 3, 2), (z1 + 3, 2)):
@@ -513,31 +574,99 @@ class Builder:
             self.lamp_post(x, z, 4)
 
     def approaches(self):
-        """The central stair and its parapets, and dressing on the two mountain roads."""
-        for x in range(37, 47):
+        """The main stair, the upper bailey, the causeway over the gorge, and dressing on the mountain roads."""
+        for x in range(37, 46):
             y = KEEP + 37 - x
-            for z in range(56, 65):
-                self.fill((x, x), (4, y), (z, z), STONE)
-                self.fill((x, x), (y, y), (z, z), CONCRETE, RAMP[(1, 0)] if x > 38 else 0)
-                self.fill((x, x), (y + 1, KEEP + 5 if x <= 38 else Y - 1), (z, z), AIR)
+            self.fill((x, x), (BED + 1, y), (56, 64), STONE)
+            self.fill((x, x), (y, y), (56, 64), CONCRETE, RAMP[(1, 0)] if x > 38 else 0)
+            self.fill((x, x), (y + 1, KEEP + 5 if x <= 38 else Y - 1), (56, 64), AIR)
             for z in (55, 65):                                         # stepped side walls
-                self.fill((x, x), (4, y), (z, z), STONE)
-                self.fill((x, x), (y + 1, y + 1), (z, z), ROCK)
-        self.keep_clear((37, 50), (54, 66))
+                self.fill((x, x), (BED + 1, y), (z, z), STONE)
+                self.put(x, y + 1, z, ROCK)
         self.square[37:47, 55:66] = True
         for z in (54, 66):
-            self.fill((46, 47), (MID + 1, MID + 3), (z, z), ROCK)
-            self.put(46, MID + 4, z, LAMP, 1)
+            self.fill((45, 46), (BAILEY + 1, BAILEY + 3), (z, z), ROCK)
+            self.put(45, BAILEY + 4, z, LAMP, 1)
+        self.keep_clear((37, 57), (54, 66))
+        self.bailey()
+        self.causeway()
         for s in (-1, 1):
             z = 60 + 38 * s
-            for x in range(24, 46, 5):                                 # broken parapet on the outer edge
+            for x in range(24, 58, 5):                                 # broken parapet on the outer edge
                 if self.top(x, z) <= KEEP + 1:
                     self.stack(x, z, 1 + x % 2, ROCK)
                     self.stack(x + 1, z, 1, ROCK)
+            # Boulders for cover on the crest of each flank lane.
+            for x, d, n in ((66, 42, 2), (67, 42, 1), (66, 41, 1), (70, 34, 2), (70, 33, 1), (71, 34, 1)):
+                self.stack(x, 60 + d * s, n, STONE)
+
+    def bailey(self):
+        """Upper bailey: the last line before the main stair. Broken wall, two turrets, a paved way."""
+        g = BAILEY
+        self.pave(range(46, 57), range(54, 67), g, 0.25)
+        self.square[46:57, 54:67] = True
+        for z in range(37, 84):                                        # barbican wall on the gorge edge
+            n = (3, 4, 3, 1, 0, 2, 3, 4, 4, 2, 1)[(z * 3) % 11]
+            if 54 <= z <= 66 or n == 0:
+                continue
+            self.fill((56, 56), (g + 1, g + n), (z, z), STONE if n < 4 else ROCK)
+        for z in (54, 66):                                             # gate posts
+            self.fill((55, 56), (g + 1, g + 5), (z, z), ROCK)
+            self.put(56, g + 6, z, LAMP, 1)
+        for z0, s in ((46, -1), (70, 1)):                              # turrets, climbed from the keep side
+            self.fill((52, 56), (g + 1, g + 5), (z0, z0 + 4), STONE)
+            self.fill((52, 56), (g + 5, g + 5), (z0, z0 + 4), WHITE)
+            for x in (52, 56):
+                for z in (z0, z0 + 4):
+                    self.fill((x, x), (g + 1, g + 7), (z, z), ROCK)
+            self.crenels([(56, z) for z in range(z0, z0 + 5)] + [(x, z0 if s < 0 else z0 + 4) for x in (55, 54, 53)], g + 6, ROCK, 1)
+            for i in range(5):
+                self.fill((47 + i, 47 + i), (g + 1, g + 1 + i), (z0 + 1, z0 + 3), STONE)
+                self.fill((47 + i, 47 + i), (g + 1 + i, g + 1 + i), (z0 + 1, z0 + 3), CONCRETE, RAMP[(-1, 0)])
+            self.square[46:57, z0:z0 + 5] = True
+        self.crates(49, 53, ('12',))
+        self.crates(49, 67, ('21',))
+        self.crates(42, 40, ('21', '1'))
+        self.crates(42, 79, ('12', '1'))
+
+    def causeway(self):
+        """A masonry ramp from the bailey (y 24) to the terrace (y 16), with a passage under it."""
+        for x in range(57, 71):
+            y = max(BAILEY + 56 - x, MID)
+            for z in range(55, 66):
+                floor = self.top(x, z)
+                self.fill((x, x), (y + 1, Y - 1), (z, z), AIR)
+                start = y - 2 if 60 <= x <= 64 else min(floor + 1, y)
+                self.fill((x, x), (start, y), (z, z), STONE)
+                if z in (55, 65):
+                    self.put(x, y, z, ROCK)
+                    if x % 4 != 1:
+                        self.put(x, y + 1, z, ROCK)
+                elif y > MID:
+                    self.put(x, y, z, CONCRETE, RAMP[(1, 0)])
+                else:
+                    self.put(x, y, z, WHITE)
+                self.square[x, z] = True
+        for z in (55, 65):
+            self.fill((70, 70), (MID + 1, MID + 2), (z, z), ROCK)
+            self.put(70, MID + 3, z, LAMP, 1)
+        # Free-standing pillars in the gorge.
+        for px, pz, t in ((64, 42, 24), (61, 38, 20), (64, 78, 23), (61, 82, 21)):
+            for x in range(px - 1, px + 2):
+                for z in range(pz - 1, pz + 2):
+                    if self.land[x, z]:
+                        self.fill((x, x), (self.top(x, z), t - abs(x - px) - 2 * abs(z - pz)), (z, z), STONE)
+                        self.square[x, z] = True
 
     # ---- terrace: the first objective -------------------------------------------
     def terrace(self):
-        cx, cy, cz = CUBE
+        cx, cy, cz = CUBE[0] - E, CUBE[1], CUBE[2]
+        # Worn white-brick plaza; earth shows through towards its edge.
+        for x in range(42, 64):
+            for z in range(49, 73):
+                if np.hypot((x - cx - 1) / 10, (z - cz - 1) / 11) + 0.45 * self.fine[x, z] < 1:
+                    self.pave((x,), (z,), MID, 9)
+                    self.square[x, z] = True
         self.fill((cx - 2, cx + 3), (MID, MID), (cz - 2, cz + 3), CONCRETE)
         self.fill((cx - 1, cx + 2), (MID - 1, MID), (cz - 1, cz + 2), METAL)
         self.square[cx - 3:cx + 5, cz - 3:cz + 5] = True
@@ -570,7 +699,7 @@ class Builder:
         """One bridge per lane: same deck height, width and length, three different builds."""
         x0, x1 = 64, 84
         for lane, c in enumerate(LANES):
-            deck = (SLAB, CONCRETE, WOOD)[lane]
+            deck = (SLAB, WHITE, WOOD)[lane]
             for x in range(x0, x1 + 1):
                 for z in range(c - 3, c + 4):
                     self.put(x, MID, z, deck)
@@ -618,9 +747,9 @@ class Builder:
     def pads(self):
         """Three identical Blockbuster pads: flush 3x3 metal, a stone border, identical cover."""
         for lane, c in enumerate(LANES):
-            self.fill((C - 3, C), (MID, MID), (c - 3, c + 3), CONCRETE)
-            self.fill((C - 1, C), (MID, MID), (c - 1, c + 1), METAL)
-            self.square[C - 4:H, c - 4:c + 5] = True
+            self.fill((EC - 3, EC), (MID, MID), (c - 3, c + 3), WHITE)
+            self.fill((EC - 1, EC), (MID, MID), (c - 1, c + 1), METAL)
+            self.square[EC - 4:EH, c - 4:c + 5] = True
             cover = (ROCK, SANDBAG, CRATE)[lane]
             for s in (-1, 1):
                 self.stack(93, c + 5 * s, 2, cover)
@@ -638,7 +767,7 @@ class Builder:
                         d = np.hypot(x - 85.5, dz)
                         if d > 2.3 or not (0 <= z + dz < Z) or not self.land[x, z + dz]:
                             continue
-                        top = 25 - int(round(d * 0.8)) - (1 if (x + dz) % 3 == 0 else 0)
+                        top = 31 - int(round(d * 1.1)) - (1 if (x + dz) % 3 == 0 else 0)
                         t = self.top(x, z + dz)
                         if top > t:
                             self.fill((x, x), (t, top), (z + dz, z + dz), STONE)
@@ -646,7 +775,7 @@ class Builder:
 
     def ridge(self):
         """South separator: rock ridge, twin pillars and a natural arch over the pass."""
-        for x in range(94, H):                                          # arch deck across the pass
+        for x in range(95, EH):                                         # arch deck across the pass
             for z in range(39, 44):
                 self.fill((x, x), (DECK - (2 if x < 97 else 1), DECK - 1), (z, z), STONE)
                 self.put(x, DECK, z, DIRT)
@@ -655,15 +784,15 @@ class Builder:
             for z in range(38, 45):
                 self.fill((x, x), (DECK - 1 - (98 - x) * 2, DECK - 1), (z, z), STONE) if 39 <= z <= 43 else None
         for z in (38, 44):                                             # low rock lip, open in the middle
-            for x in range(92, 99):
+            for x in range(95, 99):
                 if self.ids[x, DECK, z] == AIR and self.ids[x, DECK, 41] != AIR:
                     base = self.top(x, z)
                     self.fill((x, x), (max(base + 1, DECK - 1), DECK), (z, z), STONE)
                 if x % 3:
                     self.put(x, DECK + 1, z, STONE)
         # Jagged stone spine on both shoulders; the notches between pillars overlook the two lanes.
-        for px, z, r, t in ((86, 36, 1.6, 23), (90, 35, 2.1, 31), (94, 36, 1.5, 27),
-                            (86, 46, 1.6, 24), (90, 47, 2.1, 29), (94, 46, 1.5, 28)):
+        for px, z, r, t in ((86, 36, 1.6, 27), (90, 35, 2.4, 42), (94, 35, 1.8, 36),
+                            (86, 46, 1.6, 28), (90, 47, 2.4, 38), (94, 47, 1.8, 41)):
             for x in range(px - 2, px + 3):
                 for dz in range(-2, 3):
                     d = np.hypot(x - px, dz)
@@ -672,71 +801,97 @@ class Builder:
                     if d <= r and n > b:
                         self.fill((x, x), (b, n), (z + dz, z + dz), STONE)
                         self.square[x, z + dz] = True
-        self.keep_clear((84, C), (38, 44))
+        # A great natural arch over the pass, beside the deck: the middle's landmark from both sides.
+        for x in range(89, EH):
+            for y in range(DECK - 8, DECK + 14):
+                r = np.hypot(x - EC, (y - DECK) * 0.85)
+                if 7.6 <= r <= 10.2 and y >= DECK:
+                    for z in range(36, 39 if r > 8.4 else 38):
+                        self.put(x, y, z, STONE)
+        for x in range(89, 93):                                        # its feet stand on the ridge
+            for z in range(36, 39):
+                base = self.top_below(x, DECK, z)
+                self.fill((x, x), (base + 1, DECK), (z, z), STONE)
+        self.keep_clear((84, EC), (39, 44))
         # Boulder walls that finish the separator down to the lanes.
         for x, z, n in ((96, 34, 2), (95, 33, 1), (96, 48, 2), (95, 49, 1), (97, 33, 1), (97, 49, 1)):
             self.stack(x, z, n, STONE)
 
     def village(self):
-        """North separator: a two-storey brick house per team, garden walls and a street bridge."""
+        """North separator: a three-storey brick house per team with a bell tower, and a bridge over the street."""
         x0, x1, z0, z1 = 88, 95, 73, 85
         g, roof = MID, DECK
-        self.square[86:H, 70:89] = True
+        self.square[86:EH, 70:89] = True
+        self.pave(range(84, EH), range(71, 88), g, 0.4)                # street and yards
         self.fill((x0, x1), (g + 1, roof - 1), (z0, z1), BRICK)
         self.fill((x0 + 1, x1 - 1), (g + 1, roof - 1), (z0 + 1, z1 - 1), AIR)
-        self.fill((x0, x1), (g, g), (z0, z1), WOOD)
-        self.fill((x0, x1), (g + 1, g + 1), (z0, z1), AIR)
+        self.fill((x0, x1), (g, g), (z0, z1), WHITE)
         for x in range(x0, x1 + 1):
             for z in range(z0, z1 + 1):
                 if x in (x0, x1) or z in (z0, z1):
-                    self.put(x, g + 1, z, ROCK)                       # stone footing
-        self.fill((x0, x1), (g + 4, g + 4), (z0, z1), WOOD)            # upper floor
+                    self.put(x, g + 1, z, ROCK)                        # stone footing
+        for floor in (g + 4, g + 8):
+            self.fill((x0, x1), (floor, floor), (z0, z1), WOOD)
         for cx in (x0, x1):
             for cz in (z0, 79, z1):
                 self.fill((cx, cx), (g + 1, roof), (cz, cz), ROCK)
-        self.fill((x0 - 1, x1 + 1), (roof, roof), (z0 - 1, z1 + 1), CONCRETE)   # roof terrace
-        # Doors west, east and to both lanes; windows above.
+        self.fill((x0 - 1, x1 + 1), (roof, roof), (z0 - 1, z1 + 1), WHITE)      # roof terrace
+        # Doors west, east and to both lanes; windows and lit panels above.
         self.fill((x0, x0), (g + 1, g + 3), (76, 77), AIR)
         self.fill((x1, x1), (g + 1, g + 3), (81, 82), AIR)
-        self.fill((91, 92), (g + 1, g + 3), (z0, z0), AIR)
-        self.fill((91, 92), (g + 1, g + 3), (z1, z1), AIR)
-        for z in (76, 82):
-            self.fill((x0, x0), (g + 6, g + 6), (z - 1, z), AIR)
-            self.fill((x1, x1), (g + 6, g + 6), (z - 1, z), AIR)
         for z in (z0, z1):
-            self.fill((90, 90), (g + 6, g + 6), (z, z), AIR)
-            self.fill((93, 93), (g + 6, g + 6), (z, z), AIR)
-            self.fill((91, 92), (g + 6, g + 6), (z, z), PANEL, team=1)
-        # Inner stair to the upper floor.
-        for i in range(4):
-            z = 83 - i
-            self.fill((93, 94), (g + 1, g + i), (z, z), WOOD) if i else None
-            self.fill((93, 94), (g + 1 + i, g + 1 + i), (z, z), WOOD)
-            self.fill((93, 94), (g + 2 + i, g + 7), (z, z), AIR)
-        self.fill((93, 94), (g + 4, g + 4), (84, 84), AIR)
+            self.fill((91, 92), (g + 1, g + 3), (z, z), AIR)
+        for y in (g + 6, g + 10):
+            for z in (76, 82):
+                self.fill((x0, x0), (y, y), (z - 1, z), AIR)
+                self.fill((x1, x1), (y, y), (z - 1, z), AIR)
+            for z in (z0, z1):
+                self.fill((90, 90), (y, y), (z, z), AIR)
+                self.fill((93, 93), (y, y), (z, z), AIR)
+                self.fill((91, 92), (y, y), (z, z), PANEL, team=1)
+        # Inner stairs: east side to the first floor, west side to the second.
+        for sx, base in ((93, g), (89, g + 4)):
+            for i in range(4):
+                z = 83 - i
+                self.fill((sx, sx + 1), (base + 1, base + 1 + i), (z, z), WOOD)
+                self.fill((sx, sx + 1), (base + 2 + i, base + 7), (z, z), AIR)
         # Outer stair, on the own-team side, to the roof terrace.
-        for i in range(8):
-            z = 74 + i
+        for i in range(12):
+            z = 73 + i
             self.fill((85, 86), (g + 1, g + 1 + i), (z, z), STONE)
-            self.fill((85, 86), (g + 1 + i, g + 1 + i), (z, z), CONCRETE, RAMP[(0, -1)])
-        self.fill((85, 87), (g + 1, roof), (82, 83), STONE)
-        self.fill((85, 87), (roof, roof), (82, 83), CONCRETE)
-        ring = [(x, z0 - 1) for x in range(x0 - 1, x1 + 2)] + [(x, z1 + 1) for x in range(x0 - 1, x1 + 2)]
-        self.crenels(ring, roof + 1, ROCK)
-        self.crenels([(x0 - 1, z) for z in range(z0, 81)], roof + 1, ROCK)
+            self.put(85, g + 1 + i, z, CONCRETE, RAMP[(0, -1)])
+            self.put(86, g + 1 + i, z, CONCRETE, RAMP[(0, -1)])
+        self.fill((85, 87), (g + 1, roof), (85, 86), STONE)
+        self.fill((85, 87), (roof, roof), (85, 86), WHITE)
+        self.crenels([(x, z0 - 1) for x in range(x0 - 1, x1 + 2)] + [(x, z1 + 1) for x in range(x0, x1 + 2)], roof + 1, ROCK)
+        self.crenels([(x0 - 1, z) for z in range(z0, 84)], roof + 1, ROCK)
         self.fill((x1 + 1, x1 + 1), (roof + 1, roof + 1), (z0, 75), ROCK)
         self.fill((x1 + 1, x1 + 1), (roof + 1, roof + 1), (83, z1), ROCK)
         # Timber bridge between the two roofs, over the street.
-        self.fill((x1 + 1, C), (roof, roof), (77, 81), WOOD)
+        self.fill((x1 + 1, EC), (roof, roof), (77, 81), WOOD)
         for z in (76, 82):
-            self.fill((x1 + 1, C), (roof, roof), (z, z), TREE)
-            for x in range(x1 + 2, H):
+            self.fill((x1 + 1, EC), (roof, roof), (z, z), TREE)
+            for x in range(x1 + 2, EH):
                 if x % 3 != 1:
                     self.put(x, roof + 1, z, WOOD)
-        self.fill((x1 + 1, x1 + 1), (g + 1, roof - 1), (76, 76), TREE)
-        self.fill((x1 + 1, x1 + 1), (g + 1, roof - 1), (82, 82), TREE)
-        self.crates(90, 75, ('12',))
-        self.stack(92, 79, 1, CRATE)
+            self.fill((x1 + 1, x1 + 1), (g + 1, roof - 1), (z, z), TREE)
+        # Bell tower on the lane side of the roof.
+        tx, tz, deck = 91, 73, roof + 11
+        self.spiral_tower(tx, tz, roof, deck, 'west', BRICK, ROCK)
+        for x in (tx, tx + 4):
+            for z in (tz, tz + 4):
+                self.fill((x, x), (deck + 1, deck + 4), (z, z), ROCK)
+        for x in range(tx - 1, tx + 6):
+            for z in range(tz - 1, tz + 6):
+                dx = -1 if x == tx - 1 else 1 if x == tx + 5 else 0
+                dz = -1 if z == tz - 1 else 1 if z == tz + 5 else 0
+                self.put(x, deck + 5, z, CONCRETE, HIP[(dx, dz)] if dx and dz else RAMP[(dx, dz)] if dx or dz else 0)
+        self.fill((tx + 1, tx + 3), (deck + 6, deck + 6), (tz + 1, tz + 3), SLAB)
+        self.put(tx + 2, deck + 7, tz + 2, ROCK)
+        self.put(tx + 2, deck + 8, tz + 2, LAMP, 1)
+        self.fill((tx + 2, tx + 2), (deck + 3, deck + 4), (tz + 2, tz + 2), METAL)       # the bell
+        self.crates(88, 81, ('12',))
+        self.stack(92, 80, 1, CRATE)
         # Garden walls and hedges between the houses and the lanes.
         for z in (70, 88):
             for x in range(89, 97):
@@ -744,17 +899,37 @@ class Builder:
             for x in range(89, 97):
                 if x % 4:
                     self.stack(x, z, 1, LEAF)
-        self.keep_clear((84, C), (72, 86))
+        self.keep_clear((84, EC), (71, 87))
+
+    def beacons(self):
+        """A stone beacon tower on each outer rim, watching one flank lane and its bridge."""
+        for z0, door, apron in ((7, 'north', (12, 14)), (109, 'south', (106, 108))):
+            for z in range(min(z0, apron[0]), max(z0 + 4, apron[1]) + 1):
+                for x in range(88, 95):
+                    foot = x in range(89, 94) and z in range(z0, z0 + 5)
+                    if not (foot or apron[0] <= z <= apron[1]):
+                        continue
+                    self.fill((x, x), (MID, Y - 1), (z, z), AIR)
+                    self.fill((x, x), (0, BED), (z, z), GRANITE)
+                    self.fill((x, x), (BED + 1, MID), (z, z), STONE)
+                    self.put(x, MID, z, WHITE)
+                    self.land[x, z] = self.square[x, z] = True
+            self.spiral_tower(89, z0, MID, 34, door, STONE, ROCK)
+            self.fill((91, 91), (35, 36), (z0 + 2, z0 + 2), GRANITE)
+            self.put(91, 37, z0 + 2, LAMP, 1)
+            self.keep_clear((87, 95), (min(z0, apron[0]), max(z0 + 4, apron[1])))
 
     # ---- decoration ---------------------------------------------------------------------
     def decorate(self):
         # Trees frame the lanes and the keep; none stand in a lane or in a pad's sight cone.
-        for x, z, kind in ((50, 34, 'round'), (50, 87, 'round'), (62, 33, 'pine'), (63, 47, 'pine'), (49, 45, 'pine'),
-                           (62, 88, 'round'), (49, 74, 'pine'), (63, 72, 'pine'),
-                           (50, 11, 'pine'), (58, 10, 'round'), (88, 10, 'pine'), (95, 9, 'pine'), (52, 108, 'round'),
-                           (60, 110, 'pine'), (88, 111, 'round'), (96, 110, 'pine'), (87, 48, 'pine'), (88, 34, 'pine'),
-                           (30, 98, 'pine'), (38, 100, 'round'), (30, 21, 'pine'), (37, 19, 'round'),
-                           (20, 104, 'pine'), (20, 15, 'pine'), (10, 96, 'pine'), (9, 24, 'pine'), (42, 47, 'round'), (42, 73, 'round')):
+        for x, z, kind in ((81, 34, 'round'), (81, 87, 'round'), (93, 33, 'pine'), (94, 47, 'pine'), (78, 46, 'pine'),
+                           (93, 88, 'round'), (78, 75, 'pine'), (94, 72, 'pine'), (73, 48, 'round'), (73, 73, 'round'),
+                           (81, 11, 'pine'), (89, 10, 'round'), (83, 108, 'round'), (91, 110, 'pine'), (116, 11, 'pine'),
+                           (116, 110, 'pine'), (128, 10, 'pine'), (128, 110, 'pine'), (118, 48, 'pine'), (118, 34, 'pine'),
+                           (72, 10, 'pine'), (72, 110, 'pine'),
+                           (30, 99, 'pine'), (38, 101, 'round'), (30, 20, 'pine'), (37, 18, 'round'), (50, 103, 'pine'),
+                           (50, 16, 'pine'), (20, 104, 'pine'), (20, 15, 'pine'), (10, 96, 'pine'), (9, 24, 'pine'),
+                           (44, 45, 'round'), (44, 74, 'round'), (50, 39, 'pine'), (50, 81, 'pine')):
             self.tree(x, z, kind)
         # Bushes at the foot of cliffs and walls.
         for x in range(4, H):
@@ -812,16 +987,18 @@ class Builder:
             'pine': [tree_stencil('map_sr2_block_keep', c) for c in ((112, 13, 13), (112, 12, 98))]
                     + [tree_stencil('map_sr2_mountain_express', (74, 29, 47))],
         }
-        self.square = np.zeros((X, Z), bool)       # columns whose top stays a full cube
         self.terrain()
         self.keep()
         self.approaches()
+        self.frame(E)
         self.terrace()
         self.bridges()
         self.pads()
         self.ridge()
         self.village()
+        self.beacons()
         self.gate_pillars()
+        self.frame(0)
         self.sea_pillars()
         self.decorate()
         self.prune()
@@ -856,7 +1033,7 @@ def payload():
         'properties': {
             'audio_ambience': 'map_ambience_the_last_bastion', 'render': 'Sunset',
             'plane': 'LavaPlane', 'plane_position': PLANE, 'kill_position': KILL,
-            'barrier_1_team_1': 85.5, 'barrier_1_team_2': X - 85.5,
+            'barrier_1_team_1': E + 85.5, 'barrier_1_team_2': X - E - 85.5,
             'barrier_2_team_1': 0.5, 'barrier_2_team_2': 0.5,
             'min_fall_height': 5, 'max_fall_height': 25,
         },

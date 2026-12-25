@@ -4,7 +4,8 @@
 
 Reads the payload only (never the generator) and checks the engine rules every map
 must satisfy plus the design brief: granite bed, lava kill plane, dirt over stone,
-objective heights and exposure, three equal lanes and the Blockbuster pads.
+objective heights, spacing and exposure, three equal lanes, the Blockbuster pads, white-brick
+floors, the tall structures of the middle and the range of walkable heights.
 """
 import argparse
 import base64
@@ -16,7 +17,7 @@ import zlib
 
 import numpy as np
 
-DIRT, STONE, LAVA, METAL, FIELD, GRANITE, LOCKED = 1, 3, 4, 10, 44, 46, 59
+DIRT, STONE, LAVA, METAL, FIELD, GRANITE, LOCKED, WHITE = 1, 3, 4, 10, 44, 46, 59, 66
 MIRROR_BITS = [1, 0, 4, 6, 2, 7, 3, 5]
 CORNERS = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (0, 1, 1), (1, 0, 1), (1, 1, 1)]
 SIZES = {'unit_base_shield_rush': 4, 'unit_shield_line_1_to_base': 2}
@@ -67,6 +68,8 @@ def main():
     base, cube = (objective[k, 'team1'] for k in SIZES)
     ok('objectives_mirrored', all(objective[k, 'team2'] == (X - s - objective[k, 'team1'][0],) + objective[k, 'team1'][1:]
                                   for k, s in SIZES.items()))
+    gap = [abs(objective['unit_base_shield_rush', t][0] + 2 - objective['unit_shield_line_1_to_base', t][0] - 1) for t in ('team1', 'team2')]
+    ok('objective_distance_doubled', gap == [62, 62], f'{gap} columns between centres; the first version had 31')
     metal = headroom = True
     for (key, _), (x, y, z) in objective.items():
         s = SIZES[key]
@@ -78,12 +81,14 @@ def main():
 
     # ---- lava, granite bed, dirt over stone -----------------------------------------
     ok('lava_kill_plane', props['plane'] == 'LavaPlane' and props['kill_position'] == props['plane_position'] and
-       3 < props['kill_position'] < 4, f"plane {props['plane_position']}, kill {props['kill_position']}, granite top 3.0")
+       props['kill_position'] == 1.0, f"plane {props['plane_position']}, kill {props['kill_position']}")
     bed = (ids[:, :3] == GRANITE).all(axis=1)
     ground_low = (ids[:, 3:5] != 0).any(axis=1)        # anything standing in or just above the lava
     earth = np.isin(ids, (DIRT, LAVA)).any(axis=1)
     ok('granite_bed_three_high', not (ids[:, :3] != 0).any(axis=1)[~bed].any() and bed[ground_low | earth].all(),
        f'{int(bed.sum())} columns, {int((earth & ~bed).sum())} terrain columns without it')
+    exposed_granite = np.arange(3)[(ids[:, :3][np.broadcast_to(bed[:, None], (X, 3, Z))] == GRANITE).reshape(-1, 3).all(0)] + 1 - props['plane_position']
+    ok('granite_two_blocks_above_the_lava', exposed_granite.max() == 2 and not (ids == LAVA).any(), f'granite top is {exposed_granite.max()} above the lava')
     above = np.concatenate([ids[:, 1:], np.zeros((X, 1, Z), int)], 1)
     below = np.concatenate([np.zeros((X, 1, Z), int), ids[:, :-1]], 1)
     natural = np.zeros((X, Z), bool)                 # columns holding only granite, stone and one dirt cap (plus plants)
@@ -96,7 +101,11 @@ def main():
                 natural[x, z] = True
     dirt = ids == DIRT
     capped = int((dirt & np.isin(below, (STONE, METAL))).sum())
-    ok('dirt_is_one_layer_on_stone', capped == int(dirt.sum()), f'{capped} of {int(dirt.sum())} dirt blocks; '
+    buried = 0                                       # a second dirt block lower in the same unbroken column
+    for x, z in np.argwhere(dirt.sum(1) > 1):
+        ys_ = np.nonzero(dirt[x, :, z])[0]
+        buried += sum((ids[x, a:b, z] != 0).all() for a, b in zip(ys_, ys_[1:]))
+    ok('dirt_is_one_layer_on_stone', capped == int(dirt.sum()) and not buried, f'{capped} of {int(dirt.sum())} dirt blocks; '
        f'{int(natural.sum())} pure terrain columns')
 
     # ---- Blockbuster pads -------------------------------------------------------------
@@ -218,14 +227,14 @@ def main():
     lane = {}
     for x, y, z in pads:
         dist = distances(model, [(x, y, z)], reverse=True)
-        lane[z] = {'bridge_to_pad': dist.get((66, y, z)), 'cube_terrace_to_pad': min(v for (a, b, c), v in dist.items() if a == 62 and b == y),
-                   'valley_floor_to_pad': min((v for (a, b, c), v in dist.items() if a == 74 and b <= 11), default=None),
-                   'mirror_side': dist.get((X - 1 - 66, y, z))}
+        lane[z] = {'bridge_to_pad': dist.get((97, y, z)), 'cube_terrace_to_pad': min(v for (a, b, c), v in dist.items() if a == 93 and b == y),
+                   'valley_floor_to_pad': min((v for (a, b, c), v in dist.items() if a == 105 and b <= 10), default=None),
+                   'mirror_side': dist.get((X - 1 - 97, y, z))}
     measured['lane_walks'] = lane
     ok('same_approach_length_to_every_pad', len({(v['bridge_to_pad'], v['cube_terrace_to_pad'], v['mirror_side']) for v in lane.values()}) == 1
        and max(v['valley_floor_to_pad'] for v in lane.values()) - min(v['valley_floor_to_pad'] for v in lane.values()) <= 2
        and all(v['bridge_to_pad'] == v['mirror_side'] for v in lane.values()), lane)
-    profile = [np.where(support[62:X - 62, 17:22, z - 6:z + 7], 1, 0) for _, _, z in pads]
+    profile = [np.where(support[93:X - 93, 17:22, z - 6:z + 7], 1, 0) for _, _, z in pads]
     diff = max(int(np.abs(profile[0] - p)[22:-22].sum()) for p in profile)      # between the gate pillars
     ok('same_cover_layout_around_every_pad', diff <= 12, f'{diff} differing cells between lanes')
 
@@ -241,12 +250,12 @@ def main():
     seen = {}
     for x, y, z in pads:
         target = (x + 0.5, y + 0.6, z + 0.5)
-        for side, sx in (('team1', 66.5), ('team2', X - 66.5)):
+        for side, sx in (('team1', 97.5), ('team2', X - 97.5)):
             eyes = [(sx, y + 1.6, z + 0.5 + dz) for dz in np.arange(-3, 3.1, 0.5)]
             seen[f'{side}@{z}'] = sum(clear(e, target) for e in eyes) / len(eyes)
     measured['pad_visible_from_bridge_ends'] = seen
     ok('pads_visible_from_both_sides', min(seen.values()) == 1, seen)
-    eyes = [(x + 0.5, y + 1.6, z + 0.5) for x, y, z in np.argwhere(model[1]) if 84 <= x <= 100 and 16 < y < 20 and (x + z) % 3 == 0]
+    eyes = [(x + 0.5, y + 1.6, z + 0.5) for x, y, z in np.argwhere(model[1]) if 115 <= x <= 131 and 16 < y < 20 and (x + z) % 3 == 0]
 
     def exposure(p, s):
         marks = [(p[0] + s / 2, p[1] + f * s, p[2] + s / 2) for f in (0.5, 0.95)]
@@ -272,10 +281,36 @@ def main():
     measured['enemy_walk_centre_pad_to_base_by_gate'] = ways
     ok('three_independent_ways_into_the_keep', all(ways.values()), ways)
     d = distances(model, [tuple(int(m['spawn_points'][0]['position'][k]) for k in 'xyz')])
-    vantage = {n: (p in d) for n, p in {'ridge deck': (98, 25, 41), 'roof deck': (98, 25, 79), 'keep wall': (36, 32, 48),
-                                       'house upper floor': (90, 21, 79),
-                                       'south lookout': (56, 23, 41), 'north lookout': (56, 23, 79)}.items()}
+    vantage = {n: (p in d) for n, p in {'ridge deck': (129, 29, 41), 'roof deck': (129, 29, 79), 'keep wall': (36, 38, 48),
+                                       'house first floor': (123, 21, 79), 'house second floor': (123, 25, 79),
+                                       'bell tower': (123, 40, 76), 'south beacon': (121, 35, 9), 'north beacon': (121, 35, 111),
+                                       'south turret': (54, 30, 48), 'north turret': (54, 30, 72),
+                                       'south lookout': (87, 26, 41), 'north lookout': (87, 26, 79)}.items()}
     ok('vantage_points_reachable', all(vantage.values()), vantage)
+
+    # ---- requested character: height changes, tall middle, white floors ------------------------------------------
+    walk = {'keep': (15, 36), 'bailey and gorge': (38, 69), 'terrace': (70, 95), 'valley': (96, 113), 'middle': (114, X // 2)}
+    levels = {}                                      # 5th and 95th percentile of the walkable ground, so edges do not count
+    for n, (lo, hi) in walk.items():
+        ground_y = [b - 1 for (a, b, c) in d if lo <= a <= hi] or [0]
+        levels[n] = [int(np.percentile(ground_y, q)) for q in (5, 95)]
+    measured['walkable_ground_height_by_area'] = levels
+    ok('height_changes_in_every_area', all(b - a >= 5 for a, b in levels.values())
+       and max(b for _, b in levels.values()) - min(a for a, _ in levels.values()) >= 20, levels)
+    height = np.where(support.any(1), Y - 1 - np.argmax(support[:, ::-1], axis=1), -1)
+    middle = height[114:X // 2 + 1]
+    tall = {'south beacon': int(middle[:, :15].max()), 'ridge': int(middle[:, 30:52].max()), 'bell tower': int(middle[:, 68:90].max()),
+            'north beacon': int(middle[:, 106:].max())}
+    measured['tallest_solid_block_in_the_middle'] = tall
+    ok('tall_structures_in_the_middle', min(tall.values()) >= 34 and tall['bell tower'] >= 44 and tall['ridge'] >= 38, tall)
+    face = np.where(height >= 0, np.take_along_axis(ids, np.maximum(height, 0)[:, None], 1)[:, 0], 0)
+    land = height >= 0
+    share = {n: round(float((face == b)[land].mean()), 3) for n, b in (('dirt', DIRT), ('stone', STONE), ('white_brick', WHITE))}
+    measured['top_surface_share'] = share
+    court = np.array([ids[x, base[1] - 1, z] for x in range(15, 34) for z in range(36, 85)])
+    ok('white_brick_floors', (court == WHITE).mean() > 0.5 and (ids[95:116, 16, 57:64] == WHITE).all()
+       and (ids[cube[0] - 3:cube[0] + 5, 16, cube[2] - 3:cube[2] + 5] == WHITE).mean() > 0.4,
+       f'courtyard {(court == WHITE).mean():.0%} white; surface shares {share}')
 
     report['all_pass'] = all(c['pass'] for c in checks.values())
     if args.json:

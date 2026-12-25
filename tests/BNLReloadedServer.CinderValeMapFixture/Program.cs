@@ -121,8 +121,9 @@ foreach (var pad in pads)
         Check(runtime[(int)pad.Position.X + dx, (int)pad.Position.Y - 1, (int)pad.Position.Z + dz].Id == 10, "pad is 3x3 metal");
 }
 
-// Falling onto the granite bed is lethal: its surface is below the kill line.
-Check(data.Properties.Plane == "LavaPlane" && data.Properties.KillPosition > 3f, "lava plane kills above the granite bed");
+// The granite's top face (y 3) stands two blocks above the lava, and touching the lava kills.
+Check(data.Properties.Plane == "LavaPlane" && data.Properties.KillPosition == data.Properties.PlanePosition
+      && 3f - data.Properties.PlanePosition == 2f, "granite rises two blocks above a lethal lava plane");
 
 // Spawn points sit inside the locked rooms.
 foreach (var spawn in data.SpawnPoints)
