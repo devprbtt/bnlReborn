@@ -352,7 +352,7 @@ public partial class Unit
         }
     }
 
-    private float AddAmmoPercent(float percentage, UnitUpdate update)
+    private float AddAmmoPercent(float percentage, UnitUpdate update, bool useCurrentCapacity = false)
     {
         if (Gears.Count == 0 || percentage <= 0) return 0;
         var ammoUpdate = new Dictionary<Key, List<Ammo>>();
@@ -370,7 +370,7 @@ public partial class Unit
                 if (gearAmmo.Pool >= gearAmmo.PoolSize) continue;
                 if (ammoData[i].Pool is not { } pool) continue;
                 ammoUpdate[gear.Key][i].Pool =
-                    Math.Min(float.FusedMultiplyAdd(percentage, pool.PoolSize, gearAmmo.Pool), gearAmmo.PoolSize);
+                    Math.Min(float.FusedMultiplyAdd(percentage, useCurrentCapacity ? gearAmmo.PoolSize : pool.PoolSize, gearAmmo.Pool), gearAmmo.PoolSize);
                 supplied += (ammoUpdate[gear.Key][i].Pool ?? gearAmmo.Pool) - gearAmmo.Pool;
                 sendUpdate = true;
             }
@@ -629,7 +629,7 @@ public partial class Unit
         if (ConquestDamageBlocked?.Invoke() == true || !IsHealth || IsDead || HasSpawnProtection || GetBuff(BuffType.Invulnerability) > 0) return;
 
         var currHealth = update.Health ?? _health;
-        var newHealth = Math.Max(0.0f, currHealth - amount);
+        var newHealth = Math.Max(0.0f, currHealth - ApplyPickupShield(amount));
         update.Health = newHealth;
         var actualDamage = DamageAccounting.Removed(currHealth, newHealth);
         RecordRepairDamage(actualDamage, ScoreSourcePlayer(source)?.Team ?? (source as UnitSource)?.Unit.Team);
@@ -790,6 +790,7 @@ public partial class Unit
         }
 
         dmg = Math.Max(dmg - UnitCard.Health.Health.Toughness, 0.0f);
+        if (!damage.IgnoreDefences) dmg = ApplyPickupShield(dmg);
         if (dmg <= 0)
         {
             return;
@@ -927,6 +928,8 @@ public partial class Unit
         OnDestroyed?.Invoke();
         _updater.OnUnitKilled(this, impact, mining);
         IsDead = true;
+        PickupShieldUntil = 0;
+        PickupShieldPercent = 0;
         LastMoveTime = null;
 
         // Death ends an active toggle just like cancellation/expiry. Consume it
